@@ -94,10 +94,10 @@ export function setupAssist(deps: AssistDeps) {
     button.setAttribute("aria-expanded", "true");
   };
   button.addEventListener("click", () => (menu.hidden ? openMenu() : closeMenu()));
-  document.addEventListener("mousedown", (e) => {
-    if (!button.isConnected) return; // this editor was destroyed; ignore
+  const onDocDown = (e: MouseEvent): void => {
     if (!menu.hidden && !menu.contains(e.target as Node) && e.target !== button) closeMenu();
-  });
+  };
+  document.addEventListener("mousedown", onDocDown);
 
   // --- preview popover -------------------------------------------------------
   const pop = document.createElement("div");
@@ -266,11 +266,12 @@ export function setupAssist(deps: AssistDeps) {
     savedRange = null;
   }
 
-  document.addEventListener("keydown", (e) => {
-    if (!button.isConnected || e.key !== "Escape") return; // ignore once the editor is gone
+  const onDocKey = (e: KeyboardEvent): void => {
+    if (e.key !== "Escape") return;
     if (!pop.hidden) closePopover();
     else if (!menu.hidden) closeMenu();
-  });
+  };
+  document.addEventListener("keydown", onDocKey);
 
   // --- helpers ---------------------------------------------------------------
   // The selection Range if it sits inside an editable region, else null.
@@ -285,7 +286,14 @@ export function setupAssist(deps: AssistDeps) {
     return r ? r.toString() : "";
   }
 
-  return { control: button };
+  /** Removes the document listeners and stops a running task; the editor calls it on destroy. */
+  const teardown = (): void => {
+    document.removeEventListener("mousedown", onDocDown);
+    document.removeEventListener("keydown", onDocKey);
+    closePopover();
+  };
+
+  return { control: button, teardown };
 }
 
 function mkBtn(label: string, fn: () => void): HTMLButtonElement {

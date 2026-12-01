@@ -2152,10 +2152,8 @@ export function createRichEditor(container: HTMLElement, adapter: Adapter, optio
 
   // On-device writing assist (translate / elaborate / shorten / write), default on. localml is
   // loaded lazily the first time an action runs, so this stays free until used.
-  if (options.assist !== false) {
-    const assist = setupAssist({ doc, wrap, regions, locale: getLocale() });
-    toolbar.appendChild(assist.control);
-  }
+  const assist = options.assist !== false ? setupAssist({ doc, wrap, regions, locale: getLocale() }) : null;
+  if (assist) toolbar.appendChild(assist.control);
 
   afterReflow = () => { updateChangeButtons(); outline.refresh(); };
   updateChangeButtons();
@@ -2308,6 +2306,7 @@ export function createRichEditor(container: HTMLElement, adapter: Adapter, optio
       chartEdit?.teardown();
       outline.teardown();
       findReplace.teardown();
+      assist?.teardown();
       teardownPageView();
       wrap.remove();
     },
