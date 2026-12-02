@@ -294,6 +294,7 @@ export function setupImageLayout(deps: ImageLayoutDeps) {
     drag = null;
     try { img?.releasePointerCapture(e.pointerId); } catch { /* not captured */ }
     d.flow?.remove();
+    if (e.type === "pointercancel") return; // the browser took the gesture: nothing is dropped
     if (d.flow !== undefined) {
       if (!d.moved || !img) return;
       const r = img.getBoundingClientRect();
@@ -309,6 +310,7 @@ export function setupImageLayout(deps: ImageLayoutDeps) {
   doc.addEventListener("pointerdown", onDown);
   doc.addEventListener("pointermove", onMove);
   doc.addEventListener("pointerup", onUp);
+  doc.addEventListener("pointercancel", onUp);
   scroll.addEventListener("scroll", place);
   // Floating pictures are drawn from their references once laid out, and stacked.
   requestAnimationFrame(() => {
@@ -329,7 +331,10 @@ export function setupImageLayout(deps: ImageLayoutDeps) {
     doc.removeEventListener("pointerdown", onDown);
     doc.removeEventListener("pointermove", onMove);
     doc.removeEventListener("pointerup", onUp);
+    doc.removeEventListener("pointercancel", onUp);
     scroll.removeEventListener("scroll", place);
+    drag?.flow?.remove();
+    drag = null;
     bar.remove();
     overlay.remove();
   };

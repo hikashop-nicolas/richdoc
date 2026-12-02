@@ -411,6 +411,8 @@
 .docxedit-doc a { color: #1a56db; }
 .docxedit-doc img { max-width: 100%; height: auto; }
 .docxedit-doc img.sel { outline: 2px solid var(--rdoc-accent, #6e7bff); outline-offset: 1px; }
+/* A selected picture that can be dragged keeps a touch drag for itself instead of scrolling. */
+.docxedit-doc img.sel:is([data-rdoc-wrap="behind"], [data-rdoc-wrap="front"], [data-rdoc-wrap="square"], [data-rdoc-wrap="tight"], [data-rdoc-wrap="topbottom"]) { touch-action: none; }
 .docxedit-table td { border: 1px solid #999; }
 .docxedit-img-ph { display: inline-block; padding: 2px 8px; border: 1px dashed #aaa; color: #777; font-size: .85em; }
 /* Tabs: a real tab character whose width is the browser's tab stop by default (every 0.5in via

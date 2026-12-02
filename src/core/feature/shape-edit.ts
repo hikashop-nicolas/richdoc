@@ -632,6 +632,7 @@ export function setupShapeEdit(deps: ShapeEditDeps) {
       return;
     }
     if (d.flow !== undefined) {
+      if (e.type === "pointercancel") return; // the browser took the gesture: nothing is dropped
       // Dropped where its outline's corner is: it leads that paragraph, aligned as dropped.
       const box = (d.s.querySelector<HTMLElement>(":scope > .docx-shape-box, :scope > .odt-shape-box") ?? d.s).getBoundingClientRect();
       const align = dropWrapped(d.s, box.left + e.clientX - d.x0, box.top + e.clientY - d.y0, box.width, regions);
@@ -712,6 +713,8 @@ export function setupShapeEdit(deps: ShapeEditDeps) {
     document.removeEventListener("pointerup", onPointerUp);
     document.removeEventListener("pointercancel", onPointerUp);
     wrap.removeEventListener("scroll", onScroll, true);
+    drag?.flow?.remove();
+    drag = null;
     bar.remove();
     for (const h of handleEls) h.remove();
     pops.teardown();
