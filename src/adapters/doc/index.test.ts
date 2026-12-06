@@ -281,6 +281,36 @@ describe("doc write -> read round trip", () => {
     expect(parts.body).not.toContain("docx-float");
   });
 
+  it("carries a floating picture it cannot draw back on save, with its blip", () => {
+    const png = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAYAAADED76LAAAAFElEQVR42mP8z8BQz0AEYBxVSF+FAP5FDvcfRYWgAAAAAElFTkSuQmCC";
+    const s = readCfb(htmlToDoc(`<p>C<img class="docx-float" src="${png}" data-reserve="1" style="left:40px;top:45px;width:120px;height:100px"></p>`));
+    const wd = s.get("WordDocument")!.slice();
+    const fib = parseFib(wd);
+    const table = s.get(fib.tableStream)!.slice();
+    // Turn the picture into a metafile the reader cannot show: EMF blip type, no PNG signature.
+    const find = (b: Uint8Array, sig: number[]) => b.findIndex((_, i) => sig.every((v, k) => b[i + k] === v));
+    const bl = find(wd, [0x1e, 0xf0]);
+    wd[bl] = 0x1a;
+    wd.set([0x58, 0x58, 0x58, 0x58], find(wd, [0x89, 0x50, 0x4e, 0x47]));
+    const bse = find(table, [0x07, 0xf0]) + 6;
+    table[bse] = table[bse + 1] = 2;
+    const src = writeCfb([...s].map(([name, data]) => ({ name, data: name === "WordDocument" ? wd : name === fib.tableStream ? table : data })));
+    const body = docToParts(src).body;
+    expect(body).not.toContain("docx-float");
+    const blipOf = (h: string) => {
+      const raw = Uint8Array.from(atob(/data-doc-shape="([^"]+)"/.exec(h)![1]!), (c) => c.charCodeAt(0));
+      const dv = new DataView(raw.buffer);
+      const at = 26 + 8 + dv.getUint32(26 + 4, true);
+      return { type: dv.getUint16(at + 2, true), bytes: raw.slice(at) };
+    };
+    const first = blipOf(body);
+    expect(first.type).toBe(0xf01a);
+    // Saved again, the shape still shows that blip.
+    const again = blipOf(docToParts(htmlToDoc(body)).body);
+    expect(again.type).toBe(0xf01a);
+    expect(again.bytes).toEqual(first.bytes);
+  });
+
   it("writes a large document across multiple FKP pages", () => {
     // A single 512-byte FKP page holds only a few dozen runs; this many paragraphs forces the
     // writer to split CHPX/PAPX across pages and the PlcfBte to map each FC range to its page.

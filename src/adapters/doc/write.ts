@@ -1438,6 +1438,46 @@ function renumberSpids(c: Uint8Array, next: number): number {
   return n;
 }
 
+// Blip record type -> BSE blip type (EMF, WMF, PICT, JPEG, PNG, DIB, TIFF, CMYK JPEG).
+const BLIP_BT: Record<number, number> = { 0xf01a: 2, 0xf01b: 3, 0xf01c: 4, 0xf01d: 5, 0xf01e: 6, 0xf01f: 7, 0xf029: 17, 0xf02a: 5 };
+
+// The blip records a carried shape brings after its container.
+function blipRecords(b: Uint8Array): Uint8Array[] {
+  const out: Uint8Array[] = [];
+  const dv = new DataView(b.buffer, b.byteOffset, b.byteLength);
+  for (let o = 0; o + 8 <= b.length;) {
+    const end = o + 8 + dv.getUint32(o + 4, true);
+    if (end > b.length) break;
+    out.push(b.slice(o, end));
+    o = end;
+  }
+  return out;
+}
+
+// Point a carried shape's pictures at their new blips: old pibs in order of first use map to pibs.
+function patchPibs(c: Uint8Array, pibs: number[]): void {
+  const dv = new DataView(c.buffer, c.byteOffset, c.byteLength);
+  const seen: number[] = [];
+  const walk = (o: number, e: number): void => {
+    while (o + 8 <= e) {
+      const ver = dv.getUint16(o, true) & 0xf, type = dv.getUint16(o + 2, true), len = dv.getUint32(o + 4, true);
+      if (type === 0xf00b || type === 0xf122) {
+        const n = (dv.getUint16(o, true) >> 4) & 0xfff;
+        for (let k = 0; k < n && o + 14 + k * 6 <= e; k++) {
+          const opid = dv.getUint16(o + 8 + k * 6, true);
+          if ((opid & 0x3fff) !== 0x0104 && (opid & 0x3fff) !== 0x0186) continue;
+          const old = dv.getUint32(o + 10 + k * 6, true);
+          let i = seen.indexOf(old);
+          if (i < 0) i = seen.push(old) - 1;
+          if (pibs[i]) dv.setUint32(o + 10 + k * 6, pibs[i]!, true);
+        }
+      } else if (ver === 0xf) walk(o + 8, Math.min(e, o + 8 + len));
+      o += 8 + len;
+    }
+  };
+  walk(0, c.length);
+}
+
 // A 16-byte blip id derived from the image (Word uses an MD5; only used for de-dup, which we skip).
 function blipUid(bytes: Uint8Array): Uint8Array {
   const uid = new Uint8Array(16);
@@ -1470,34 +1510,37 @@ function buildFopt(pib: number): Uint8Array {
 // blip at its foDelay). spids start at 1024 (the group patriarch); float shapes are 1025, 1026, ...
 interface BuiltFloats { fspa: Uint8Array; fspaHdr: Uint8Array; dgg: Uint8Array; delay: Uint8Array; txidSpid: Map<number, number>; txidSpidHdr: Map<number, number> }
 function buildFloats(anchors: FloatAnchor[], ccpText: number, delayBase: number, hdrAnchors: FloatAnchor[] = [], ccpHdd = 0): BuiltFloats {
-  const all = [...anchors, ...hdrAnchors];
-  const pics = all.filter((a) => a.float);
-
-  // Blip records into the delay area, one BSE per picture float (no de-dup).
+  // Blip records into the delay area, one BSE each (no de-dup): a picture float's, or the blips a
+  // carried shape brings after its container. Returns the new pib.
   const delay = new Buf();
-  const blips = pics.map((a) => {
-    const kind = BLIP_KINDS[a.float!.mime]!;
-    const uid = blipUid(a.float!.bytes);
-    const rec = new Buf();
-    escherHeader(rec, kind.inst, 0, kind.type, 16 + 1 + a.float!.bytes.length);
-    rec.bytes(uid); rec.u8(0xff); rec.bytes(a.float!.bytes);
-    const recBytes = rec.done();
+  const blips: { bt: number; uid: Uint8Array; blipRecLen: number; foDelay: number }[] = [];
+  const addBlip = (recBytes: Uint8Array, bt: number): number => {
     const foDelay = delayBase + delay.length;
     delay.bytes(recBytes);
-    return { kind, uid, blipRecLen: recBytes.length, foDelay };
-  });
+    blips.push({ bt, uid: recBytes.slice(8, 24), blipRecLen: recBytes.length, foDelay });
+    return blips.length;
+  };
+  const floatBlip = (f: NonNullable<FloatAnchor["float"]>): number => {
+    const kind = BLIP_KINDS[f.mime]!;
+    const rec = new Buf();
+    escherHeader(rec, kind.inst, 0, kind.type, 16 + 1 + f.bytes.length);
+    rec.bytes(blipUid(f.bytes)); rec.u8(0xff); rec.bytes(f.bytes);
+    return addBlip(rec.done(), kind.bt);
+  };
 
   // One drawing per document part: the main text (dgid 1, spids from 1024) and the headers
   // (dgid 2, spids from 2048). Each takes a patriarch, then its shapes.
-  let pib = 0;
   const drawing = (dgid: number, list: FloatAnchor[], end: number) => {
     const base = dgid * 1024;
     const txidSpid = new Map<number, number>();
     let nextSpid = base + 1;
     const shapes = list.map((a) => {
       const spid = nextSpid;
-      if (a.float) { nextSpid++; return { spid, pib: ++pib, body: null as Uint8Array | null }; }
-      const body = a.shape!.slice(26);
+      if (a.float) { nextSpid++; return { spid, pib: floatBlip(a.float), body: null as Uint8Array | null }; }
+      const cLen = 8 + new DataView(a.shape!.buffer, a.shape!.byteOffset + 26 + 4, 4).getUint32(0, true);
+      const body = a.shape!.slice(26, 26 + cLen);
+      const carried = blipRecords(a.shape!.subarray(26 + cLen));
+      if (carried.length) patchPibs(body, carried.map((b) => addBlip(b, BLIP_BT[new DataView(b.buffer, b.byteOffset).getUint16(2, true)] ?? 0)));
       nextSpid += Math.max(1, renumberSpids(body, spid));
       if (a.txids?.length) for (const [t, sp] of patchTxids(body, a.txids)) txidSpid.set(t, sp);
       return { spid, pib: 0, body };
@@ -1553,11 +1596,11 @@ function buildFloats(anchors: FloatAnchor[], ccpText: number, delayBase: number,
   const bstore = new Buf();
   for (const bl of blips) {
     const bse = new Buf();
-    bse.u8(bl.kind.bt); bse.u8(bl.kind.bt); // btWin32, btMacOS
+    bse.u8(bl.bt); bse.u8(bl.bt); // btWin32, btMacOS
     bse.bytes(bl.uid); bse.u16(0xff); // rgbUid, tag
     bse.u32(bl.blipRecLen); bse.u32(1); bse.u32(bl.foDelay); // size, cRef, foDelay
     bse.u8(0); bse.u8(0); bse.u8(0); bse.u8(0); // usage, cbName, unused1, unused2
-    bstore.bytes(escherRec(bl.kind.bt, 2, 0xf007, bse.done()));
+    bstore.bytes(escherRec(bl.bt, 2, 0xf007, bse.done()));
   }
   const bstoreRec = blips.length ? escherRec(blips.length, 0xf, 0xf001, bstore.done()) : new Uint8Array(0);
 

@@ -887,6 +887,7 @@ function parseHeaderFooter(
   styleChpAt: (cp: number) => CharProps | undefined = () => undefined,
   paraAt: (cp: number) => ParaProps | undefined = () => undefined,
   hFloats: DocFloat[] = [],
+  wd?: Uint8Array,
 ): { header: string; footer: string; extra?: NonNullable<DocParts["hfExtra"]> } {
   const empty = { header: "", footer: "" };
   if (fib.ccpHdd <= 0) return empty;
@@ -900,13 +901,13 @@ function parseHeaderFooter(
   const hBoxes = parseBoxStories(full, fib, table, fib.ccpText + fib.ccpFtn + fib.ccpHdd + fib.ccpAtn + fib.ccpEdn + fib.ccpTxbx, fib.ccpHdrTxbx, FC.plcfHdrtxbxTxt, cpToFc, charSpans, imageAt, paraAt);
   // Drawings of the header part, keyed by CP within it: plain shapes ride as markers, text
   // boxes keep their shape so they save in place.
-  const hShapes = parseShapes(table, fib, 1);
+  const hShapes = parseShapes(table, fib, 1, wd);
   const anchorsBefore = (end: number) => { let k = 0; for (let c = base; c < end; c++) if (full.charCodeAt(c) === 0x08) k++; return k; };
   const plainAt = (c: number) => {
     // a floating picture of the header part, as in the body
     const pics = hFloats.filter((f) => f.cp === c - base).map(floatImg).join("");
     const sh = hShapes.get(c - base);
-    return pics + (sh?.raw && !sh.txids.length ? `<span class="doc-shape" data-doc-shape="${bytesToBase64(sh.raw)}" contenteditable="false"></span>` : "");
+    return pics + (sh?.raw && !sh.txids.length && !pics ? `<span class="doc-shape" data-doc-shape="${bytesToBase64(sh.raw)}" contenteditable="false"></span>` : "");
   };
   const story = (i: number) => {
     if (cp(i + 1) <= cp(i)) return "";
@@ -1213,6 +1214,24 @@ function parseFloats(wd: Uint8Array, table: Uint8Array, fib: ReturnType<typeof p
   return floats;
 }
 
+// A carried picture shape whose blip is a metafile: drawn at its anchor rectangle, like a float.
+function carriedPicSvg(raw: Uint8Array): string | null {
+  const dv = new DataView(raw.buffer, raw.byteOffset, raw.byteLength);
+  const at = 26 + 8 + dv.getUint32(26 + 4, true);
+  if (at + 8 > raw.length) return null;
+  const url = metafileBlipUrl(dv.getUint16(at + 2, true), dv.getUint16(at, true) >> 4, raw.subarray(at + 8, at + 8 + dv.getUint32(at + 4, true)));
+  const x = dv.getInt32(4, true) / 15, y = dv.getInt32(8, true) / 15, w = (dv.getInt32(12, true) - dv.getInt32(4, true)) / 15, h = (dv.getInt32(16, true) - dv.getInt32(8, true)) / 15;
+  if (!url || w <= 0 || h <= 0) return null;
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${w} ${h}" preserveAspectRatio="none" aria-hidden="true" style="left:${x}px;top:${y}px;width:${w}px;height:${h}px"><image href="${url}" width="${w}" height="${h}" preserveAspectRatio="none"/></svg>`;
+}
+
+function catBytes(parts: Uint8Array[]): Uint8Array {
+  const out = new Uint8Array(parts.reduce((n, x) => n + x.length, 0));
+  let p = 0;
+  for (const x of parts) { out.set(x, p); p += x.length; }
+  return out;
+}
+
 // A floating picture: placed by its anchor paragraph, carried back as a 0x08 anchor on save.
 function floatImg(f: DocFloat): string {
   return `<img class="docx-float" src="${f.img}" alt="" contenteditable="false" data-reserve="${f.reserve ? 1 : 0}" style="left:${f.dx}px;top:${f.dy}px;width:${f.w}px;height:${f.h}px">`;
@@ -1223,8 +1242,8 @@ function floatImg(f: DocFloat): string {
 // boxes (txid set: the box's story is 1-based txid >> 16). part 1 = the header drawing.
 // Every anchored drawing gets an entry: raw only when carried; txids lists the stories of the
 // text boxes it holds (one for a box, several for a group), so anchors never take a wrong story.
-interface CarriedShape { raw?: Uint8Array; txid?: number; txids: number[] }
-function parseShapes(table: Uint8Array, fib: ReturnType<typeof parseFib>, part: 0 | 1 = 0): Map<number, CarriedShape> {
+interface CarriedShape { raw?: Uint8Array; txid?: number; txids: number[]; pics?: boolean }
+function parseShapes(table: Uint8Array, fib: ReturnType<typeof parseFib>, part: 0 | 1 = 0, wd?: Uint8Array): Map<number, CarriedShape> {
   const out = new Map<number, CarriedShape>();
   const spa = fib.fc(part ? FC.plcfspaHdr : FC.plcfspaMom);
   const dgg = fib.fc(FC.dggInfo);
@@ -1242,10 +1261,36 @@ function parseShapes(table: Uint8Array, fib: ReturnType<typeof parseFib>, part: 
     }
     return -1;
   };
-  // What a container holds: null when it points at a picture or embedded object (not carried),
-  // else the txid of its text, if any (-1 = a textbox record of a group, not carried either).
-  const scan = (o: number, e: number, top: boolean): { txid: number } | null => {
+  // The blip records of the drawing group's store, by pib (1-based), embedded or in the delay stream.
+  const blipRecs: (Uint8Array | undefined)[] = [undefined];
+  {
+    let q = dgg.fc;
+    const dggEnd = q + 8 <= end && rec(q).type === 0xf000 ? q + 8 + rec(q).len : q;
+    for (q += 8; q + 8 <= Math.min(dggEnd, end); q += 8 + rec(q).len) {
+      if (rec(q).type !== 0xf001) continue;
+      const sEnd = q + 8 + rec(q).len;
+      for (let b = q + 8; b + 8 <= sEnd; b += 8 + rec(b).len) {
+        const r = rec(b);
+        let blip: Uint8Array | undefined;
+        if (r.type === 0xf007 && r.len >= 36) {
+          const cbName = table[b + 8 + 33]!;
+          const inner = b + 8 + 36 + cbName;
+          const foDelay = dv.getUint32(b + 8 + 28, true);
+          if (inner + 8 <= b + 8 + r.len) blip = table.slice(inner, Math.min(b + 8 + r.len, inner + 8 + rec(inner).len));
+          else if (wd && foDelay !== 0xffffffff && foDelay + 8 <= wd.length) {
+            const len = new DataView(wd.buffer, wd.byteOffset).getUint32(foDelay + 4, true);
+            if (foDelay + 8 + len <= wd.length) blip = wd.slice(foDelay, foDelay + 8 + len);
+          }
+        }
+        blipRecs.push(blip);
+      }
+    }
+  }
+  // What a container holds: null when it points at an embedded object or a picture we cannot
+  // carry, else the txid of its text, if any (-1 = a textbox record of a group), and its pictures.
+  const scan = (o: number, e: number, top: boolean): { txid: number; pibs: number[] } | null => {
     let txid = 0;
+    const pibs: number[] = [];
     for (let q = o; q + 8 <= e;) {
       const r = rec(q);
       if (q + 8 + r.len > e) return null;
@@ -1253,8 +1298,15 @@ function parseShapes(table: Uint8Array, fib: ReturnType<typeof parseFib>, part: 
       if (r.type === 0xf00b || r.type === 0xf122) {
         const n = (dv.getUint16(q, true) >> 4) & 0xfff;
         for (let k = 0; k < n; k++) {
-          const id = dv.getUint16(q + 8 + k * 6, true) & 0x3fff;
-          if (id === 0x0104 || id === 0x0186 || id === 0x0105 || id === 0x010c) return null;
+          const opid = dv.getUint16(q + 8 + k * 6, true);
+          const id = opid & 0x3fff;
+          if (id === 0x0104 || id === 0x0186) {
+            // a picture (or picture fill) from the store: carried with its blip
+            const pib = dv.getUint32(q + 10 + k * 6, true);
+            if (opid & 0x8000 || !blipRecs[pib]) return null;
+            if (!pibs.includes(pib)) pibs.push(pib);
+          }
+          if (id === 0x0105 || id === 0x010c) return null;
           if (id === 0x0080) txid = top ? dv.getUint32(q + 10 + k * 6, true) : -1; // lTxid
         }
       }
@@ -1262,10 +1314,11 @@ function parseShapes(table: Uint8Array, fib: ReturnType<typeof parseFib>, part: 
         const inner = scan(q + 8, q + 8 + r.len, false);
         if (!inner) return null;
         if (inner.txid) txid = -1;
+        for (const p of inner.pibs) if (!pibs.includes(p)) pibs.push(p);
       }
       q += 8 + r.len;
     }
-    return { txid };
+    return { txid, pibs };
   };
   // The story ids of every text box in a container, in order.
   const allTxids = (o: number, e: number): number[] => {
@@ -1311,8 +1364,11 @@ function parseShapes(table: Uint8Array, fib: ReturnType<typeof parseFib>, part: 
           // Carried: a plain shape, a text box that is the first of its chain, or a group (its
           // boxes then save as one drawing with several stories).
           const single = info && info.txid >= 0 && (info.txid & 0xffff) === 0;
-          const group = info && info.txid < 0 && r.type === 0xf003 && txids.length > 0;
-          bySpid.set(spid, { ...(single || group ? { raw: table.slice(c, cEnd) } : {}), ...(single && info!.txid ? { txid: info!.txid } : {}), txids });
+          const group = info && info.txid < 0 && r.type === 0xf003 && (txids.length > 0 || info.pibs.length > 0);
+          // the blips its pictures show follow the container, in order of first use
+          const blips = info ? info.pibs.map((p) => blipRecs[p]!) : [];
+          const body = single || group ? catBytes([table.slice(c, cEnd), ...blips]) : undefined;
+          bySpid.set(spid, { ...(body ? { raw: body } : {}), ...(single && info!.txid ? { txid: info!.txid } : {}), ...(blips.length ? { pics: true } : {}), txids });
         }
       }
     }
@@ -1328,7 +1384,7 @@ function parseShapes(table: Uint8Array, fib: ReturnType<typeof parseFib>, part: 
     const raw = new Uint8Array(26 + c.raw.length);
     raw.set(table.subarray(f, f + 26), 0);
     raw.set(c.raw, 26);
-    out.set(cp, { raw, txid: c.txid, txids: c.txids });
+    out.set(cp, { raw, txid: c.txid, txids: c.txids, pics: c.pics });
   }
   return out;
 }
@@ -1508,7 +1564,7 @@ function readParts(bytes: Uint8Array): DocParts {
   const commentIds: string[] = [];
   const comments = parseComments(full, fib, table, atnStart, cpToFc, charSpans, cmtRefMap, commentIds);
   const cmtRanges = parseCommentRanges(table, text, fib.fc(FC.plcfandRef), fib.fc(FC.plcfAtnBkf), fib.fc(FC.plcfAtnBkl), commentIds);
-  const { header, footer, extra: hfExtra } = parseHeaderFooter(full, fib, table, cpToFc, charSpans, imageAt, styleChpAt, (cp) => lookup(paraSpans, cpToFc(cp)), parseFloats(wd, table, fib, 1));
+  const { header, footer, extra: hfExtra } = parseHeaderFooter(full, fib, table, cpToFc, charSpans, imageAt, styleChpAt, (cp) => lookup(paraSpans, cpToFc(cp)), parseFloats(wd, table, fib, 1), wd);
   const textboxes = parseTextboxes(full, fib, table, cpToFc, charSpans, imageAt, paraAtCp, subLabel);
   // An MS Equation 3.0 object stores its formula as MTEF in the "Equation Native" stream. We
   // can recover MathML for the common constructs; multiple equations can't be told apart from
@@ -1518,7 +1574,7 @@ function readParts(bytes: Uint8Array): DocParts {
   const rmFc = fib.fc(FC.sttbfRMark);
   const rmAuthors = parseSttbStrings(table, rmFc.fc, rmFc.lcb);
   const floats = parseFloats(wd, table, fib);
-  const shapes = parseShapes(table, fib);
+  const shapes = parseShapes(table, fib, 0, wd);
   // Shapes are placed from their anchor paragraph; page-relative offsets go through its section's margins.
   const drawShape = (raw: Uint8Array, cp: number): string | null => {
     const g = (sections.find((sec) => cp < sec.endCp) ?? sections[sections.length - 1])?.geom ?? page;
@@ -2066,7 +2122,7 @@ function buildHtml(
       const shape = shapes.get(cp);
       if (shape?.raw && !shape.txids.length && !injected && !inShapeResult) {
         flushRun();
-        const drawn = drawShape(shape.raw, cp); // drawn read-only from its type, fill, line and position
+        const drawn = drawShape(shape.raw, cp) ?? (shape.pics ? carriedPicSvg(shape.raw) : null); // drawn read-only from its type, fill, line and position
         runHtml += `<span class="doc-shape" data-doc-shape="${bytesToBase64(shape.raw)}" contenteditable="false">${drawn ?? ""}</span>`;
         if (drawn) paraHasFloat = true;
         continue;
