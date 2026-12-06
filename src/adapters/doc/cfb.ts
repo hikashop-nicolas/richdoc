@@ -22,7 +22,7 @@ export function isCfb(bytes: Uint8Array): boolean {
 // Reader
 // ---------------------------------------------------------------------------
 
-export function readCfb(bytes: Uint8Array): Map<string, Uint8Array> {
+function openCfb(bytes: Uint8Array) {
   if (!isCfb(bytes)) throw new Error("not a compound file");
   const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   const sectorSize = 1 << dv.getUint16(30, true);
@@ -97,6 +97,7 @@ export function readCfb(bytes: Uint8Array): Map<string, Uint8Array> {
       child: ddv.getUint32(b + 76, true),
       start: ddv.getUint32(b + 116, true),
       size: ddv.getUint32(b + 120, true),
+      clsid: dir.slice(b + 80, b + 96),
     };
   };
   const root = slot(0); // the Root Entry is always directory slot 0
@@ -125,6 +126,12 @@ export function readCfb(bytes: Uint8Array): Map<string, Uint8Array> {
     return out.subarray(0, size);
   };
 
+  const read = (e: { start: number; size: number }): Uint8Array => (e.size < miniCutoff ? readMini(e.start, e.size) : readRegular(e.start, e.size));
+  return { slot, root, read };
+}
+
+export function readCfb(bytes: Uint8Array): Map<string, Uint8Array> {
+  const { slot, root, read } = openCfb(bytes);
   // In-order tree walk from the root's child; recurse into storages so nested streams are still
   // reachable, but track depth (0 = direct child of root) so the shallowest wins per name.
   const best = new Map<string, { start: number; size: number; depth: number }>();
@@ -147,9 +154,55 @@ export function readCfb(bytes: Uint8Array): Map<string, Uint8Array> {
 
   const result = new Map<string, Uint8Array>();
   for (const [name, e] of best) {
-    result.set(name, e.size < miniCutoff ? readMini(e.start, e.size) : readRegular(e.start, e.size));
+    result.set(name, read(e));
   }
   return result;
+}
+
+/** A storage (directory) of a compound file with its CLSID and children, read in full. */
+export interface CfbStorage {
+  name: string;
+  clsid?: Uint8Array; // 16 bytes
+  children: (CfbInput | CfbStorage)[];
+}
+
+/** The storage at `path` (e.g. ["ObjectPool", "_123"]) with everything under it, or null. */
+export function readCfbStorage(bytes: Uint8Array, path: string[]): CfbStorage | null {
+  const { slot, root, read } = openCfb(bytes);
+  const siblings = (first: number): number[] => {
+    const out: number[] = [];
+    const seen = new Set<number>();
+    const go = (i: number): void => {
+      if (i >= FATSECT || seen.has(i) || out.length > 4096) return;
+      seen.add(i);
+      const e = slot(i);
+      if (!e) return;
+      go(e.left);
+      out.push(i);
+      go(e.right);
+    };
+    go(first);
+    return out;
+  };
+  const build = (i: number, depth: number): CfbStorage => {
+    const e = slot(i)!;
+    const children: (CfbInput | CfbStorage)[] = [];
+    if (depth < 8) for (const c of siblings(e.child)) {
+      const ce = slot(c)!;
+      if (ce.type === 2) children.push({ name: ce.name, data: read(ce).slice() });
+      else if (ce.type === 1) children.push(build(c, depth + 1));
+    }
+    return { name: e.name, clsid: e.clsid, children };
+  };
+  let cur = 0;
+  for (const name of path) {
+    const e = slot(cur);
+    if (!e || e.child >= FATSECT) return null;
+    const hit = siblings(e.child).find((i) => slot(i)?.type === 1 && slot(i)!.name === name);
+    if (hit === undefined) return null;
+    cur = hit;
+  }
+  return root && cur ? build(cur, 0) : null;
 }
 
 // ---------------------------------------------------------------------------
@@ -169,31 +222,67 @@ export interface CfbInput {
   data: Uint8Array;
 }
 
-/** Build a compound file from named streams (all placed in regular sectors). */
-export function writeCfb(streams: CfbInput[]): Uint8Array {
-  // Pad each stream to a whole number of sectors, and to at least the mini cutoff so it
-  // never needs the mini stream. Assign sector chains in order starting at sector 0.
-  interface Placed {
+/** Build a compound file from named top-level streams (all placed in regular sectors) plus
+ * optional storages carried as they were (their small streams go in the mini stream). */
+export function writeCfb(streams: CfbInput[], storages: CfbStorage[] = []): Uint8Array {
+  // Top-level streams are padded to whole sectors and to at least the mini cutoff so they never
+  // need the mini stream. Streams inside storages keep their exact size (small ones go mini).
+  interface Entry {
     name: string;
-    size: number; // real (unpadded) size, written to the directory entry
-    startSector: number;
-    sectorCount: number;
-    padded: Uint8Array;
+    type: number; // 1 storage, 2 stream
+    clsid?: Uint8Array;
+    data?: Uint8Array; // stream bytes as stored (padded for top-level streams)
+    size: number;
+    mini: boolean;
+    start: number;
+    kids: number[]; // child entry indices (storages)
   }
-  const placed: Placed[] = [];
-  let sector = 0;
+  const entries: Entry[] = [{ name: "Root Entry", type: 5, size: 0, mini: false, start: ENDOFCHAIN, kids: [] }];
   for (const s of streams) {
     const paddedLen = Math.max(MINI_CUTOFF, Math.ceil(s.data.length / SECTOR) * SECTOR) || MINI_CUTOFF;
     const padded = new Uint8Array(paddedLen);
     padded.set(s.data);
-    const count = paddedLen / SECTOR;
-    placed.push({ name: s.name, size: paddedLen, startSector: sector, sectorCount: count, padded });
-    sector += count;
+    entries[0].kids.push(entries.length);
+    entries.push({ name: s.name, type: 2, data: padded, size: paddedLen, mini: false, start: 0, kids: [] });
   }
+  const addStorage = (st: CfbStorage, parent: number): void => {
+    const idx = entries.length;
+    entries[parent].kids.push(idx);
+    entries.push({ name: st.name, type: 1, clsid: st.clsid, size: 0, mini: false, start: 0, kids: [] });
+    for (const c of st.children) {
+      if ("children" in c) addStorage(c, idx);
+      else {
+        entries[idx].kids.push(entries.length);
+        entries.push({ name: c.name, type: 2, data: c.data, size: c.data.length, mini: c.data.length < MINI_CUTOFF, start: 0, kids: [] });
+      }
+    }
+  };
+  for (const st of storages) addStorage(st, 0);
+
+  // Regular sectors: every non-mini stream in entry order, then the mini stream container.
+  let sector = 0;
+  for (const e of entries) {
+    if (e.type !== 2 || e.mini) continue;
+    e.start = e.size ? sector : ENDOFCHAIN;
+    sector += Math.ceil(e.size / SECTOR);
+  }
+  const miniParts: Entry[] = entries.filter((e) => e.type === 2 && e.mini);
+  let miniSectors = 0;
+  for (const e of miniParts) {
+    e.start = e.size ? miniSectors : ENDOFCHAIN;
+    miniSectors += Math.ceil(e.size / 64);
+  }
+  const miniStreamLen = miniSectors * 64;
+  const miniStreamStart = sector;
+  const miniStreamSectors = Math.ceil(miniStreamLen / SECTOR);
+  sector += miniStreamSectors;
+  const miniFatStart = sector;
+  const miniFatSectors = Math.ceil(miniSectors / (SECTOR / 4));
+  sector += miniFatSectors;
   const dataSectors = sector;
 
-  // Directory: Root Entry + one per stream. Count directory sectors (4 entries per sector).
-  const dirEntryCount = placed.length + 1;
+  // Directory: 4 entries per sector.
+  const dirEntryCount = entries.length;
   const dirSectorCount = Math.ceil(dirEntryCount / (SECTOR / 128));
   const dirStartSector = dataSectors;
 
@@ -213,50 +302,59 @@ export function writeCfb(streams: CfbInput[]): Uint8Array {
   const linkChain = (start: number, count: number): void => {
     for (let i = 0; i < count; i++) fat[start + i] = i === count - 1 ? ENDOFCHAIN : start + i + 1;
   };
-  for (const p of placed) linkChain(p.startSector, p.sectorCount);
+  for (const e of entries) if (e.type === 2 && !e.mini && e.size) linkChain(e.start, Math.ceil(e.size / SECTOR));
+  if (miniStreamSectors) linkChain(miniStreamStart, miniStreamSectors);
+  if (miniFatSectors) linkChain(miniFatStart, miniFatSectors);
   linkChain(dirStartSector, dirSectorCount);
   for (let i = 0; i < fatSectorCount; i++) fat[fatStartSector + i] = FATSECT;
+  const miniFat = new Uint32Array(miniFatSectors * (SECTOR / 4)).fill(FREESECT);
+  for (const e of miniParts) {
+    const n = Math.ceil(e.size / 64);
+    for (let i = 0; i < n; i++) miniFat[e.start + i] = i === n - 1 ? ENDOFCHAIN : e.start + i + 1;
+  }
+  if (miniStreamLen) { entries[0].start = miniStreamStart; entries[0].size = miniStreamLen; }
 
-  // Directory entries. Build a balanced BST honouring CFB name ordering; entry 0 is Root.
+  // Directory entries: each storage's children form a balanced BST in CFB name order.
   const dirBuf = new Uint8Array(dirSectorCount * SECTOR);
   const ddv = new DataView(dirBuf.buffer);
   const NOSTREAM = 0xffffffff;
-  // Stream entry indices are 1..n, ordered as given; sort those indices by CFB name order.
-  const order = placed.map((_, i) => i + 1).sort((a, b) => (nameLess(placed[a - 1].name, placed[b - 1].name) ? -1 : 1));
   const left = new Array(dirEntryCount).fill(NOSTREAM);
   const right = new Array(dirEntryCount).fill(NOSTREAM);
-  const buildTree = (lo: number, hi: number): number => {
-    if (lo > hi) return NOSTREAM;
-    const mid = (lo + hi) >> 1;
-    const idx = order[mid];
-    left[idx] = buildTree(lo, mid - 1);
-    right[idx] = buildTree(mid + 1, hi);
-    return idx;
-  };
-  const rootChild = buildTree(0, order.length - 1);
+  const child = new Array(dirEntryCount).fill(NOSTREAM);
+  for (let p = 0; p < entries.length; p++) {
+    const kids = entries[p].kids;
+    if (!kids.length) continue;
+    const order = [...kids].sort((a, b) => (nameLess(entries[a].name, entries[b].name) ? -1 : 1));
+    const buildTree = (lo: number, hi: number): number => {
+      if (lo > hi) return NOSTREAM;
+      const mid = (lo + hi) >> 1;
+      const idx = order[mid];
+      left[idx] = buildTree(lo, mid - 1);
+      right[idx] = buildTree(mid + 1, hi);
+      return idx;
+    };
+    child[p] = buildTree(0, order.length - 1);
+  }
 
-  const writeEntry = (i: number, name: string, type: number, start: number, size: number, l: number, r: number, child: number): void => {
+  const writeEntry = (i: number, e: Entry): void => {
     const base = i * 128;
+    const name = e.name;
     for (let j = 0; j < name.length && j < 31; j++) {
       dirBuf[base + j * 2] = name.charCodeAt(j) & 0xff;
       dirBuf[base + j * 2 + 1] = (name.charCodeAt(j) >> 8) & 0xff;
     }
     ddv.setUint16(base + 64, (Math.min(name.length, 31) + 1) * 2, true); // name length incl. null
-    dirBuf[base + 66] = type;
+    dirBuf[base + 66] = e.type;
     dirBuf[base + 67] = 1; // colour: black
-    ddv.setUint32(base + 68, l, true);
-    ddv.setUint32(base + 72, r, true);
-    ddv.setUint32(base + 76, child, true);
-    ddv.setUint32(base + 116, start, true);
-    ddv.setUint32(base + 120, size, true);
+    ddv.setUint32(base + 68, left[i], true);
+    ddv.setUint32(base + 72, right[i], true);
+    ddv.setUint32(base + 76, child[i], true);
+    if (e.clsid?.length === 16) dirBuf.set(e.clsid, base + 80);
+    ddv.setUint32(base + 116, e.type === 1 ? 0 : e.start, true);
+    ddv.setUint32(base + 120, e.type === 1 ? 0 : e.size, true);
     // size high dword (offset 124) stays 0.
   };
-  // Root Entry: type 5, no mini stream (start ENDOFCHAIN, size 0), child = tree root.
-  writeEntry(0, "Root Entry", 5, ENDOFCHAIN, 0, NOSTREAM, NOSTREAM, rootChild);
-  for (let k = 0; k < placed.length; k++) {
-    const p = placed[k];
-    writeEntry(k + 1, p.name, 2, p.startSector, p.size, left[k + 1], right[k + 1], NOSTREAM);
-  }
+  entries.forEach((e, i) => writeEntry(i, e));
   // Unused directory entries: type 0, all pointers NOSTREAM.
   for (let i = dirEntryCount; i < dirSectorCount * (SECTOR / 128); i++) {
     ddv.setUint32(i * 128 + 68, NOSTREAM, true);
@@ -276,14 +374,16 @@ export function writeCfb(streams: CfbInput[]): Uint8Array {
   odv.setUint32(44, fatSectorCount, true);
   odv.setUint32(48, dirStartSector, true);
   odv.setUint32(56, MINI_CUTOFF, true);
-  odv.setUint32(60, ENDOFCHAIN, true); // first mini FAT sector (none)
-  odv.setUint32(64, 0, true); // number of mini FAT sectors
+  odv.setUint32(60, miniFatSectors ? miniFatStart : ENDOFCHAIN, true); // first mini FAT sector
+  odv.setUint32(64, miniFatSectors, true); // number of mini FAT sectors
   odv.setUint32(68, ENDOFCHAIN, true); // first DIFAT sector (none)
   odv.setUint32(72, 0, true); // number of DIFAT sectors
   for (let i = 0; i < 109; i++) odv.setUint32(76 + i * 4, i < fatSectorCount ? fatStartSector + i : FREESECT, true);
 
   const sectorAt = (s: number) => SECTOR + s * SECTOR;
-  for (const p of placed) out.set(p.padded, sectorAt(p.startSector));
+  for (const e of entries) if (e.type === 2 && !e.mini && e.size) out.set(e.data!, sectorAt(e.start));
+  for (const e of miniParts) if (e.size) out.set(e.data!, sectorAt(miniStreamStart) + e.start * 64);
+  if (miniFatSectors) out.set(new Uint8Array(miniFat.buffer), sectorAt(miniFatStart));
   out.set(dirBuf, sectorAt(dirStartSector));
   // FAT sectors.
   const fatBytes = new Uint8Array(fat.buffer, 0, fatSectorCount * SECTOR);

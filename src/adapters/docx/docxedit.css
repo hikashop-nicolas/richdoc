@@ -113,6 +113,8 @@
 .docx-textbox > p:last-child { margin-bottom: 0; }
 /* An imported .doc equation we could not decode to MathML: an inert, clearly-labelled marker
    (better than silently dropping it or fabricating possibly-wrong math). */
+.doc-ole[data-label] { display: inline-block; box-sizing: border-box; border: 1px dashed #9aa0a6; background: #f1f3f4; vertical-align: bottom; overflow: hidden; user-select: none; }
+.doc-ole[data-label]::after { content: attr(data-label); display: block; padding: 2px 4px; font: 11px sans-serif; color: #5f6368; }
 .docx-eq-raw { display: inline-block; padding: 0 4px; border: 1px dashed #999; border-radius: 3px; color: #888; font-style: italic; user-select: none; }
 
 /* Insert-table grid picker (drag/hover to choose size). */

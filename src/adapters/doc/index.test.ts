@@ -519,8 +519,8 @@ describe("doc write -> read round trip", () => {
     expect(html).toContain('<span class="docx-eq" data-rdoc-eq');
     expect(html).toContain("<msup><mi>x</mi><mn>2</mn></msup>"); // x squared
     expect(html).toMatch(/The formula is .*<\/span> here\./); // placed inline at its field
-    // On save the equation degrades to the math's text content (no OLE synthesis).
-    expect(docToHtml(htmlToDoc(html))).toContain("x2+1");
+    // Without its source file the object cannot be carried: only its preview picture is kept.
+    expect(docToHtml(htmlToDoc(html))).toContain('class="doc-pic"');
   });
 
   it("resolves section margins: negative bottom -> footer distance, gutter added to left", () => {

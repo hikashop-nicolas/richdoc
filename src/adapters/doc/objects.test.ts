@@ -1,0 +1,100 @@
+import { gunzipSync } from "fflate";
+import { describe, expect, it } from "vitest";
+import { readCfb, readCfbStorage, writeCfb } from "./cfb";
+import { docToParts, extractImageHtml } from "./read";
+import { htmlToDoc } from "./write";
+import { PICTURES_DOC_GZ_B64 } from "./objects.fixture";
+import { EQUATION_DOC_GZ_B64 } from "./textbox.fixture";
+
+const gunzip = (b64: string) => gunzipSync(Uint8Array.from(atob(b64), (c) => c.charCodeAt(0)));
+const save = (bytes: Uint8Array, body: string) => {
+  const p = docToParts(bytes);
+  return htmlToDoc(body, p.page, p.notes, [], { header: p.header, footer: p.footer, ...(p.hfExtra ?? {}) }, { source: bytes });
+};
+const raws = (html: string) => [...html.matchAll(/data-doc-pic="([^"]+)"/g)].map((m) => m[1]);
+
+describe("cfb storages", () => {
+  it("writes and reads back nested storages with their CLSID and exact stream sizes", () => {
+    const clsid = Uint8Array.from({ length: 16 }, (_, i) => i + 1);
+    const small = Uint8Array.from([1, 2, 3, 4, 5]);
+    const big = Uint8Array.from({ length: 5000 }, (_, i) => i & 0xff);
+    const out = writeCfb([{ name: "WordDocument", data: Uint8Array.from([9, 9]) }], [
+      { name: "ObjectPool", children: [{ name: "_42", clsid, children: [{ name: "\x01Ole", data: small }, { name: "CONTENTS", data: big }] }] },
+    ]);
+    const st = readCfbStorage(out, ["ObjectPool", "_42"])!;
+    expect(st).not.toBeNull();
+    expect([...st.clsid!]).toEqual([...clsid]);
+    const get = (n: string) => st.children.find((c) => c.name === n) as { data: Uint8Array };
+    expect([...get("\x01Ole").data]).toEqual([...small]);
+    expect([...get("CONTENTS").data]).toEqual([...big]);
+    expect(readCfb(out).get("WordDocument")!.subarray(0, 2)).toEqual(Uint8Array.from([9, 9]));
+    expect(readCfbStorage(out, ["ObjectPool", "_43"])).toBeNull();
+  });
+});
+
+describe("doc pictures the browser cannot draw", () => {
+  const bytes = gunzip(PICTURES_DOC_GZ_B64);
+
+  it("keeps a WMF picture as a sized placeholder that is written back byte for byte", () => {
+    const body = docToParts(bytes).body;
+    expect(body).toMatch(/Metafile here: <span class="doc-pic" data-doc-pic="[^"]+"[^>]*width:\d+px;height:\d+px/);
+    const before = raws(body);
+    expect(before.length).toBe(2); // the WMF placeholder and the PNG <img>
+    const after = raws(docToParts(save(bytes, body.replace("Metafile here:", "Metafile here (edited):"))).body);
+    expect(after).toEqual(before);
+  });
+
+  it("rebuilds a picture the user resized instead of carrying its old bytes", () => {
+    const body = docToParts(bytes).body.replace(/<img /, '<img style="width:40px;height:40px" ');
+    const out = docToParts(save(bytes, body)).body;
+    expect(out).toContain("<img ");
+    expect(raws(out)[1]).not.toBe(raws(docToParts(bytes).body)[1]);
+  });
+
+  it("reads a first-page footer that holds only a picture", () => {
+    expect(docToParts(bytes).hfExtra?.firstFooter).toContain("<img ");
+  });
+
+  it("shows a DIB blip as a bitmap", () => {
+    // PICF (68 bytes) + empty shape container + BSE holding a 1x1 24-bit DIB blip.
+    const dib = [40, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 24, 0, ...new Array(24).fill(0), 0, 0, 255, 0];
+    const blip = [0x80, 0x7a, 0x1f, 0xf0, ...le32(17 + dib.length), ...new Array(17).fill(0), ...dib];
+    const bse = [0x02, 0x00, 0x07, 0xf0, ...le32(36 + blip.length), ...new Array(36).fill(0), ...blip];
+    const sp = [0x0f, 0x00, 0x04, 0xf0, 0, 0, 0, 0];
+    const picf = new Array(68).fill(0);
+    const total = 68 + sp.length + bse.length;
+    picf.splice(0, 8, ...le32(total), 68, 0, 0x64, 0);
+    picf.splice(28, 8, 0xdc, 0x05, 0xdc, 0x05, 0xe8, 0x03, 0xe8, 0x03); // 1500 x 1500 twips at 100%
+    const html = extractImageHtml(Uint8Array.from([...picf, ...sp, ...bse]), 0)!;
+    expect(html).toMatch(/^<img src="data:image\/bmp;base64,Qk/);
+  });
+});
+
+describe("doc embedded objects", () => {
+  const bytes = gunzip(EQUATION_DOC_GZ_B64);
+
+  it("carries an embedded equation object and its storage through an edit", () => {
+    const body = docToParts(bytes).body;
+    const id = /data-doc-ole="(\d+)"/.exec(body)?.[1];
+    expect(id).toBeTruthy();
+    expect(body).toMatch(/<span class="doc-ole"[^>]*data-doc-pic="[^"]+"[^>]*><span class="docx-eq"/);
+    const out = save(bytes, body.replace("The formula is", "The formula (edited) is"));
+    const st = readCfbStorage(out, ["ObjectPool", `_${id}`]);
+    expect(st?.children.some((c) => c.name === "Equation Native")).toBe(true);
+    const back = docToParts(out).body;
+    expect(back).toContain(`data-doc-ole="${id}"`);
+    expect(back).toContain("<msup><mi>x</mi><mn>2</mn></msup>");
+    expect(raws(back)).toEqual(raws(body));
+  });
+
+  it("writes an equation the user re-edited as its text, without the stale object", () => {
+    const body = docToParts(bytes).body.replace('<span class="docx-eq" data-rdoc-eq', '<span class="docx-eq" data-latex="y" data-rdoc-eq');
+    const out = save(bytes, body);
+    expect(readCfbStorage(out, ["ObjectPool"])).toBeNull();
+    expect(docToParts(out).body).toContain("x2+1");
+  });
+});
+
+function le32(n: number): number[] {
+  return [n & 0xff, (n >> 8) & 0xff, (n >> 16) & 0xff, (n >>> 24) & 0xff];
+}
