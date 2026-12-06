@@ -811,3 +811,14 @@ describe("table bar properties", () => {
     expect(html).toMatch(/<td[^>]*><p>one<\/p><p>two<\/p><\/td>/);
   });
 });
+
+describe("nested lists", () => {
+  const parse = (html: string) => new DOMParser().parseFromString(`<body>${html}</body>`, "text/html").body;
+  it("writes .doc lists nested deeper than two levels, numbered and bulleted", () => {
+    const back = parse(docToHtml(htmlToDoc("<ol><li>one<ol><li>two<ol><li>three<ol><li>four</li></ol></li></ol></li></ol></li><li>five</li></ol><ul><li>b1<ul><li>b2<ul><li>b3</li></ul></li></ul></li></ul>")));
+    const items = Array.from(back.querySelectorAll("li"));
+    expect(items.map((li) => li.textContent)).toEqual(["one", "two", "three", "four", "five", "b1", "b2", "b3"]);
+    expect(items.map((li) => li.getAttribute("data-doc-ilvl"))).toEqual(["0", "1", "2", "3", "0", "0", "1", "2"]);
+    expect(items.map((li) => li.style.listStyleType.replace(/["']/g, "").trim())).toEqual(["1.", "a.", "i.", "1.", "2.", "•", "◦", "▪"]);
+  });
+});
