@@ -41,8 +41,8 @@ interface Run {
   cmtRange?: { id: string; end: boolean }; // where a commented range opens or closes
   image?: { bytes: Uint8Array; mime: string; wTwips: number; hTwips: number }; // an inline picture
   shape?: Uint8Array; // a drawn shape carried from the source: its FSPA + OfficeArt container
-  txbx?: Para[]; // with shape: a text box whose story these paragraphs are
-  txid?: number; // that story's id in the written file ((index + 1) << 16)
+  txbx?: Para[][]; // with shape: the stories of its text boxes (one, or a group's several)
+  txids?: number[]; // those stories' ids in the written file ((index + 1) << 16)
   float?: { bytes: Uint8Array; mime: string; xTw: number; yTw: number; wTw: number; hTw: number; reserve: boolean }; // an anchored floating picture (0x08)
   formData?: Uint8Array; // a form field's data (NilPICFAndBinData), written to the Data stream
   picLoc?: number; // sprmCPicLocation: this picture's offset in the Data stream (set during assembly)
@@ -70,7 +70,7 @@ interface Para {
   table?: { cell?: boolean; ttp?: boolean; cols?: number; shd?: (number | null)[]; header?: boolean; depth?: number; width?: number };
   noteBoundary?: SubKind; // first para of a note/comment (or its subdoc's trailing mark)
   hddStory?: number; // first paragraph of header/footer story slot 0..5 (even/odd/first)
-  txbxStory?: number; // first paragraph of text box story k (k = count: the closing mark)
+  boxStory?: { part: 0 | 1; k: number }; // first paragraph of text box story k (k = count: the closing mark); part 1 = headers
   frame?: Uint8Array; // positioned-frame sprms carried from the source
   secBreak?: PageGeometry; // this paragraph ends a section with this geometry
 }
@@ -425,7 +425,19 @@ function cellParas(td: Element, depth = 1, width = 8640): Para[] {
   const out: Para[] = [];
   for (const b of blocks) {
     if (b.tagName === "TABLE") {
+      const from = out.length;
       for (const tr of Array.from(b.querySelectorAll(":scope > tr, :scope > tbody > tr, :scope > thead > tr"))) out.push(...rowParas(tr, depth + 1, false, width - 216));
+      const tp = b.getAttribute("data-doc-tpos");
+      if (tp) for (let k = from; k < out.length; k++) if (out[k]!.table?.ttp && out[k]!.table!.depth === depth + 1) out[k]!.frame = Uint8Array.from(atob(tp), (ch) => ch.charCodeAt(0));
+      continue;
+    }
+    if (groupTaken.has(b)) continue;
+    const stories = b.tagName === "DIV" && b.classList.contains("docx-textbox") && b.getAttribute("data-doc-shape") ? txbxStories(b) : null;
+    if (stories) {
+      // A text box anchored in the cell: at the end of the paragraph before it.
+      const prev = out[out.length - 1];
+      const host = prev && prev.table?.depth === depth && !prev.table.ttp ? prev : (out.push({ align: 0, runs: [], istd: 0, table: { depth } }), out[out.length - 1]!);
+      host.runs.push(...txbxAnchor(b, F, stories));
       continue;
     }
     const runs: Run[] = [];
@@ -468,23 +480,29 @@ function parseHtml(bodyHtml: string, txbx = false): Para[] {
       if (child.classList.contains("docx-field-toc")) emitToc(child as HTMLElement, paras);
       else if (tag === "ul") walk(child, { ordered: false, depth: list ? list.depth + 1 : 0 });
       else if (tag === "ol") walk(child, { ordered: true, depth: list ? list.depth + 1 : 0 });
-      else if (tag === "table" && child.getAttribute("data-doc-frame")) {
-        // A table in a positioned frame: every paragraph of it carries the frame.
+      else if (tag === "table" && (child.getAttribute("data-doc-frame") || child.getAttribute("data-doc-tpos"))) {
+        // A table in a positioned frame: every paragraph of it carries the frame. A floating
+        // table: its row marks carry the position.
         const from = paras.length;
         walk(child, list);
-        const frame = Uint8Array.from(atob(child.getAttribute("data-doc-frame")!), (ch) => ch.charCodeAt(0));
-        for (let k = from; k < paras.length; k++) paras[k]!.frame = frame;
+        const bytes = (a: string) => { const v = child.getAttribute(a); return v ? Uint8Array.from(atob(v), (ch) => ch.charCodeAt(0)) : undefined; };
+        const frame = bytes("data-doc-frame"), tpos = bytes("data-doc-tpos");
+        for (let k = from; k < paras.length; k++) {
+          const q = paras[k]!;
+          if (frame) q.frame = frame;
+          if (tpos && q.table?.ttp && (q.table.depth ?? 1) === 1) q.frame = q.frame ? Uint8Array.from([...q.frame, ...tpos]) : tpos;
+        }
       }
       else if (tag === "table" || tag === "tbody") walk(child, list);
       else if (tag === "thead") walk(child, list, true);
       else if (tag === "tr") paras.push(...rowParas(child, 1, inHead));
-      else if (txbx && tag === "div" && child.classList.contains("docx-textbox") && child.getAttribute("data-doc-shape")) {
+      else if (txbx && groupTaken.has(child)) continue;
+      else if (txbx && tag === "div" && child.classList.contains("docx-textbox") && child.getAttribute("data-doc-shape") && txbxStories(child)) {
         // A text box read with its shape: anchored at the end of the paragraph before it, its
         // paragraphs go to the text box story.
-        const bin = atob(child.getAttribute("data-doc-shape") || "");
         const prev = paras[paras.length - 1];
         const host = prev && !prev.table && prev.endChar !== 0x0c ? prev : (paras.push({ align: 0, runs: [], istd: 0 }), paras[paras.length - 1]!);
-        host.runs.push({ ...mkRun("\x08", { b: false, i: false, u: false, strike: false }), special: true, shape: Uint8Array.from(bin, (ch) => ch.charCodeAt(0)), txbx: parseHtml(child.innerHTML) });
+        host.runs.push(...txbxAnchor(child, { b: false, i: false, u: false, strike: false }, txbxStories(child)!));
       }
       else if ((tag === "div" || tag === "blockquote") && Array.from(child.children).some((c) => blockTags.has(c.tagName.toLowerCase()) || /^(table|ul|ol)$/i.test(c.tagName))) {
         walk(child, list); // a container of paragraphs (e.g. a text box): keep them apart
@@ -1129,7 +1147,7 @@ function buildCommentParas(text: string): Para[] {
 // footer, first-page header, first-page footer.
 function buildHddParas(hf?: HeaderFooter): Para[] {
   const trail = (): Para => ({ align: 0, runs: [], istd: 0 });
-  const story = (html?: string): Para[] => (html && html.trim() ? [...parseHtml(html), trail()] : []);
+  const story = (html?: string): Para[] => (html && html.trim() ? [...parseHtml(html, true), trail()] : []);
   const slots = [hf?.evenHeader, hf?.header, hf?.evenFooter, hf?.footer, hf?.firstHeader, hf?.firstFooter];
   const out: Para[] = [];
   slots.forEach((html, k) => {
@@ -1272,23 +1290,60 @@ function buildPictureData(bytes: Uint8Array, blip: { bt: number; type: number; i
 // FSPA rect -> position, spid -> pib -> blip.
 // ---------------------------------------------------------------------------
 
-interface FloatAnchor { cp: number; float?: NonNullable<Run["float"]>; shape?: Uint8Array; txid?: number }
+// Text box divs a group's first box took as its other stories (skipped when met).
+const groupTaken = new WeakSet<Element>();
+// The stories of a carried text box div: its own, plus for a group the boxes after it; null when
+// a group lost some of its boxes (then they all stay inline).
+function txbxStories(div: Element): Para[][] | null {
+  const n = Number(div.getAttribute("data-doc-group")) || 1;
+  const els = [div];
+  for (let e = div.nextElementSibling; e && els.length < n; e = e.nextElementSibling) {
+    if (!e.classList.contains("docx-textbox") || e.getAttribute("data-doc-shape")) break;
+    els.push(e);
+  }
+  if (els.length < n) return null;
+  for (const e of els.slice(1)) groupTaken.add(e);
+  return els.map((e) => parseHtml(e.innerHTML));
+}
 
-// Point a carried text box shape at its story: the ClientTextbox record and the lTxid property.
-function patchTxid(c: Uint8Array, txid: number): void {
+// The runs anchoring a carried text box; an inline one sits in a SHAPE field's result.
+function txbxAnchor(div: Element, f: Fmt, stories: Para[][]): Run[] {
+  const shape = Uint8Array.from(atob(div.getAttribute("data-doc-shape")!), (ch) => ch.charCodeAt(0));
+  const anchor: Run = { ...mkRun("\x08", f), special: true, shape, txbx: stories };
+  if (div.getAttribute("data-doc-inline") !== "1") return [anchor];
+  return [{ ...mkRun("\x13", f), special: true, fldFlt: 95 }, mkRun(" SHAPE  \\* MERGEFORMAT ", f), { ...mkRun("\x14", f), special: true }, anchor, { ...mkRun("\x15", f), special: true }];
+}
+
+interface FloatAnchor { cp: number; float?: NonNullable<Run["float"]>; shape?: Uint8Array; txids?: number[] }
+
+// Point a carried shape's text boxes at their stories, in order of first appearance (a linked
+// box keeps its place in the chain); returns the shape id holding each new story id.
+function patchTxids(c: Uint8Array, ids: number[]): Map<number, number> {
   const dv = new DataView(c.buffer, c.byteOffset, c.byteLength);
+  const high = new Map<number, number>();
+  const where = new Map<number, number>();
+  let spid = 0;
+  const map = (t: number): number => {
+    if (!t) return t;
+    if (!high.has(t >>> 16)) high.set(t >>> 16, ids[high.size] ?? 0);
+    const n = (high.get(t >>> 16)! | (t & 0xffff)) >>> 0;
+    if (!(t & 0xffff) && !where.has(n)) where.set(n, spid);
+    return n;
+  };
   const walk = (o: number, e: number): void => {
     while (o + 8 <= e) {
       const ver = dv.getUint16(o, true) & 0xf, type = dv.getUint16(o + 2, true), len = dv.getUint32(o + 4, true);
-      if (type === 0xf00d && len >= 4) dv.setUint32(o + 8, txid, true);
+      if (type === 0xf00a && len >= 4) spid = dv.getUint32(o + 8, true);
+      else if (type === 0xf00d && len >= 4) dv.setUint32(o + 8, map(dv.getUint32(o + 8, true)), true);
       else if (type === 0xf00b || type === 0xf122) {
         const n = (dv.getUint16(o, true) >> 4) & 0xfff;
-        for (let k = 0; k < n && o + 14 + k * 6 <= e; k++) if ((dv.getUint16(o + 8 + k * 6, true) & 0x3fff) === 0x0080) dv.setUint32(o + 10 + k * 6, txid, true);
+        for (let k = 0; k < n && o + 14 + k * 6 <= e; k++) if ((dv.getUint16(o + 8 + k * 6, true) & 0x3fff) === 0x0080) dv.setUint32(o + 10 + k * 6, map(dv.getUint32(o + 10 + k * 6, true)), true);
       } else if (ver === 0xf) walk(o + 8, Math.min(e, o + 8 + len));
       o += 8 + len;
     }
   };
   walk(0, c.length);
+  return where;
 }
 
 // A carried shape container with every shape id inside renumbered from `next`; returns the count.
@@ -1337,9 +1392,10 @@ function buildFopt(pib: number): Uint8Array {
 // Build the three structures a set of floats needs: the FSPA table (plcfspaMom), the OfficeArt
 // drawing group (fcDggInfo), and the delay bytes appended to the WordDocument stream (holding each
 // blip at its foDelay). spids start at 1024 (the group patriarch); float shapes are 1025, 1026, ...
-function buildFloats(anchors: FloatAnchor[], ccpText: number, delayBase: number): { fspa: Uint8Array; dgg: Uint8Array; delay: Uint8Array; spids: number[] } {
-  const SPID_GROUP = 1024;
-  const pics = anchors.filter((a) => a.float);
+interface BuiltFloats { fspa: Uint8Array; fspaHdr: Uint8Array; dgg: Uint8Array; delay: Uint8Array; txidSpid: Map<number, number>; txidSpidHdr: Map<number, number> }
+function buildFloats(anchors: FloatAnchor[], ccpText: number, delayBase: number, hdrAnchors: FloatAnchor[] = [], ccpHdd = 0): BuiltFloats {
+  const all = [...anchors, ...hdrAnchors];
+  const pics = all.filter((a) => a.float);
 
   // Blip records into the delay area, one BSE per picture float (no de-dup).
   const delay = new Buf();
@@ -1355,39 +1411,67 @@ function buildFloats(anchors: FloatAnchor[], ccpText: number, delayBase: number)
     return { kind, uid, blipRecLen: recBytes.length, foDelay };
   });
 
-  // Shape ids: pictures take one each; a carried shape (or group) takes as many as it holds.
-  let nextSpid = SPID_GROUP + 1;
+  // One drawing per document part: the main text (dgid 1, spids from 1024) and the headers
+  // (dgid 2, spids from 2048). Each takes a patriarch, then its shapes.
   let pib = 0;
-  const shapes = anchors.map((a) => {
-    const spid = nextSpid;
-    if (a.float) { nextSpid++; return { spid, pib: ++pib, body: null as Uint8Array | null }; }
-    const body = a.shape!.slice(26);
-    nextSpid += Math.max(1, renumberSpids(body, spid));
-    if (a.txid) patchTxid(body, a.txid);
-    return { spid, pib: 0, body };
-  });
-  const csp = nextSpid - SPID_GROUP; // patriarch + every shape
+  const drawing = (dgid: number, list: FloatAnchor[], end: number) => {
+    const base = dgid * 1024;
+    const txidSpid = new Map<number, number>();
+    let nextSpid = base + 1;
+    const shapes = list.map((a) => {
+      const spid = nextSpid;
+      if (a.float) { nextSpid++; return { spid, pib: ++pib, body: null as Uint8Array | null }; }
+      const body = a.shape!.slice(26);
+      nextSpid += Math.max(1, renumberSpids(body, spid));
+      if (a.txids?.length) for (const [t, sp] of patchTxids(body, a.txids)) txidSpid.set(t, sp);
+      return { spid, pib: 0, body };
+    });
+    // FSPA plcf: CP array (n anchors + terminator) then a 26-byte FSPA per float.
+    const fspa = new Buf();
+    for (const a of list) fspa.u32(a.cp);
+    fspa.u32(end);
+    list.forEach((a, i) => {
+      fspa.u32(shapes[i]!.spid);
+      if (a.shape) { fspa.bytes(a.shape.subarray(4, 22)); fspa.u32(0); return; } // source rect + flags
+      const f = a.float!;
+      fspa.u32(f.xTw); fspa.u32(f.yTw); fspa.u32(f.xTw + f.wTw); fspa.u32(f.yTw + f.hTw);
+      fspa.u16(0x14 | ((f.reserve ? 1 : 2) << 5)); // flags: bx=2, by=2, wr (1 = top-and-bottom, 2 = none)
+      fspa.u32(0); // cTxbx
+    });
+    const csp = nextSpid - base;
+    const fdg = new Buf();
+    fdg.u32(csp); fdg.u32(nextSpid - 1); // csp, spidCur
+    const spgr = new Buf();
+    // The group patriarch shape (bounds 0, fGroup | fPatriarch).
+    const grp = new Buf();
+    grp.bytes(escherRec(0, 0, 0xf009, (() => { const g = new Buf(); g.u32(0); g.u32(0); g.u32(0); g.u32(0); return g.done(); })()));
+    grp.bytes(escherRec(0, 2, 0xf00a, (() => { const g = new Buf(); g.u32(base); g.u32(0x5); return g.done(); })()));
+    spgr.bytes(escherRec(0, 0xf, 0xf004, grp.done()));
+    // One picture-frame shape per picture float; a carried shape goes in as stored.
+    shapes.forEach((sh) => {
+      if (sh.body) { spgr.bytes(sh.body); return; }
+      const sp = new Buf();
+      sp.bytes(escherRec(0x4b, 2, 0xf00a, (() => { const g = new Buf(); g.u32(sh.spid); g.u32(0xa00); return g.done(); })())); // FSP: picture frame, fHaveSpt | fHaveAnchor
+      sp.bytes(buildFopt(sh.pib));
+      sp.bytes(escherRec(0, 0, 0xf010, (() => { const g = new Buf(); g.u32(0x80000000); return g.done(); })())); // ClientAnchor
+      spgr.bytes(escherRec(0, 0xf, 0xf004, sp.done()));
+    });
+    const dgInner = new Buf();
+    dgInner.bytes(escherRec(dgid, 0, 0xf008, fdg.done()));
+    dgInner.bytes(escherRec(0, 0xf, 0xf003, spgr.done()));
+    return { fspa: fspa.done(), dg: escherRec(0, 0xf, 0xf002, dgInner.done()), txidSpid, csp, spidMax: nextSpid };
+  };
+  const main = drawing(1, anchors, ccpText);
+  const hdr = hdrAnchors.length ? drawing(2, hdrAnchors, ccpHdd) : null;
 
-  // FSPA plcf: CP array (n anchors + terminator) then a 26-byte FSPA per float.
-  const fspa = new Buf();
-  for (const a of anchors) fspa.u32(a.cp);
-  fspa.u32(ccpText);
-  anchors.forEach((a, i) => {
-    fspa.u32(shapes[i]!.spid);
-    if (a.shape) { fspa.bytes(a.shape.subarray(4, 22)); fspa.u32(0); return; } // source rect + flags
-    const f = a.float!;
-    fspa.u32(f.xTw); fspa.u32(f.yTw); fspa.u32(f.xTw + f.wTw); fspa.u32(f.yTw + f.hTw);
-    fspa.u16(0x14 | ((f.reserve ? 1 : 2) << 5)); // flags: bx=2, by=2, wr (1 = top-and-bottom, 2 = none)
-    fspa.u32(0); // cTxbx
-  });
-
-  // OfficeArt drawing group.
+  // OfficeArt drawing group: one id cluster per drawing.
   const fdgg = new Buf();
-  fdgg.u32(nextSpid); // spidMax
-  fdgg.u32(2); // cidcl
-  fdgg.u32(csp); // cspSaved
-  fdgg.u32(1); // cdgSaved
-  fdgg.u32(1); fdgg.u32(nextSpid); // rgidcl[0] = { dgid, cspidCur }
+  fdgg.u32(hdr ? hdr.spidMax : main.spidMax); // spidMax
+  fdgg.u32(hdr ? 3 : 2); // cidcl
+  fdgg.u32(main.csp + (hdr?.csp ?? 0)); // cspSaved
+  fdgg.u32(hdr ? 2 : 1); // cdgSaved
+  fdgg.u32(1); fdgg.u32(main.spidMax - 1024); // rgidcl[0] = { dgid, cspidCur }
+  if (hdr) { fdgg.u32(2); fdgg.u32(hdr.spidMax - 2048); }
   const fdggRec = escherRec(0, 0, 0xf006, fdgg.done());
 
   const bstore = new Buf();
@@ -1401,41 +1485,18 @@ function buildFloats(anchors: FloatAnchor[], ccpText: number, delayBase: number)
   }
   const bstoreRec = blips.length ? escherRec(blips.length, 0xf, 0xf001, bstore.done()) : new Uint8Array(0);
 
-  const fdg = new Buf();
-  fdg.u32(csp); fdg.u32(nextSpid - 1); // csp, spidCur
-  const fdgRec = escherRec(1, 0, 0xf008, fdg.done());
-
-  const spgr = new Buf();
-  // The group patriarch shape (bounds 0, fGroup | fPatriarch).
-  const grp = new Buf();
-  grp.bytes(escherRec(0, 0, 0xf009, (() => { const g = new Buf(); g.u32(0); g.u32(0); g.u32(0); g.u32(0); return g.done(); })()));
-  grp.bytes(escherRec(0, 2, 0xf00a, (() => { const g = new Buf(); g.u32(SPID_GROUP); g.u32(0x5); return g.done(); })()));
-  spgr.bytes(escherRec(0, 0xf, 0xf004, grp.done()));
-  // One picture-frame shape per picture float; a carried shape goes in as stored.
-  shapes.forEach((sh) => {
-    if (sh.body) { spgr.bytes(sh.body); return; }
-    const sp = new Buf();
-    sp.bytes(escherRec(0x4b, 2, 0xf00a, (() => { const g = new Buf(); g.u32(sh.spid); g.u32(0xa00); return g.done(); })())); // FSP: picture frame, fHaveSpt | fHaveAnchor
-    sp.bytes(buildFopt(sh.pib));
-    sp.bytes(escherRec(0, 0, 0xf010, (() => { const g = new Buf(); g.u32(0x80000000); return g.done(); })())); // ClientAnchor
-    spgr.bytes(escherRec(0, 0xf, 0xf004, sp.done()));
-  });
-  const dgInner = new Buf();
-  dgInner.bytes(fdgRec);
-  dgInner.bytes(escherRec(0, 0xf, 0xf003, spgr.done()));
-  const dgRec = escherRec(0, 0xf, 0xf002, dgInner.done());
-
-  // The Dgg container holds the drawing-group data, blip store and split-menu-colours; the per-
-  // document Dg container is a SIBLING that follows it (this is the shape Word/LibreOffice expect,
-  // not the Dg nested inside the Dgg).
+  // The Dgg container holds the drawing-group data, blip store and split-menu-colours; each
+  // drawing follows it as a sibling, after a dgglbl byte (0 = main text, 1 = headers).
   const splitMenu = (() => { const g = new Buf(); g.u32(0x0800000d); g.u32(0x0800000c); g.u32(0x08000017); g.u32(0x100000f7); return escherRec(4, 0, 0xf11e, g.done()); })();
   const dggInner = new Buf();
   dggInner.bytes(fdggRec); dggInner.bytes(bstoreRec); dggInner.bytes(splitMenu);
   const content = new Buf();
   content.bytes(escherRec(0, 0xf, 0xf000, dggInner.done())); // Dgg container
-  content.bytes(dgRec); // Dg container (sibling)
+  content.u8(0);
+  content.bytes(main.dg);
+  if (hdr) { content.u8(1); content.bytes(hdr.dg); }
 
-  return { fspa: fspa.done(), dgg: content.done(), delay: delay.done(), spids: shapes.map((x) => x.spid) };
+  return { fspa: main.fspa, fspaHdr: hdr?.fspa ?? new Uint8Array(0), dgg: content.done(), delay: delay.done(), txidSpid: main.txidSpid, txidSpidHdr: hdr?.txidSpid ?? new Map() };
 }
 
 // ---------------------------------------------------------------------------
@@ -1490,18 +1551,27 @@ export function htmlToDoc(bodyHtml: string, page?: PageGeometry, notes?: Note[],
   pushRegion(mkRegion("comment"));
   pushRegion(mkRegion("endnote"));
   // Text boxes kept with their shape: their stories, then the closing mark, after the endnotes.
-  const txbxRuns = mainParas.flatMap((p) => p.runs.filter((r) => r.txbx));
-  let txbxStartIdx = -1;
-  if (txbxRuns.length) {
-    txbxStartIdx = paras.length;
-    txbxRuns.forEach((r, k) => {
-      const story = r.txbx!.length ? r.txbx! : [{ align: 0, runs: [], istd: 0 }];
-      story[0]!.txbxStory = k;
-      r.txid = (k + 1) << 16;
-      paras.push(...story);
-    });
-    paras.push({ align: 0, runs: [], istd: 0, txbxStory: txbxRuns.length });
-  }
+  // Then the header text boxes, in the same shape.
+  const boxStartIdx: [number, number] = [-1, -1];
+  const pushBoxes = (part: 0 | 1, src: Para[]): void => {
+    const runs = src.flatMap((p) => p.runs.filter((r) => r.txbx));
+    if (!runs.length) return;
+    boxStartIdx[part] = paras.length;
+    let k = 0;
+    for (const r of runs) {
+      r.txids = [];
+      for (const st of r.txbx!) {
+        const story = st.length ? st : [{ align: 0, runs: [], istd: 0 }];
+        story[0]!.boxStory = { part, k };
+        r.txids.push((k + 1) << 16);
+        paras.push(...story);
+        k++;
+      }
+    }
+    paras.push({ align: 0, runs: [], istd: 0, boxStory: { part, k } });
+  };
+  pushBoxes(0, mainParas);
+  pushBoxes(1, hddParas);
 
   // Collect fonts (base four match the template order) + any run fonts, build the table.
   const fontNames = ["Times New Roman", "Symbol", "Arial", "Times"];
@@ -1550,16 +1620,16 @@ export function htmlToDoc(bodyHtml: string, page?: PageGeometry, notes?: Note[],
   const sectionEnds: { endCp: number; geom: PageGeometry }[] = []; // section-boundary paragraphs
   let hddBaseCp = -1; // CP where the header/footer subdocument starts
   const storyCp: number[] = []; // CP where each header/footer story slot starts
-  let txbxBaseCp = -1; // CP where the text box subdocument starts
-  const txbxCps: number[] = []; // CP where each text box story (then the closing mark) starts
+  const boxBaseCp: [number, number] = [-1, -1]; // CP where each text box subdocument starts
+  const boxCps: [number[], number[]] = [[], []]; // CP where each story (then the closing mark) starts
   for (let pi = 0; pi < paras.length; pi++) {
     const p = paras[pi];
     const paraStartCp = chars.length;
     for (const [kind, idx] of regionStartIdx) if (pi === idx) regionBaseCp.set(kind, paraStartCp);
     if (pi === hddStartIdx) hddBaseCp = paraStartCp;
     if (p.hddStory != null) storyCp[p.hddStory] = paraStartCp;
-    if (pi === txbxStartIdx) txbxBaseCp = paraStartCp;
-    if (p.txbxStory != null) txbxCps[p.txbxStory] = paraStartCp;
+    for (const part of [0, 1] as const) if (pi === boxStartIdx[part]) boxBaseCp[part] = paraStartCp;
+    if (p.boxStory) boxCps[p.boxStory.part][p.boxStory.k] = paraStartCp;
     if (p.noteBoundary) txtCps[p.noteBoundary].push(paraStartCp);
     const runList = p.runs.length ? p.runs : [{ text: "", b: false, i: false, u: false, strike: false } as Run];
     for (const r of runList) {
@@ -1570,7 +1640,7 @@ export function htmlToDoc(bodyHtml: string, page?: PageGeometry, notes?: Note[],
       if (r.text === "\x13" || r.text === "\x14" || r.text === "\x15")
         fieldChars.push({ cp: startCp, ch: r.text.charCodeAt(0), flt: r.text === "\x13" ? (r.fldFlt ?? 0) : r.text === "\x14" ? 0xff : 0x80 });
       if (r.float) floatAnchors.push({ cp: startCp, float: r.float });
-      if (r.shape) floatAnchors.push({ cp: startCp, shape: r.shape, txid: r.txid });
+      if (r.shape) floatAnchors.push({ cp: startCp, shape: r.shape, txids: r.txids });
       for (const ch of r.text) chars.push(ch.codePointAt(0)!);
       charRuns.push({ fcStart: fcAt(startCp), fcEnd: fcAt(chars.length), grpprl: chpxGrpprl(r, fontTable.ftc, rmIbst) });
     }
@@ -1588,7 +1658,7 @@ export function htmlToDoc(bodyHtml: string, page?: PageGeometry, notes?: Note[],
   const cmtBase = baseOf("comment");
   const ednBase = baseOf("endnote");
   const present = [
-    ["ftn", ftnBase], ["hdd", hddBaseCp], ["atn", cmtBase], ["edn", ednBase], ["txbx", txbxBaseCp],
+    ["ftn", ftnBase], ["hdd", hddBaseCp], ["atn", cmtBase], ["edn", ednBase], ["txbx", boxBaseCp[0]], ["hdrtxbx", boxBaseCp[1]],
   ].filter(([, cp]) => (cp as number) >= 0).sort((a, b) => (a[1] as number) - (b[1] as number)) as [string, number][];
   const ccpText = present.length ? present[0][1] : total;
   const ccpOf = (tag: string): number => {
@@ -1596,7 +1666,7 @@ export function htmlToDoc(bodyHtml: string, page?: PageGeometry, notes?: Note[],
     if (i < 0) return 0;
     return (i + 1 < present.length ? present[i + 1][1] : total) - present[i][1];
   };
-  const ccpFtn = ccpOf("ftn"), ccpHdd = ccpOf("hdd"), ccpAtn = ccpOf("atn"), ccpEdn = ccpOf("edn"), ccpTxbx = ccpOf("txbx");
+  const ccpFtn = ccpOf("ftn"), ccpHdd = ccpOf("hdd"), ccpAtn = ccpOf("atn"), ccpEdn = ccpOf("edn"), ccpTxbx = ccpOf("txbx"), ccpHdrTxbx = ccpOf("hdrtxbx");
   // Each slot starts where it was written, or (empty) where the next written one starts.
   const slotCp: number[] = [];
   for (let k = 5, next = ccpHdd; k >= 0; k--) { if (storyCp[k] != null) next = storyCp[k]! - hddBaseCp; slotCp[k] = next; }
@@ -1667,9 +1737,11 @@ export function htmlToDoc(bodyHtml: string, page?: PageGeometry, notes?: Note[],
   // Floating pictures store their blips in a delay area appended to WordDocument; the FSPA table and
   // the drawing group go in the table stream (added below). ccpText bounds the FSPA anchor CPs.
   const delayBase = floatAnchors.length ? Math.ceil(wdEndBase / 4) * 4 : wdEndBase;
-  // Carried shapes only exist in the main document's drawing.
-  const anchorsMain = floatAnchors.filter((a) => a.float || a.cp < ccpText);
-  const floats = anchorsMain.length ? buildFloats(anchorsMain, ccpText, delayBase) : null;
+  // Anchors in the header/footer part go to the header drawing, at CPs within that part.
+  const inHdd = (cp: number) => hddBaseCp >= 0 && cp >= hddBaseCp && cp < hddBaseCp + ccpHdd;
+  const anchorsMain = floatAnchors.filter((a) => a.cp < ccpText);
+  const anchorsHdr = floatAnchors.filter((a) => inHdd(a.cp)).map((a) => ({ ...a, cp: a.cp - hddBaseCp }));
+  const floats = anchorsMain.length || anchorsHdr.length ? buildFloats(anchorsMain, ccpText, delayBase, anchorsHdr, ccpHdd) : null;
   const wdEnd = floats ? delayBase + floats.delay.length : wdEndBase;
   const wdLen = Math.max(4096, Math.ceil(wdEnd / 512) * 512);
   const wd = new Uint8Array(wdLen);
@@ -1876,16 +1948,18 @@ export function htmlToDoc(bodyHtml: string, page?: PageGeometry, notes?: Note[],
   const fldFtnPlc = writeFldPlc(ftnFields, ccpFtn);
   const fldEdnPlc = writeFldPlc(ednFields, ccpEdn);
   const fldAtnPlc = writeFldPlc(atnFields, ccpAtn);
-  const fldTxbxPlc = writeFldPlc(subFields(txbxBaseCp, ccpTxbx), ccpTxbx);
+  const fldTxbxPlc = writeFldPlc(subFields(boxBaseCp[0], ccpTxbx), ccpTxbx);
+  const fldHdrTxbxPlc = writeFldPlc(subFields(boxBaseCp[1], ccpHdrTxbx), ccpHdrTxbx);
   // Text box stories: PlcftxbxTxt (CPs + a 22-byte FTXBXS each, the last a reserved sentinel)
   // and PlcfTxbxBkd (the same CPs + a 6-byte break descriptor each).
-  const txbxPlc = (bkd: boolean): { fc: number; lcb: number } => {
-    if (!ccpTxbx) return { fc: 0, lcb: 0 };
+  const txbxPlc = (bkd: boolean, part: 0 | 1 = 0): { fc: number; lcb: number } => {
+    const ccp = part ? ccpHdrTxbx : ccpTxbx;
+    if (!ccp) return { fc: 0, lcb: 0 };
     const fc = tbl.length;
-    const rel = txbxCps.map((c) => c - txbxBaseCp);
+    const rel = boxCps[part].map((c) => c - boxBaseCp[part]);
     for (const c of rel) tbl.u32(c);
-    tbl.u32(ccpTxbx);
-    const spidOf = (k: number) => floats?.spids[anchorsMain.findIndex((a) => a.txid === (k + 1) << 16)] ?? 0;
+    tbl.u32(ccp);
+    const spidOf = (k: number) => (part ? floats?.txidSpidHdr : floats?.txidSpid)?.get((k + 1) << 16) ?? 0;
     rel.forEach((_, k) => {
       const last = k === rel.length - 1;
       if (bkd) { tbl.u16(last ? 0 : k); tbl.u16(0); tbl.u16(last ? 0 : 0x0800); return; }
@@ -1896,6 +1970,8 @@ export function htmlToDoc(bodyHtml: string, page?: PageGeometry, notes?: Note[],
   };
   const txbxTxt = txbxPlc(false);
   const txbxBkd = txbxPlc(true);
+  const hdrTxbxTxt = txbxPlc(false, 1);
+  const hdrTxbxBkd = txbxPlc(true, 1);
   // SttbfRMark: revision author names as an extended Sttbf (double-byte, no extra data).
   const rmSttb = ((): { fc: number; lcb: number } => {
     if (!rmAuthorList.length) return { fc: 0, lcb: 0 };
@@ -1921,9 +1997,15 @@ export function htmlToDoc(bodyHtml: string, page?: PageGeometry, notes?: Note[],
   })();
   // Floating pictures: the FSPA anchor table and the OfficeArt drawing group live in the table stream.
   const spaMom = ((): { fc: number; lcb: number } => {
-    if (!floats) return { fc: 0, lcb: 0 };
+    if (!floats || !anchorsMain.length) return { fc: 0, lcb: 0 };
     const fc = tbl.length;
     tbl.bytes(floats.fspa);
+    return { fc, lcb: tbl.length - fc };
+  })();
+  const spaHdr = ((): { fc: number; lcb: number } => {
+    if (!floats || !anchorsHdr.length) return { fc: 0, lcb: 0 };
+    const fc = tbl.length;
+    tbl.bytes(floats.fspaHdr);
     return { fc, lcb: tbl.length - fc };
   })();
   const dggInfo = ((): { fc: number; lcb: number } => {
@@ -1964,6 +2046,7 @@ export function htmlToDoc(bodyHtml: string, page?: PageGeometry, notes?: Note[],
     ccpAtn,
     ccpEdn,
     ccpTxbx,
+    ccpHdrTxbx,
     cbMac: wdLen,
     pointers: [
       [FC.stshf, fcStshf, stsh.length],
@@ -2000,6 +2083,10 @@ export function htmlToDoc(bodyHtml: string, page?: PageGeometry, notes?: Note[],
       [FC.plcftxbxTxt, txbxTxt.fc, txbxTxt.lcb],
       [FC.plcffldTxbx, fldTxbxPlc.fc, fldTxbxPlc.lcb],
       [FC.plcfTxbxBkd, txbxBkd.fc, txbxBkd.lcb],
+      [FC.plcfspaHdr, spaHdr.fc, spaHdr.lcb],
+      [FC.plcfHdrtxbxTxt, hdrTxbxTxt.fc, hdrTxbxTxt.lcb],
+      [FC.plcffldHdrTxbx, fldHdrTxbxPlc.fc, fldHdrTxbxPlc.lcb],
+      [FC.plcfTxbxHdrBkd, hdrTxbxBkd.fc, hdrTxbxBkd.lcb],
     ],
   });
 
@@ -2014,7 +2101,7 @@ export function htmlToDoc(bodyHtml: string, page?: PageGeometry, notes?: Note[],
 
 function patchFib(
   wd: Uint8Array,
-  opts: { ccpText: number; ccpFtn?: number; ccpHdd?: number; ccpAtn?: number; ccpEdn?: number; ccpTxbx?: number; cbMac: number; pointers: [number, number, number][] },
+  opts: { ccpText: number; ccpFtn?: number; ccpHdd?: number; ccpAtn?: number; ccpEdn?: number; ccpTxbx?: number; ccpHdrTxbx?: number; cbMac: number; pointers: [number, number, number][] },
 ): void {
   const dv = new DataView(wd.buffer, wd.byteOffset, wd.byteLength);
   const csw = dv.getUint16(32, true);
@@ -2028,6 +2115,7 @@ function patchFib(
   dv.setInt32(rgLwOff + 28, opts.ccpAtn ?? 0, true); // ccpAtn (fibRgLw[7])
   dv.setInt32(rgLwOff + 32, opts.ccpEdn ?? 0, true); // ccpEdn (fibRgLw[8])
   dv.setInt32(rgLwOff + 36, opts.ccpTxbx ?? 0, true); // ccpTxbx (fibRgLw[9])
+  dv.setInt32(rgLwOff + 40, opts.ccpHdrTxbx ?? 0, true); // ccpHdrTxbx (fibRgLw[10])
   for (const [idx, fc, lcb] of opts.pointers) {
     dv.setUint32(blobOffset + idx * 8, fc, true);
     dv.setUint32(blobOffset + idx * 8 + 4, lcb, true);

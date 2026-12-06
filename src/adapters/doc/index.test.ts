@@ -465,6 +465,36 @@ describe("doc write -> read round trip", () => {
     expect(parseFib(readCfb(out).get("WordDocument")!).ccpTxbx).toBeGreaterThan(0);
   });
 
+  it("keeps text boxes anchored in a cell, inline in a SHAPE field, or grouped", () => {
+    const bytes = gunzipSync(Uint8Array.from(atob(TEXTBOX_DOC_GZ_B64), (c) => c.charCodeAt(0)));
+    const raws = [...docToParts(bytes).body.matchAll(/data-doc-shape="([^"]+)"/g)].map((m) => Uint8Array.from(atob(m[1]!), (c) => c.charCodeAt(0)));
+    const b64 = (u: Uint8Array) => btoa(String.fromCharCode(...u));
+    const box = (raw: Uint8Array, text: string, extra = "") => `<div class="docx-textbox"${extra} data-doc-shape="${b64(raw)}"><p>${text}</p></div>`;
+    const shapeTexts = (h: string) => [...h.matchAll(/<div class="docx-textbox"([^>]*)><p>([^<]*)<\/p>/g)].map((m) => [/data-doc-shape/.test(m[1]!), /data-doc-inline="1"/.test(m[1]!), m[2]]);
+    // In a cell: the box stays in the cell with its shape.
+    const cell = docToHtml(htmlToDoc(`<table><tr><td><p>a</p>${box(raws[0]!, "IN CELL")}</td></tr></table><p>z</p>`));
+    expect(cell).toMatch(/<td[^>]*><p>a<\/p><div class="docx-textbox" data-doc-shape="[^"]+"><p>IN CELL<\/p><\/div>/);
+    // Laid out inline: still inline after a save.
+    expect(shapeTexts(docToHtml(htmlToDoc(`<p>x</p>${box(raws[0]!, "INLINE", ' data-doc-inline="1"')}`)))).toEqual([[true, true, "INLINE"]]);
+    // A group of two boxes: one drawing (a group container) with both stories.
+    const rec = (verInst: number, type: number, body: Uint8Array) => { const h = new Uint8Array(8 + body.length); const dv = new DataView(h.buffer); dv.setUint16(0, verInst, true); dv.setUint16(2, type, true); dv.setUint32(4, body.length, true); h.set(body, 8); return h; };
+    const cat = (...a: Uint8Array[]) => { const o = new Uint8Array(a.reduce((n, x) => n + x.length, 0)); let p = 0; for (const x of a) { o.set(x, p); p += x.length; } return o; };
+    const fsp = new Uint8Array(8); new DataView(fsp.buffer).setUint32(0, 1030, true); new DataView(fsp.buffer).setUint32(4, 0x201, true);
+    const head = rec(0xf, 0xf004, cat(rec(1, 0xf009, new Uint8Array(16)), rec(2, 0xf00a, fsp)));
+    const group = cat(raws[0]!.slice(0, 26), rec(0xf, 0xf003, cat(head, raws[0]!.slice(26), raws[1]!.slice(26))));
+    const g = docToHtml(htmlToDoc(`<p>x</p><div class="docx-textbox" data-doc-group="2" data-doc-shape="${b64(group)}"><p>ONE</p></div><div class="docx-textbox"><p>TWO</p></div>`));
+    expect(g).toMatch(/<div class="docx-textbox" data-doc-group="2" data-doc-shape="[^"]+"><p>ONE<\/p><\/div><div class="docx-textbox"><p>TWO<\/p><\/div>/);
+  });
+
+  it("keeps floating tables, in the body and inside a cell, and framed header paragraphs", () => {
+    const tp = btoa(String.fromCharCode(0x0d, 0x36, 0x60, 0x0e, 0x94, 0xb4, 0x00));
+    const fr = btoa(String.fromCharCode(0x1b, 0x26, 0x20, 0x18, 0x84, 0x15, 0x00));
+    const esc = (v: string) => v.replace(/[+/=]/g, "\\$&");
+    const parts = docToParts(htmlToDoc(`<table data-doc-tpos="${tp}"><tr><td><p>a</p><table data-doc-tpos="${tp}"><tr><td>in</td></tr></table></td></tr></table><p>z</p>`, undefined, undefined, undefined, { header: `<p data-doc-frame="${fr}">framed header</p>` }));
+    expect(parts.body.match(new RegExp(`<table [^>]*data-doc-tpos="${esc(tp)}"`, "g"))?.length).toBe(2);
+    expect(parts.header).toContain(`<p data-doc-frame="${fr}">framed header</p>`);
+  });
+
   it("keeps paragraphs and tables placed in a positioned frame", () => {
     const fr = btoa(String.fromCharCode(0x1b, 0x26, 0x20, 0x18, 0x84, 0x15, 0x00, 0x19, 0x84, 0x0b, 0x00));
     const html = docToHtml(htmlToDoc(`<p data-doc-frame="${fr}">framed</p><table data-doc-frame="${fr}"><tr><td>A1</td></tr></table><p>after</p>`));
@@ -495,9 +525,15 @@ describe("doc write -> read round trip", () => {
   it("reads a text box anchored in the header and keeps it on save", () => {
     const bytes = gunzipSync(Uint8Array.from(atob(HEADER_TEXTBOX_DOC_GZ_B64), (c) => c.charCodeAt(0)));
     const parts = docToParts(bytes);
-    expect(parts.header).toMatch(/Header line\.<\/p><div class="docx-textbox"><p>Header box GAMMA\.<\/p><\/div>/);
-    const again = docToParts(htmlToDoc(parts.body, parts.page, undefined, undefined, { header: parts.header, footer: parts.footer }));
+    expect(parts.header).toMatch(/Header line\.<\/p><div class="docx-textbox"[^>]*><p>Header box GAMMA\.<\/p><\/div>/);
+    const out = htmlToDoc(parts.body, parts.page, undefined, undefined, { header: parts.header, footer: parts.footer });
+    const again = docToParts(out);
     expect(again.header).toContain("Header box GAMMA.");
+    // Still a positioned text box of the header, with the source rectangle.
+    const rect = (h?: string) => atob(/data-doc-shape="([^"]+)"/.exec(h ?? "")?.[1] ?? "").slice(4, 22);
+    expect(rect(parts.header)).not.toBe("");
+    expect(rect(again.header)).toBe(rect(parts.header));
+    expect(parseFib(readCfb(out).get("WordDocument")!).ccpHdrTxbx).toBeGreaterThan(0);
   });
 
   it("keeps a document-information field inside a text box live", () => {
