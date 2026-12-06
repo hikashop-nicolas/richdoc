@@ -61,9 +61,9 @@ describe("doc pictures the browser cannot draw", () => {
   });
 
   it("rebuilds a picture the user resized instead of carrying its old bytes", () => {
-    const body = docToParts(bytes).body.replace(/<img /, '<img style="width:40px;height:40px" ');
+    const body = docToParts(bytes).body.replace(/<img src="data:image\/png/, '<img style="width:40px;height:40px" src="data:image/png');
     const out = docToParts(save(bytes, body)).body;
-    expect(out).toContain("<img ");
+    expect(out).toContain('<img src="data:image/png');
     expect(raws(out)[1]).not.toBe(raws(docToParts(bytes).body)[1]);
   });
 
@@ -177,3 +177,24 @@ describe("doc grouped and page-placed shapes", () => {
 function le32(n: number): number[] {
   return [n & 0xff, (n >> 8) & 0xff, (n >> 16) & 0xff, (n >>> 24) & 0xff];
 }
+
+describe("doc metafile pictures", () => {
+  it("draws a WMF picture inside its box instead of a dashed placeholder", () => {
+    const body = docToParts(gunzip(PICTURES_DOC_GZ_B64)).body;
+    const span = body.match(/Metafile here: (<span class="doc-pic"[^>]*>)<img src="data:image\/svg\+xml;charset=utf-8,([^"]+)"/);
+    expect(span).not.toBeNull();
+    expect(span![1]).not.toContain("dashed");
+    expect(decodeURIComponent(span![2]!)).toMatch(/<path d="M100 100L900 100L900 900L100 900Z" fill="#ff0000"/);
+  });
+
+  it("keeps the dashed box when the metafile cannot be read", () => {
+    const raw = Uint8Array.from(atob(raws(docToParts(gunzip(PICTURES_DOC_GZ_B64)).body)[0]!), (c) => c.charCodeAt(0));
+    let at = -1;
+    for (let i = 68; i + 8 < raw.length; i++) if (raw[i + 2] === 0x1b && raw[i + 3] === 0xf0) { at = i; break; }
+    expect(at).toBeGreaterThan(0);
+    raw.fill(0, at + 8 + 16 + 34); // the WMF records after the uid and metafile header
+    const html = extractImageHtml(raw, 0)!;
+    expect(html).toContain("dashed");
+    expect(html).not.toContain("<img");
+  });
+});

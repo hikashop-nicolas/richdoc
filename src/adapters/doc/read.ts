@@ -5,6 +5,7 @@ import { parseFormField } from "./formfield";
 import { mtefToMathml } from "./mtef";
 import { docShapeSvg } from "./shapes";
 import { bytesToBase64 } from "../../core/util";
+import { metafileBlipUrl } from "./metafile";
 import type { CommentThread, Note, PageGeometry } from "../../core/types";
 
 // A floating drawing anchored in the main text: a positioned image (logo, banner, page watermark).
@@ -1048,13 +1049,22 @@ export function extractImageHtml(data: Uint8Array | undefined, offset: number): 
     url = dibToBmpUrl(info.blip!.data.subarray(info.blip!.inst & 1 ? 33 : 17));
   }
   if (url) return `<img src="${url}" data-doc-pic="${raw}">`;
-  return picPlaceholder(raw, info.w, info.h);
+  return picPlaceholder(raw, info.w, info.h, info.blip);
+}
+
+// A metafile blip drawn as SVG, as an <img> filling its box, or "" when it cannot be drawn.
+function metafileImg(blip: PicInfo["blip"]): string {
+  const url = blip && (blip.type === 0xf01a || blip.type === 0xf01b) ? metafileBlipUrl(blip.type, blip.inst, blip.data) : null;
+  return url ? `<img src="${url}" alt="" draggable="false" style="display:block;width:100%;height:100%">` : "";
 }
 
 // A picture the browser cannot draw: an empty box of the picture's size.
-function picPlaceholder(raw: string, w: number, h: number): string {
-  const style = `display:inline-block;box-sizing:border-box;width:${w}px;height:${h}px;border:1px dashed #9aa0a6;background:#f1f3f4;vertical-align:bottom`;
-  return `<span class="doc-pic" data-doc-pic="${raw}" contenteditable="false" style="${style}"></span>`;
+// A metafile picture shows its drawing inside the box; failing that, the box is dashed.
+function picPlaceholder(raw: string, w: number, h: number, blip?: PicInfo["blip"]): string {
+  const img = metafileImg(blip);
+  const box = img ? "" : "border:1px dashed #9aa0a6;background:#f1f3f4;";
+  const style = `display:inline-block;box-sizing:border-box;width:${w}px;height:${h}px;${box}vertical-align:bottom`;
+  return `<span class="doc-pic" data-doc-pic="${raw}" contenteditable="false" style="${style}">${img}</span>`;
 }
 
 // The previous heuristic for a PICF without a readable header: the first raster magic in it.
@@ -1288,7 +1298,8 @@ function oleHtml(o: PendingOle, oleMath: (id: number) => string | null): string 
   const math = oleMath(o.id);
   if (math) return `<span ${attrs} data-doc-ole-eq="1" title="${esc(prog)}"><span class="docx-eq" data-rdoc-eq contenteditable="false">${math}</span></span>`;
   const w = pic?.w ?? 96, h = pic?.h ?? 32;
-  return `<span ${attrs} data-label="${esc(prog)}" title="${esc(prog)}" style="width:${w}px;height:${h}px"></span>`;
+  const img = metafileImg(pic?.blip);
+  return `<span ${attrs} data-label="${esc(prog)}"${img ? ' data-doc-ole-drawn="1"' : ""} title="${esc(prog)}" style="width:${w}px;height:${h}px">${img}</span>`;
 }
 
 // The file being read, for the stories (notes, headers, text boxes) that meet an embedded object.
