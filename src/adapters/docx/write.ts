@@ -4,6 +4,7 @@
 import { galleryPreset, setAvLst, shapeAdjust } from "./shape-hooks";
 import { strFromU8, strToU8, unzipSync, zipSync } from "fflate";
 import { zipAsync } from "../../core/zip";
+import { serializeXml } from "../../core/xml-ns";
 import { isStyledTree, treeLevels, type LevelSpec, type LvlFmt } from "../../core/liststyle";
 import { toHex6, fontSizeToHalfPt, firstFontFamily, imageLayoutFromEl, blockBorders, parseCssBorder } from "../../core/util";
 import type { DocDefaultsEdit, ImageLayout, NewStyle, Note, PageBorder, PageGeometry } from "../../core/types";
@@ -81,7 +82,7 @@ function ensureContentType(files: Record<string, Uint8Array>, ext: string, mime:
   def.setAttribute("Extension", ext);
   def.setAttribute("ContentType", mime);
   doc.documentElement!.insertBefore(def, doc.documentElement!.firstChild);
-  files[key] = strToU8(new XMLSerializer().serializeToString(doc));
+  files[key] = strToU8(serializeXml(doc));
 }
 
 /** Embed a data: URL image as a new media part + relationship; return a w:drawing run.
@@ -1487,7 +1488,7 @@ function newOrderedNumId(ctx: DocxCtx, start: number): string {
   const override = start > 1 ? `<w:lvlOverride w:ilvl="0"><w:startOverride w:val="${start}"/></w:lvlOverride>` : "";
   const frag = new DOMParser().parseFromString(`<w:num xmlns:w="${W}" w:numId="${next}"><w:abstractNumId w:val="${abs}"/>${override}</w:num>`, "application/xml").documentElement!;
   numDoc.documentElement!.appendChild(numDoc.importNode(frag, true));
-  ctx.files["word/numbering.xml"] = strToU8(new XMLSerializer().serializeToString(numDoc));
+  ctx.files["word/numbering.xml"] = strToU8(serializeXml(numDoc));
   return String(next);
 }
 
@@ -1642,7 +1643,7 @@ function styledNumId(ctx: DocxCtx, levels: LevelSpec[], start: number): string {
   const root = numDoc.documentElement!;
   root.insertBefore(frag(`<w:abstractNum w:abstractNumId="${absId}"><w:multiLevelType w:val="multilevel"/>${lvls}</w:abstractNum>`), numDoc.getElementsByTagName("w:num")[0] ?? null);
   root.appendChild(frag(`<w:num w:numId="${numId}"><w:abstractNumId w:val="${absId}"/>${override}</w:num>`));
-  ctx.files["word/numbering.xml"] = strToU8(new XMLSerializer().serializeToString(numDoc));
+  ctx.files["word/numbering.xml"] = strToU8(serializeXml(numDoc));
   return numId;
 }
 
@@ -1656,7 +1657,7 @@ function registerNumberingPart(files: Record<string, Uint8Array>): void {
       ov.setAttribute("PartName", "/word/numbering.xml");
       ov.setAttribute("ContentType", "application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml");
       d.documentElement!.appendChild(ov);
-      files["[Content_Types].xml"] = strToU8(new XMLSerializer().serializeToString(d));
+      files["[Content_Types].xml"] = strToU8(serializeXml(d));
     }
   }
   const key = "word/_rels/document.xml.rels";
@@ -1674,7 +1675,7 @@ function registerNumberingPart(files: Record<string, Uint8Array>): void {
     rel.setAttribute("Type", "http://schemas.openxmlformats.org/officeDocument/2006/relationships/numbering");
     rel.setAttribute("Target", "numbering.xml");
     d.documentElement!.appendChild(rel);
-    files[key] = strToU8(new XMLSerializer().serializeToString(d));
+    files[key] = strToU8(serializeXml(d));
   }
 }
 
@@ -1719,7 +1720,7 @@ function ensureListNumbering(ctx: DocxCtx): { bullet: string; ordered: string } 
   };
   if (!bullet) bullet = addList(true);
   if (!ordered) ordered = addList(false);
-  files["word/numbering.xml"] = strToU8(new XMLSerializer().serializeToString(numDoc));
+  files["word/numbering.xml"] = strToU8(serializeXml(numDoc));
   if (created) registerNumberingPart(files);
   return (ctx.listIds = { bullet, ordered });
 }
@@ -1754,7 +1755,7 @@ function addDocRel(files: Record<string, Uint8Array>, type: string, target: stri
   rel.setAttribute("Type", type);
   rel.setAttribute("Target", target);
   doc.documentElement!.appendChild(rel);
-  files[key] = strToU8(new XMLSerializer().serializeToString(doc));
+  files[key] = strToU8(serializeXml(doc));
 }
 
 function rebuildNotes(files: Record<string, Uint8Array>, part: "footnotes" | "endnotes", kind: "footnote" | "endnote", notes: Note[]): void {
@@ -1787,7 +1788,7 @@ function rebuildNotes(files: Record<string, Uint8Array>, part: "footnotes" | "en
     if (!note.firstChild) note.appendChild(doc.createElementNS(W, "w:p"));
     root.appendChild(note);
   }
-  files[key] = strToU8(new XMLSerializer().serializeToString(doc));
+  files[key] = strToU8(serializeXml(doc));
 }
 
 /** Rebuild one part (document.xml or a header/footer) in-place from its edited HTML. For the body,
@@ -1856,9 +1857,9 @@ function rebuildPart(files: Record<string, Uint8Array>, partPath: string, html: 
   if (sectPr) container.appendChild(sectPr);
   dedupeRevisionIds(doc);
 
-  files[partPath] = strToU8(new XMLSerializer().serializeToString(doc));
+  files[partPath] = strToU8(serializeXml(doc));
   if (ctx.relsAdded && ctx.rels) {
-    files[relsPath] = strToU8(new XMLSerializer().serializeToString(ctx.rels));
+    files[relsPath] = strToU8(serializeXml(ctx.rels));
   }
 }
 
@@ -1879,7 +1880,7 @@ function ensureOverride(files: Record<string, Uint8Array>, partName: string, mim
   ov.setAttribute("PartName", partName);
   ov.setAttribute("ContentType", mime);
   doc.documentElement!.appendChild(ov);
-  files[key] = strToU8(new XMLSerializer().serializeToString(doc));
+  files[key] = strToU8(serializeXml(doc));
 }
 
 /** Mint a new word/<kind>N.xml from edited HTML, register its relationship + content-type, and
@@ -1897,8 +1898,8 @@ function mintPartFile(files: Record<string, Uint8Array>, kind: "header" | "foote
   const htmlDoc = new DOMParser().parseFromString(html || "<p><br></p>", "text/html");
   for (const node of Array.from(htmlDoc.body.childNodes)) appendBlock(ctx, container, node);
   if (!container.firstChild) container.appendChild(partDoc.createElementNS(W, "w:p"));
-  files[partPath] = strToU8(new XMLSerializer().serializeToString(partDoc));
-  if (ctx.relsAdded) files[`word/_rels/${kind}${n}.xml.rels`] = strToU8(new XMLSerializer().serializeToString(relsDoc));
+  files[partPath] = strToU8(serializeXml(partDoc));
+  if (ctx.relsAdded) files[`word/_rels/${kind}${n}.xml.rels`] = strToU8(serializeXml(relsDoc));
   ensureOverride(files, `/${partPath}`, isHeader ? CT_HEADER : CT_FOOTER);
 
   const relsPath = "word/_rels/document.xml.rels";
@@ -1916,7 +1917,7 @@ function mintPartFile(files: Record<string, Uint8Array>, kind: "header" | "foote
   rel.setAttribute("Type", isHeader ? REL_HEADER : REL_FOOTER);
   rel.setAttribute("Target", `${kind}${n}.xml`);
   dRels.documentElement!.appendChild(rel);
-  files[relsPath] = strToU8(new XMLSerializer().serializeToString(dRels));
+  files[relsPath] = strToU8(serializeXml(dRels));
   return rid;
 }
 
@@ -1931,7 +1932,7 @@ function createHeaderFooterPart(files: Record<string, Uint8Array>, kind: "header
     ref.setAttributeNS(W, "w:type", "default");
     ref.setAttributeNS(R, "r:id", rid);
     sectPr.insertBefore(ref, sectPr.firstChild);
-    files["word/document.xml"] = strToU8(new XMLSerializer().serializeToString(bodyDoc));
+    files["word/document.xml"] = strToU8(serializeXml(bodyDoc));
   }
 }
 
@@ -1966,7 +1967,7 @@ function applyHFVariants(files: Record<string, Uint8Array>, geometry: PageGeomet
       // flag on without a minted part: an existing typed reference rides along untouched.
     }
   }
-  files["word/document.xml"] = strToU8(new XMLSerializer().serializeToString(doc));
+  files["word/document.xml"] = strToU8(serializeXml(doc));
   setEvenAndOddHeaders(files, !!geometry.evenOdd);
 }
 
@@ -1990,7 +1991,7 @@ function setEvenAndOddHeaders(files: Record<string, Uint8Array>, on: boolean): v
       rel.setAttribute("Type", "http://schemas.openxmlformats.org/officeDocument/2006/relationships/settings");
       rel.setAttribute("Target", "settings.xml");
       dRels.documentElement!.appendChild(rel);
-      files[relsPath] = strToU8(new XMLSerializer().serializeToString(dRels));
+      files[relsPath] = strToU8(serializeXml(dRels));
     }
     return;
   }
@@ -2000,7 +2001,7 @@ function setEvenAndOddHeaders(files: Record<string, Uint8Array>, on: boolean): v
   const cur = root.getElementsByTagName("w:evenAndOddHeaders")[0];
   if (on && !cur) root.insertBefore(doc.createElementNS(W, "w:evenAndOddHeaders"), root.firstChild);
   else if (!on && cur) cur.remove();
-  files[key] = strToU8(new XMLSerializer().serializeToString(doc));
+  files[key] = strToU8(serializeXml(doc));
 }
 
 const REL_COMMENTS = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/comments";
@@ -2017,7 +2018,7 @@ function ensureCommentsRegistered(files: Record<string, Uint8Array>): void {
       ov.setAttribute("PartName", "/word/comments.xml");
       ov.setAttribute("ContentType", CT_COMMENTS);
       doc.documentElement!.appendChild(ov);
-      files[ctKey] = strToU8(new XMLSerializer().serializeToString(doc));
+      files[ctKey] = strToU8(serializeXml(doc));
     }
   }
   const relsKey = "word/_rels/document.xml.rels";
@@ -2035,7 +2036,7 @@ function ensureCommentsRegistered(files: Record<string, Uint8Array>): void {
       rel.setAttribute("Type", REL_COMMENTS);
       rel.setAttribute("Target", "comments.xml");
       doc.documentElement!.appendChild(rel);
-      files[relsKey] = strToU8(new XMLSerializer().serializeToString(doc));
+      files[relsKey] = strToU8(serializeXml(doc));
     }
   }
 }
@@ -2069,7 +2070,7 @@ function applyNewComments(files: Record<string, Uint8Array>, html: string): void
     c.appendChild(p);
     root.appendChild(c);
   }
-  files["word/comments.xml"] = strToU8(new XMLSerializer().serializeToString(doc));
+  files["word/comments.xml"] = strToU8(serializeXml(doc));
 }
 
 export interface ReactionEdit {
@@ -2100,7 +2101,7 @@ function applyReactions(files: Record<string, Uint8Array>, reactions: ReactionEd
     p.appendChild(r);
     c.appendChild(p);
   }
-  files["word/comments.xml"] = strToU8(new XMLSerializer().serializeToString(doc));
+  files["word/comments.xml"] = strToU8(serializeXml(doc));
 }
 
 const W15 = "http://schemas.microsoft.com/office/word/2012/wordml";
@@ -2128,7 +2129,7 @@ function getCommentsExtDoc(files: Record<string, Uint8Array>): Document {
       ov.setAttribute("PartName", "/word/commentsExtended.xml");
       ov.setAttribute("ContentType", CT_COMMENTS_EXT);
       d.documentElement!.appendChild(ov);
-      files["[Content_Types].xml"] = strToU8(new XMLSerializer().serializeToString(d));
+      files["[Content_Types].xml"] = strToU8(serializeXml(d));
     }
   }
   const relsKey = "word/_rels/document.xml.rels";
@@ -2145,7 +2146,7 @@ function getCommentsExtDoc(files: Record<string, Uint8Array>): Document {
       rel.setAttribute("Type", REL_COMMENTS_EXT);
       rel.setAttribute("Target", "commentsExtended.xml");
       d.documentElement!.appendChild(rel);
-      files[relsKey] = strToU8(new XMLSerializer().serializeToString(d));
+      files[relsKey] = strToU8(serializeXml(d));
     }
   }
   return new DOMParser().parseFromString(`<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w15:commentsEx xmlns:w15="${W15}"></w15:commentsEx>`, "application/xml");
@@ -2182,8 +2183,8 @@ function applyReplies(files: Record<string, Uint8Array>, replies: ReplyEdit[]): 
     ex.setAttributeNS(W15, "w15:done", "0");
     eroot.appendChild(ex);
   }
-  files["word/comments.xml"] = strToU8(new XMLSerializer().serializeToString(cdoc));
-  files["word/commentsExtended.xml"] = strToU8(new XMLSerializer().serializeToString(edoc));
+  files["word/comments.xml"] = strToU8(serializeXml(cdoc));
+  files["word/commentsExtended.xml"] = strToU8(serializeXml(edoc));
 }
 
 /** Set w15:done for resolved threads in commentsExtended.xml. */
@@ -2206,7 +2207,7 @@ function applyDone(files: Record<string, Uint8Array>, done: Map<string, boolean>
     }
     ex.setAttributeNS(W15, "w15:done", value ? "1" : "0");
   }
-  files["word/commentsExtended.xml"] = strToU8(new XMLSerializer().serializeToString(edoc));
+  files["word/commentsExtended.xml"] = strToU8(serializeXml(edoc));
 }
 
 /** Remove deleted comments from comments.xml and commentsExtended.xml. */
@@ -2240,7 +2241,7 @@ function applyEditedComments(files: Record<string, Uint8Array>, edited: { id: st
       c.appendChild(p);
     }
   }
-  files["word/comments.xml"] = strToU8(new XMLSerializer().serializeToString(cdoc));
+  files["word/comments.xml"] = strToU8(serializeXml(cdoc));
 }
 
 function applyDeletedComments(files: Record<string, Uint8Array>, ids: string[]): void {
@@ -2257,14 +2258,14 @@ function applyDeletedComments(files: Record<string, Uint8Array>, ids: string[]):
       c.parentNode?.removeChild(c);
     }
   }
-  files["word/comments.xml"] = strToU8(new XMLSerializer().serializeToString(cdoc));
+  files["word/comments.xml"] = strToU8(serializeXml(cdoc));
   const ext = files["word/commentsExtended.xml"];
   if (ext && goneParaIds.size) {
     const edoc = new DOMParser().parseFromString(strFromU8(ext), "application/xml");
     for (const ex of Array.from(edoc.getElementsByTagName("w15:commentEx"))) {
       if (goneParaIds.has(ex.getAttribute("w15:paraId") ?? "")) ex.parentNode?.removeChild(ex);
     }
-    files["word/commentsExtended.xml"] = strToU8(new XMLSerializer().serializeToString(edoc));
+    files["word/commentsExtended.xml"] = strToU8(serializeXml(edoc));
   }
 }
 
@@ -2390,8 +2391,8 @@ function mintHFPart(ctx: DocxCtx, kind: "header" | "footer", html: string): stri
   const htmlDoc = new DOMParser().parseFromString(html || "<p><br></p>", "text/html");
   for (const node of Array.from(htmlDoc.body.childNodes)) appendBlock(pctx, container, node);
   if (!container.firstChild) container.appendChild(partDoc.createElementNS(W, "w:p"));
-  ctx.files[partPath] = strToU8(new XMLSerializer().serializeToString(partDoc));
-  if (pctx.relsAdded) ctx.files[`word/_rels/${kind}${n}.xml.rels`] = strToU8(new XMLSerializer().serializeToString(relsDoc));
+  ctx.files[partPath] = strToU8(serializeXml(partDoc));
+  if (pctx.relsAdded) ctx.files[`word/_rels/${kind}${n}.xml.rels`] = strToU8(serializeXml(relsDoc));
   ensureOverride(ctx.files, `/${partPath}`, isHeader ? CT_HEADER : CT_FOOTER);
   if (!ctx.rels) return null;
   const rid = `rId${ctx.nextRid++}`;
@@ -2456,7 +2457,7 @@ function applyPageMargins(files: Record<string, Uint8Array>, geometry: PageGeome
   const sectPr = Array.from(doc.getElementsByTagName("w:sectPr")).pop();
   if (!sectPr) return;
   setSectPrGeom(doc, sectPr, { w: geometry.widthPx, h: geometry.heightPx, mt: geometry.margin.top, mr: geometry.margin.right, mb: geometry.margin.bottom, ml: geometry.margin.left, cols: geometry.columns, colGap: geometry.columnGapPx, vertical: geometry.vertical, rtl: geometry.rtl, pageBorder: geometry.pageBorder, pageNumStart: geometry.pageNumStart, pageNumFormat: geometry.pageNumFormat, lineNumbers: geometry.lineNumbers, lineNumberInterval: geometry.lineNumberInterval, lineNumberRestart: geometry.lineNumberRestart, lineNumberStart: geometry.lineNumberStart, pageVAlign: geometry.pageVAlign });
-  files["word/document.xml"] = strToU8(new XMLSerializer().serializeToString(doc));
+  files["word/document.xml"] = strToU8(serializeXml(doc));
 }
 
 /** Add user-authored styles to word/styles.xml (creating + registering the part if absent),
@@ -2572,7 +2573,7 @@ function addNewStyles(files: Record<string, Uint8Array>, styles: NewStyle[]): vo
     }
     if (!prev) root.appendChild(st);
   }
-  files[key] = strToU8(new XMLSerializer().serializeToString(doc));
+  files[key] = strToU8(serializeXml(doc));
   if (created) registerStylesPart(files);
 }
 
@@ -2586,7 +2587,7 @@ function registerStylesPart(files: Record<string, Uint8Array>): void {
       ov.setAttribute("PartName", "/word/styles.xml");
       ov.setAttribute("ContentType", "application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml");
       d.documentElement!.appendChild(ov);
-      files["[Content_Types].xml"] = strToU8(new XMLSerializer().serializeToString(d));
+      files["[Content_Types].xml"] = strToU8(serializeXml(d));
     }
   }
   const key = "word/_rels/document.xml.rels";
@@ -2604,7 +2605,7 @@ function registerStylesPart(files: Record<string, Uint8Array>): void {
     rel.setAttribute("Type", "http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles");
     rel.setAttribute("Target", "styles.xml");
     d.documentElement!.appendChild(rel);
-    files[key] = strToU8(new XMLSerializer().serializeToString(d));
+    files[key] = strToU8(serializeXml(d));
   }
 }
 
@@ -2650,7 +2651,7 @@ function applyDocDefaults(files: Record<string, Uint8Array>, want: DocDefaultsEd
       e.setAttributeNS(W, "w:val", String(size));
     }
   }
-  files[key] = strToU8(new XMLSerializer().serializeToString(doc));
+  files[key] = strToU8(serializeXml(doc));
   if (created) registerStylesPart(files);
 }
 

@@ -6,6 +6,7 @@ import { ARROW_MARKER, applyGeometry, editOf, editedGraphicStyle, editedTextStyl
 import { isShapeTag } from "./shapes";
 import { strFromU8, strToU8, unzipSync, zipSync, type AsyncZippable } from "fflate";
 import { zipAsync } from "../../core/zip";
+import { serializeXml } from "../../core/xml-ns";
 import { firstFontFamily, fontSizeToHalfPt, toHex6, imageLayoutFromEl, blockBorders, parseCssBorder } from "../../core/util";
 import type { BlockBorderSide } from "../../core/util";
 import type { NewStyle, Note, PageBorder, PageGeometry } from "../../core/types";
@@ -482,7 +483,7 @@ function addManifestEntries(files: Record<string, Uint8Array>, pics: { path: str
     e.setAttributeNS(NS.manifest, "manifest:media-type", p.mime);
     root.appendChild(e);
   }
-  files["META-INF/manifest.xml"] = strToU8(new XMLSerializer().serializeToString(doc));
+  files["META-INF/manifest.xml"] = strToU8(serializeXml(doc));
 }
 
 /** Register newly embedded formula objects (the directory + its content.xml) in the manifest. */
@@ -503,7 +504,7 @@ function addObjectManifestEntries(files: Record<string, Uint8Array>, objs: { dir
     add(`${o.dir}/`, "application/vnd.oasis.opendocument.formula");
     add(`${o.dir}/content.xml`, "text/xml");
   }
-  files["META-INF/manifest.xml"] = strToU8(new XMLSerializer().serializeToString(doc));
+  files["META-INF/manifest.xml"] = strToU8(serializeXml(doc));
 }
 
 /** Serialize an equation span back to a draw:frame. An untouched imported equation (data-odt-xml
@@ -520,7 +521,7 @@ function buildEquationFrame(span: HTMLElement, ctx: OdfCtx): Element | null {
   const clone = math.cloneNode(true) as Element;
   if (clone.namespaceURI !== NS.math) clone.setAttribute("xmlns", NS.math); // ensure the MathML namespace is declared
   const dir = `Formula_rdoc${ctx.objs.length}`;
-  ctx.files[`${dir}/content.xml`] = strToU8(`<?xml version="1.0" encoding="UTF-8"?>\n${new XMLSerializer().serializeToString(clone)}`);
+  ctx.files[`${dir}/content.xml`] = strToU8(`<?xml version="1.0" encoding="UTF-8"?>\n${serializeXml(clone)}`);
   ctx.objs.push({ dir });
   const frame = ctx.doc.createElementNS(NS.draw, "draw:frame");
   frame.setAttributeNS(NS.draw, "draw:name", `Formula${ctx.objs.length}`);
@@ -1276,7 +1277,7 @@ function applyHeaderFooter(files: Record<string, Uint8Array>, parts: { path: str
     if (!el.firstChild) el.appendChild(doc.createElementNS(NS.text, "text:p"));
   }
   addManifestEntries(files, ctx.pics);
-  files["styles.xml"] = strToU8(new XMLSerializer().serializeToString(doc));
+  files["styles.xml"] = strToU8(serializeXml(doc));
 }
 
 /** Build the <text:tracked-changes> region from the changes collected while serializing. */
@@ -1374,7 +1375,7 @@ function reconcileSectionBands(files: Record<string, Uint8Array>, htmlDoc: Docum
     if (!el.getAttribute("data-rdoc-secheaderkey")) drop(master, "style:header");
     if (!el.getAttribute("data-rdoc-secfooterkey")) drop(master, "style:footer");
   }
-  if (touched) files["styles.xml"] = strToU8(new XMLSerializer().serializeToString(doc));
+  if (touched) files["styles.xml"] = strToU8(serializeXml(doc));
 }
 
 /** Update the first page-layout in styles.xml from the edited document geometry. */
@@ -1402,7 +1403,7 @@ function applyPageMargins(files: Record<string, Uint8Array>, geometry: PageGeome
     lnc.setAttributeNS(NS.text, "text:restart-on-page-change", geometry.lineNumberRestart === "newPage" ? "true" : "false");
     officeStyles.appendChild(lnc);
   }
-  files["styles.xml"] = strToU8(new XMLSerializer().serializeToString(doc));
+  files["styles.xml"] = strToU8(serializeXml(doc));
 }
 
 /** Ensure each in-document section (a paragraph carrying data-rdoc-secstart + a master-page name)
@@ -1444,7 +1445,7 @@ function applySectionMasters(files: Record<string, Uint8Array>, htmlDoc: Documen
       masters.appendChild(master);
     }
   }
-  if (touched) files["styles.xml"] = strToU8(new XMLSerializer().serializeToString(doc));
+  if (touched) files["styles.xml"] = strToU8(serializeXml(doc));
 }
 
 /** Rebuild an .odt from edited HTML, preserving every other part of the archive. */
@@ -1534,7 +1535,7 @@ function addOdtStyles(files: Record<string, Uint8Array>, styles: NewStyle[]): vo
     }
     if (!prev) officeStyles.appendChild(st);
   }
-  files[key] = strToU8(new XMLSerializer().serializeToString(doc));
+  files[key] = strToU8(serializeXml(doc));
 }
 
 type OdtOpts = { done?: Map<string, boolean>; parts?: { path: string; html: string }[]; page?: PageGeometry; newStyles?: NewStyle[]; notes?: Note[]; edited?: { id: string; text: string }[] };
@@ -1585,9 +1586,6 @@ function buildOdtFiles(html: string, original: Uint8Array, opts?: OdtOpts): Reco
   // The form controls, as read and as filled in, before everything else.
   for (const old of Array.from(body.children)) if (old.tagName === "office:forms") old.remove();
   if (ctx.forms) body.insertBefore(ctx.forms, body.firstChild);
-  // Prefixed as readers expect them: a root without these declarations would get ns1-style prefixes.
-  for (const [pre, uri] of [["form", FORM], ["draw", NS.draw], ["svg", NS.svg]] as const)
-    if (!doc.documentElement.hasAttribute(`xmlns:${pre}`)) doc.documentElement.setAttributeNS("http://www.w3.org/2000/xmlns/", `xmlns:${pre}`, uri);
   ensureArrowMarker(files, ctx.auto); // new lines' arrowheads -> styles.xml
   addManifestEntries(files, ctx.pics); // register any images embedded above
   addObjectManifestEntries(files, ctx.objs); // register any formula objects embedded above
@@ -1597,7 +1595,7 @@ function buildOdtFiles(html: string, original: Uint8Array, opts?: OdtOpts): Reco
   applySectionMasters(files, htmlDoc); // per-section page setup -> styles.xml master pages
   if (opts?.newStyles?.length) addOdtStyles(files, opts.newStyles); // authored styles -> styles.xml
 
-  const out = new XMLSerializer().serializeToString(doc);
+  const out = serializeXml(doc);
   // Re-zip. ODF requires the "mimetype" entry first and stored (uncompressed).
   const repacked: Record<string, Uint8Array | [Uint8Array, { level: 0 }]> = {};
   if (files["mimetype"]) repacked["mimetype"] = [files["mimetype"], { level: 0 }];
@@ -1625,7 +1623,7 @@ function ensureArrowMarker(files: Record<string, Uint8Array>, auto: Element): vo
   m.setAttributeNS(NS.svg, "svg:viewBox", ARROW_MARKER.vb);
   m.setAttributeNS(NS.svg, "svg:d", ARROW_MARKER.d);
   styles.insertBefore(m, styles.firstChild);
-  files["styles.xml"] = strToU8(new XMLSerializer().serializeToString(doc));
+  files["styles.xml"] = strToU8(serializeXml(doc));
 }
 
 export function htmlToOdt(html: string, original: Uint8Array, opts?: OdtOpts): Uint8Array {
