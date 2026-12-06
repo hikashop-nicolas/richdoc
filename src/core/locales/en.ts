@@ -490,6 +490,11 @@ const dict: Dict = {
   listNumbers: "Numbers",
   listMultilevel: "Multilevel",
   listStartAtLabel: "Start at",
+  // Touch selection bar.
+  touchBar: "Selection formatting",
+  clearFormatting: "Clear formatting",
+  moreFormatting: "More formatting",
+  automaticColor: "Automatic",
 };
 
 export default dict;

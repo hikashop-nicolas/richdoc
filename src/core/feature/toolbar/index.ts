@@ -14,6 +14,7 @@ import { setupReferences } from "./references";
 import { setupEquation } from "../equation";
 import { setupSymbols } from "../symbols";
 import { setupFontPicker } from "./font-picker";
+import { setupTouchBar } from "./touch-bar";
 import { LIST_PRESETS, applyListPreset, labelStyledLists, shiftItemLevel, styleNewSublist, type ListPreset } from "../../liststyle";
 import {
   alignIcon, indentIcon, bulletIcon, numberIcon, linkIcon, pbIcon, imgIcon, cmtIcon,
@@ -1309,6 +1310,12 @@ export function setupToolbar(deps: ToolbarDeps) {
 
   // The floating formatting bar and the keyboard shortcuts each live in a sibling module.
   const floatBar = setupFloatBar({ wrap, regions, inEditingHost, getActiveEl, beginFormatChange, exec, queryState, withSc, vertical });
+  // On touch, the selection gets its own bar; "more" opens the formatting controls.
+  const touchBar = setupTouchBar({ wrap, inEditingHost, getActiveEl, beginFormatChange, exec, queryState, insertLink, openMore: () => {
+    if (styleGroup.slot.contains(styleGroup.btn)) { if (styleGroup.menu.hidden) styleGroup.btn.click(); styleGroup.menu.querySelector<HTMLElement>("button")?.focus(); }
+    else if (overflow.contains(boldBtn)) { overflow.hidden = false; boldBtn.focus(); }
+    else boldBtn.focus();
+  } });
   const shortcuts = setupShortcuts({ wrap, inEditingHost, caps, getActiveEl, exec, beginFormatChange, styleSel, selectedBlocks, mark, syncToolbarState, insertLink, insertFurigana, insertSectionBreak, listIndent: (li, dir) => {
     const sel = window.getSelection();
     const r = sel && sel.rangeCount ? sel.getRangeAt(0).cloneRange() : null;
@@ -1323,6 +1330,7 @@ export function setupToolbar(deps: ToolbarDeps) {
     document.removeEventListener("click", closeOverflow);
     document.removeEventListener("selectionchange", scheduleSync);
     floatBar.teardown();
+    touchBar.teardown();
     shortcuts.teardown();
     equation?.teardown();
     symbols.teardown();

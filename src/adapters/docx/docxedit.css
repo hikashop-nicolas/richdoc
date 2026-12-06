@@ -745,6 +745,9 @@
 .rdoc-pop-items { gap: 1px; min-width: 160px; }
 .rdoc-pop .docxedit-border-opts { margin-top: 0; padding-top: 0; border-top: 0; }
 .rdoc-pop-items .docxedit-menu-item[hidden] { display: none; }
+/* The touch selection bar: finger-sized, fixed near the selection. */
+.docxedit-touchbar .docxedit-imgbar-btn { min-width: 40px; height: 40px; font-size: 16px; }
+.docxedit-touchbar .docxedit-imgbar-btn[aria-pressed="true"] { background: var(--rdoc-accent, #6e7bff); color: #fff; }
 /* Touch: finger-sized targets on the table bar and its panels. */
 @media (pointer: coarse) {
   .docxedit-tablebar .docxedit-imgbar-btn, .rdoc-pop .docxedit-imgbar-btn { min-width: 36px; height: 36px; }
