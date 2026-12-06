@@ -223,6 +223,17 @@ describe("doc write -> read round trip", () => {
     expect(html).toMatch(/<p>one<\/p><p>two<\/p>/);
   });
 
+  it("keeps a title that shares the table of contents' first paragraph", () => {
+    const toc = '<div class="docx-field-toc"><div class="docx-field-toc-row toc-h1"><span class="docx-field-toc-text">Alpha</span><span class="docx-field-toc-page">2</span></div></div>';
+    const s = readCfb(htmlToDoc(`<p>MYTITLE</p>${toc}<h1>Alpha</h1>`));
+    // Turn the title's paragraph mark into a page break, so the TOC field starts in its paragraph.
+    const wd = s.get("WordDocument")!.slice();
+    const at = new TextDecoder("utf-16le").decode(wd).indexOf("MYTITLE\r") * 2 + 14;
+    wd[at] = 0x0c;
+    const html = docToHtml(writeCfb([...s].map(([name, data]) => ({ name, data: name === "WordDocument" ? wd : data }))));
+    expect(html).toMatch(/<p>MYTITLE<\/p><p><span class="docx-pagebreak"[^>]*><\/span><\/p><div class="docx-field-toc">/);
+  });
+
   it("preserves table cell shading (sprmTDefTableShd)", () => {
     const html = docToHtml(htmlToDoc('<table><tr><td style="background-color:#800000">H</td><td style="background-color:#800000">I</td></tr><tr><td>a</td><td>b</td></tr></table>'));
     // header cells keep the fill; the data row stays unshaded

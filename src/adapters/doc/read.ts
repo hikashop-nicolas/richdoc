@@ -1266,6 +1266,7 @@ function buildHtml(
   let anchorOpen = false; // an <a> from a HYPERLINK field is open
   let fieldClose = ""; // HTML to append at the field end (e.g. "</a>" or "</span>")
   let suppressResult = false; // skip the field result text (a live field span replaces it)
+  let tocLead = "";
   let pendingToc = false; // inside a TOC field's result (emit an empty toc div; engine rebuilds it)
   let pendingEmbed = false; // inside an EMBED field wrapping an equation OLE object
   let swallowNextPara = false; // drop the para mark that terminates the last TOC entry
@@ -1452,6 +1453,8 @@ function buildHtml(
         // so we emit an empty toc div and drop the cached entries (and their para marks).
         suppressResult = true;
         pendingToc = true;
+        flushRun();
+        tocLead = runHtml; // text before the field in its paragraph (e.g. a "Contents" title)
       } else if (equation.present && /^\s*EMBED\b/i.test(instr)) {
         // An embedded OLE object; when the file carries an Equation Native stream we treat it as
         // the equation and replace the 0x01 placeholder char (suppressed) with recovered MathML.
@@ -1473,6 +1476,12 @@ function buildHtml(
         // Discard the (empty) first-TOC-paragraph accumulation and emit the toc div as its own
         // block; the last entry's own paragraph mark is swallowed so it adds no empty <p>.
         curText = ""; runHtml = ""; curStyle = null;
+        // A title sharing the TOC's first paragraph keeps its own paragraph, and its page break.
+        const brk = '<span class="docx-pagebreak" contenteditable="false" data-docx-pagebreak="manual"></span>';
+        const title = tocLead.split(brk).join("");
+        if (title.replace(/<[^>]+>/g, "").trim()) blocks.push({ tag: "p", attr: "", inner: title });
+        if (title !== tocLead) blocks.push({ tag: "p", attr: "", inner: brk });
+        tocLead = "";
         blocks.push({ tag: "div", attr: ' class="docx-field-toc"', inner: "" });
         pendingToc = false;
         suppressResult = false;
