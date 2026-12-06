@@ -55,4 +55,12 @@ describe("corpus regressions", () => {
     expect(ids.length).toBe(2);
     expect(new Set(ids).size).toBe(2);
   });
+
+  it("keeps list items that start below level 0, and a numbered heading's style", () => {
+    const item = (lvl: number, t: string, style = "") =>
+      `<w:p><w:pPr>${style ? `<w:pStyle w:val="${style}"/>` : ""}<w:numPr><w:ilvl w:val="${lvl}"/><w:numId w:val="2"/></w:numPr></w:pPr><w:r><w:t>${t}</w:t></w:r></w:p>`;
+    const xml = saved(docx(p("Start") + item(1, "Chapter", "Heading1") + p("Body") + item(2, "Deep")));
+    expect(texts(xml)).toEqual(["Start!", "Chapter", "Body", "Deep"]);
+    expect(xml).toMatch(/<w:pStyle w:val="Heading1"\/><w:numPr><w:ilvl w:val="1"\/>/);
+  });
 });

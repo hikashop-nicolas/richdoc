@@ -1318,7 +1318,10 @@ function appendList(ctx: DocxCtx, body: Element, listEl: Element, depth: number,
   let defaultId: string | null = ordered ? orderedNumId : null;
   let lastId: string | null = null;
   for (const li of Array.from(listEl.children)) {
-    if (li.tagName.toLowerCase() !== "li") continue;
+    const tag = li.tagName.toLowerCase();
+    // A list that starts below level 0 (or skips a level) nests a list straight inside a list.
+    if (tag === "ul" || tag === "ol") { appendList(ctx, body, li, depth + 1, ordered ? lastId ?? defaultId : null); continue; }
+    if (tag !== "li") continue;
     let numId = (li as HTMLElement).getAttribute("data-docx-numid");
     if (!numId) {
       if (!defaultId) defaultId = ordered ? newOrderedNumId(ctx, listStartOf(listEl)) : ensureListNumbering(ctx).bullet;

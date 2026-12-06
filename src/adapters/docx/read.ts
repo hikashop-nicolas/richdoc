@@ -1194,7 +1194,7 @@ function paragraphInfo(p: Element, numbering: Map<string, boolean>, numLevels?: 
     lineHeight,
     spaceBeforePx: spaceBeforePx === undefined ? undefined : Math.round(spaceBeforePx),
     spaceAfterPx: spaceAfterPx === undefined ? undefined : Math.round(spaceAfterPx),
-    styleId: !hm && rawStyle ? rawStyle : undefined,
+    styleId: (!hm || numPr) && rawStyle ? rawStyle : undefined, // a numbered heading is a list item: keep its style
     border: paragraphBorderStyle(pPr),
     shading: paragraphShading(pPr),
     pageBreakBefore: onFlag(pPr, "w:pageBreakBefore"),
