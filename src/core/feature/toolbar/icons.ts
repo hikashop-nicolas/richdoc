@@ -109,3 +109,16 @@ export const undoIcon =
   '<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7h7a3.5 3.5 0 0 1 0 7H6"/><path d="M6 4 3 7l3 3"/></svg>';
 export const redoIcon =
   '<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13 7H6a3.5 3.5 0 0 0 0 7h4"/><path d="M10 4l3 3-3 3"/></svg>';
+
+// Insert menu entries with no toolbar icon of their own.
+const ico = (body: string) => `<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true">${body}</svg>`;
+export const INSERT_ICONS = {
+  endnote: ico('<path d="M3 2.5h7l3 3v8H3z"/><path d="M5.5 10.5h5M5.5 12.5h3"/>'),
+  chart: '<svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><rect x="2" y="8" width="3" height="6" rx=".5"/><rect x="6.5" y="4" width="3" height="10" rx=".5"/><rect x="11" y="6" width="3" height="8" rx=".5"/></svg>',
+  shape: ico('<rect x="1.5" y="1.5" width="8" height="6" rx="1"/><circle cx="10.5" cy="10.5" r="4"/>'),
+  hr: ico('<path d="M1.5 8h13"/><path d="M3 4.5h6M3 11.5h8" stroke-opacity=".5"/>'),
+  section: ico('<path d="M2 7h12M2 9h12" stroke-dasharray="2 1.5"/><path d="M3 2.5h10v2.5M3 13.5h10V11"/>'),
+  header: ico('<rect x="2.5" y="1.5" width="11" height="13" rx="1"/><path d="M4.5 4h7" stroke-width="2"/>'),
+  footer: ico('<rect x="2.5" y="1.5" width="11" height="13" rx="1"/><path d="M4.5 12h7" stroke-width="2"/>'),
+  toc: ico('<path d="M2 3.5h8M2 6.5h10M2 9.5h8M2 12.5h10"/><path d="M13 3.5h1M13 9.5h1" stroke-width="2"/>'),
+};
