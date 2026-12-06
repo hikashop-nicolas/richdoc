@@ -133,3 +133,21 @@ export function imageLayoutAttrs(layout: ImageLayout | null): string {
   if (styles.length) out += ` style="${styles.join(";")}"`;
   return out;
 }
+
+// Pixel dimensions of a PNG (IHDR) or JPEG (SOF marker); [0,0] if unknown.
+export function imageSizePx(bytes: Uint8Array): [number, number] {
+  const be16 = (o: number) => (bytes[o]! << 8) | bytes[o + 1]!;
+  const be32 = (o: number) => (bytes[o]! << 24) | (bytes[o + 1]! << 16) | (bytes[o + 2]! << 8) | bytes[o + 3]!;
+  if (bytes[0] === 0x89 && bytes[1] === 0x50) return [be32(16), be32(20)]; // PNG IHDR
+  if (bytes[0] === 0xff && bytes[1] === 0xd8) {
+    let o = 2;
+    while (o + 9 < bytes.length) {
+      if (bytes[o] !== 0xff) { o++; continue; }
+      const marker = bytes[o + 1]!;
+      if (marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc)
+        return [be16(o + 7), be16(o + 5)]; // SOFn: height@+5, width@+7
+      o += 2 + be16(o + 2);
+    }
+  }
+  return [0, 0];
+}

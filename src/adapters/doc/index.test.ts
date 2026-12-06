@@ -273,26 +273,26 @@ describe("doc write -> read round trip", () => {
 
   it("preserves a floating picture (FSPA anchor + OfficeArt drawing)", () => {
     const png = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAYAAADED76LAAAAFElEQVR42mP8z8BQz0AEYBxVSF+FAP5FDvcfRYWgAAAAAElFTkSuQmCC";
-    const html = docToHtml(htmlToDoc(`<p>C<img class="docx-float" src="${png}" data-reserve="1" style="left:40px;top:45px;width:120px;height:100px"></p>`));
-    const m = html.match(/<img class="docx-float"[^>]*>/);
+    const html = docToHtml(htmlToDoc(`<p>C<img src="${png}" data-rdoc-wrap="topbottom" data-rdoc-align="center" style="width:120px;height:100px"></p>`));
+    const m = html.match(/<img [^>]*data-rdoc-wrap[^>]*>/);
     expect(m).not.toBeNull();
     expect(m![0]).toContain("data:image/png"); // the blip round-trips through the delay stream
-    expect(m![0]).toMatch(/width:120px/);
-    expect(m![0]).toMatch(/data-reserve="1"/); // top-and-bottom wrap survives via the FSPA flags
+    expect(m![0]).toMatch(/width="120"/);
+    expect(m![0]).toMatch(/data-rdoc-wrap="topbottom" data-rdoc-align="center"/); // the wrap survives via the FSPA flags
   });
 
   it("preserves a floating picture in a header", () => {
     const png = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAYAAADED76LAAAAFElEQVR42mP8z8BQz0AEYBxVSF+FAP5FDvcfRYWgAAAAAElFTkSuQmCC";
-    const header = `<p>H<img class="docx-float" src="${png}" data-reserve="0" style="left:30px;top:10px;width:90px;height:20px"></p>`;
+    const header = `<p>H<img src="${png}" width="90" height="20" data-rdoc-wrap="behind" data-rdoc-x="30" data-rdoc-y="10" data-rdoc-relv="para" style="left:30px;top:10px"></p>`;
     const parts = docToParts(htmlToDoc("<p>body</p>", undefined, undefined, undefined, { header }));
-    const m = parts.header.match(/<img class="docx-float"[^>]*>/);
-    expect(m?.[0]).toMatch(/data:image\/png.*left:30px;top:10px;width:90px;height:20px/);
-    expect(parts.body).not.toContain("docx-float");
+    const m = parts.header.match(/<img [^>]*data-rdoc-wrap[^>]*>/);
+    expect(m?.[0]).toMatch(/data:image\/png.*width="90" height="20" data-rdoc-wrap="behind".*left:30px;top:10px/);
+    expect(parts.body).not.toContain("data-rdoc-wrap");
   });
 
   it("carries a floating picture it cannot draw back on save, with its blip", () => {
     const png = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAYAAADED76LAAAAFElEQVR42mP8z8BQz0AEYBxVSF+FAP5FDvcfRYWgAAAAAElFTkSuQmCC";
-    const s = readCfb(htmlToDoc(`<p>C<img class="docx-float" src="${png}" data-reserve="1" style="left:40px;top:45px;width:120px;height:100px"></p>`));
+    const s = readCfb(htmlToDoc(`<p>C<img src="${png}" data-rdoc-wrap="topbottom" style="width:120px;height:100px"></p>`));
     const wd = s.get("WordDocument")!.slice();
     const fib = parseFib(wd);
     const table = s.get(fib.tableStream)!.slice();
@@ -305,7 +305,7 @@ describe("doc write -> read round trip", () => {
     table[bse] = table[bse + 1] = 2;
     const src = writeCfb([...s].map(([name, data]) => ({ name, data: name === "WordDocument" ? wd : name === fib.tableStream ? table : data })));
     const body = docToParts(src).body;
-    expect(body).not.toContain("docx-float");
+    expect(body).not.toContain("data-rdoc-wrap");
     const blipOf = (h: string) => {
       const raw = Uint8Array.from(atob(/data-doc-shape="([^"]+)"/.exec(h)![1]!), (c) => c.charCodeAt(0));
       const dv = new DataView(raw.buffer);
@@ -848,5 +848,70 @@ describe("paragraph borders and page variants", () => {
     expect(out.headerFirst?.html).toContain("F");
     expect(out.headerEven?.html).toContain("E");
     expect(out.header).toContain("H");
+  });
+});
+
+describe("picture layout and size", () => {
+  const png = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAYAAADED76LAAAAFElEQVR42mP8z8BQz0AEYBxVSF+FAP5FDvcfRYWgAAAAAElFTkSuQmCC";
+  const imgOf = (html: string) => {
+    const el = new DOMParser().parseFromString(html, "text/html").querySelector("img")!;
+    return el;
+  };
+  const cases: [string, string, string][] = [
+    ["square", "left", ""], ["square", "right", ""], ["square", "center", ""], ["tight", "right", ""], ["topbottom", "center", ""],
+    ["behind", "left", ' data-rdoc-x="40" data-rdoc-y="12" data-rdoc-relv="para"'], ["front", "left", ' data-rdoc-x="25" data-rdoc-y="30" data-rdoc-relh="page" data-rdoc-relv="page"'],
+  ];
+  for (const [wrap, align, pos] of cases) {
+    it(`saves a ${wrap} ${align} picture`, () => {
+      const html = `<p>Some text around a picture.<img src="${png}" data-rdoc-wrap="${wrap}" data-rdoc-align="${align}"${pos} width="96" height="72"></p>`;
+      const img = imgOf(docToHtml(htmlToDoc(html)));
+      expect(img.getAttribute("data-rdoc-wrap")).toBe(wrap);
+      expect(img.getAttribute("data-rdoc-align")).toBe(align);
+      expect(img.getAttribute("width")).toBe("96");
+      expect(img.getAttribute("height")).toBe("72");
+      if (pos) {
+        const src = imgOf(html);
+        for (const a of ["data-rdoc-x", "data-rdoc-y", "data-rdoc-relv"]) expect(img.getAttribute(a), a).toBe(src.getAttribute(a));
+        expect(img.getAttribute("data-rdoc-relh")).toBe(src.getAttribute("data-rdoc-relh") ?? "margin");
+      }
+    });
+  }
+
+  it("keeps an untouched picture's anchor while it is resized, and moves it when its layout changes", () => {
+    const first = docToHtml(htmlToDoc(`<p>Text.<img src="${png}" data-rdoc-wrap="square" data-rdoc-align="left" width="96" height="72"></p>`));
+    // Pretend the file stored it at an offset the layout does not express.
+    const read = first.replace(/data-doc-anchor="0,0,/, 'data-doc-anchor="301,47,');
+    const resized = read.replace('width="96" height="72"', 'width="48" height="36"');
+    const again = imgOf(docToHtml(htmlToDoc(resized)));
+    expect(again.getAttribute("data-doc-anchor")).toMatch(/^301,47,/);
+    expect(again.getAttribute("width")).toBe("48");
+    const moved = imgOf(docToHtml(htmlToDoc(resized.replace('data-rdoc-align="left"', 'data-rdoc-align="right"'))));
+    expect(moved.getAttribute("data-rdoc-align")).toBe("right");
+    expect(moved.getAttribute("data-doc-anchor")).not.toMatch(/^301,47,/);
+  });
+
+  it("turns an in-line picture into a wrapped one and back", () => {
+    const wrapped = imgOf(docToHtml(htmlToDoc(`<p>Text.<img src="${png}" data-rdoc-wrap="square" data-rdoc-align="right" width="40" height="40"></p>`)));
+    expect(wrapped.getAttribute("data-rdoc-wrap")).toBe("square");
+    wrapped.removeAttribute("data-rdoc-wrap");
+    const inline = imgOf(docToHtml(htmlToDoc(`<p>Text.${wrapped.outerHTML}</p>`)));
+    expect(inline.hasAttribute("data-rdoc-wrap")).toBe(false);
+    expect(inline.getAttribute("width")).toBe("40");
+  });
+
+  it("saves a resized source picture by scaling its PICF, the picture kept as stored", () => {
+    const read = docToHtml(htmlToDoc(`<p>A<img src="${png}" width="80" height="60">B</p>`));
+    const img = imgOf(read);
+    expect(img.getAttribute("data-doc-size")).toBe("80,60");
+    expect(img.getAttribute("width")).toBe("80");
+    const raw0 = img.getAttribute("data-doc-pic")!;
+    // untouched: the same PICF
+    expect(imgOf(docToHtml(htmlToDoc(read))).getAttribute("data-doc-pic")).toBe(raw0);
+    const after = imgOf(docToHtml(htmlToDoc(read.replace('width="80" height="60"', 'width="160" height="30"'))));
+    expect(after.getAttribute("width")).toBe("160");
+    expect(after.getAttribute("height")).toBe("30");
+    const a = Uint8Array.from(atob(raw0), (c) => c.charCodeAt(0)), b = Uint8Array.from(atob(after.getAttribute("data-doc-pic")!), (c) => c.charCodeAt(0));
+    expect(b.length).toBe(a.length);
+    expect(Array.from(b.subarray(68))).toEqual(Array.from(a.subarray(68))); // the picture itself
   });
 });
