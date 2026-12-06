@@ -1,6 +1,6 @@
 import { readCfb } from "./cfb";
 import { parseFib, parsePieceTable, readPieceText, FC, type Piece } from "./fib";
-import { ListNumberer, parseDocLists, type DocLists } from "./lists";
+import { ListNumberer, parseDocLists, type DocLists, type ListLabel } from "./lists";
 import { mtefToMathml } from "./mtef";
 import { bytesToBase64 } from "../../core/util";
 import type { CommentThread, Note, PageGeometry } from "../../core/types";
@@ -603,6 +603,7 @@ function renderNoteBody(
   imageAt: (offset: number) => string | null = () => null,
   styleChpAt: (cp: number) => CharProps | undefined = () => undefined,
   paraAt: (cp: number) => ParaProps | undefined = () => undefined,
+  listLabel: (ilfo: number, ilvl: number) => ListLabel | null = () => null,
 ): string {
   const paras: string[] = [];
   // A table in the story (a header laid out in cells): rows of cells of paragraphs.
@@ -634,7 +635,10 @@ function renderNoteBody(
       if (!(c === PARA && !pp.ttp)) cellParas = [];
     } else {
       flushTable();
-      paras.push(`<p>${runHtml || "<br>"}</p>`);
+      // A list paragraph in a note or text box: its marker inline, its list kept for the writer.
+      const label = pp?.ilfo && pp.ilfo > 0 ? listLabel(pp.ilfo, pp.ilvl ?? 0) : null;
+      if (label && pp?.ilfo) paras.push(`<p data-doc-ilfo="${pp.ilfo}" data-doc-ilvl="${pp.ilvl ?? 0}"><span class="doc-numlabel" contenteditable="false">${esc(label.text)}${label.follow === 2 ? "" : " "}</span>${runHtml}</p>`);
+      else paras.push(`<p>${runHtml || "<br>"}</p>`);
     }
     runHtml = "";
     curStyle = null;
@@ -725,6 +729,8 @@ function parseNotes(
   charSpans: Span<CharProps>[],
   refMap: Map<number, NoteRef>,
   imageAt: (offset: number) => string | null = () => null,
+  paraAt: (cp: number) => ParaProps | undefined = () => undefined,
+  listLabel: (ilfo: number, ilvl: number) => ListLabel | null = () => null,
 ): Note[] {
   if (ccpSub <= 0) return [];
   const ref = fib.fc(refIdx);
@@ -736,7 +742,7 @@ function parseNotes(
   for (let i = 0; i < cNotes; i++) {
     const id = `${kind === "footnote" ? "fn" : "en"}${i + 1}`;
     refMap.set(refCps[i], { id, kind });
-    notes.push({ id, kind, html: renderNoteBody(full, subStart + txtCps[i], subStart + txtCps[i + 1], cpToFc, charSpans, imageAt) });
+    notes.push({ id, kind, html: renderNoteBody(full, subStart + txtCps[i], subStart + txtCps[i + 1], cpToFc, charSpans, imageAt, undefined, paraAt, listLabel) });
   }
   return notes;
 }
@@ -870,6 +876,8 @@ function parseTextboxes(
   cpToFc: (cp: number) => number,
   charSpans: Span<CharProps>[],
   imageAt: (offset: number) => string | null = () => null,
+  paraAt: (cp: number) => ParaProps | undefined = () => undefined,
+  listLabel: (ilfo: number, ilvl: number) => ListLabel | null = () => null,
 ): string[] {
   if (fib.ccpTxbx <= 0) return [];
   const txbxStart = fib.ccpText + fib.ccpFtn + fib.ccpHdd + fib.ccpAtn + fib.ccpEdn;
@@ -880,7 +888,7 @@ function parseTextboxes(
   for (let i = 0; i < cps.length - 2; i++) {
     const a = txbxStart + cps[i];
     const b = txbxStart + cps[i + 1];
-    if (b > a) boxes.push(renderNoteBody(full, a, b, cpToFc, charSpans, imageAt));
+    if (b > a) boxes.push(renderNoteBody(full, a, b, cpToFc, charSpans, imageAt, undefined, paraAt, listLabel));
   }
   return boxes;
 }
@@ -1126,15 +1134,19 @@ export function docToParts(bytes: Uint8Array): DocParts {
   const ftnStart = ccp;
   const atnStart = ccp + fib.ccpFtn + fib.ccpHdd;
   const ednStart = ccp + fib.ccpFtn + fib.ccpHdd + fib.ccpAtn;
+  // Notes and text boxes number their own list paragraphs, apart from the body.
+  const paraAtCp = (cp: number) => lookup(paraSpans, cpToFc(cp));
+  const subNumberer = docLists ? new ListNumberer(docLists) : null;
+  const subLabel = (ilfo: number, ilvl: number) => subNumberer?.next(ilfo, ilvl) ?? null;
   const notes = [
-    ...parseNotes(full, fib, table, "footnote", ftnStart, fib.ccpFtn, FC.plcffndRef, FC.plcffndTxt, cpToFc, charSpans, refMap, imageAt),
-    ...parseNotes(full, fib, table, "endnote", ednStart, fib.ccpEdn, FC.plcfendRef, FC.plcfendTxt, cpToFc, charSpans, refMap, imageAt),
+    ...parseNotes(full, fib, table, "footnote", ftnStart, fib.ccpFtn, FC.plcffndRef, FC.plcffndTxt, cpToFc, charSpans, refMap, imageAt, paraAtCp, subLabel),
+    ...parseNotes(full, fib, table, "endnote", ednStart, fib.ccpEdn, FC.plcfendRef, FC.plcfendTxt, cpToFc, charSpans, refMap, imageAt, paraAtCp, subLabel),
   ];
   const commentIds: string[] = [];
   const comments = parseComments(full, fib, table, atnStart, cpToFc, charSpans, cmtRefMap, commentIds);
   const cmtRanges = parseCommentRanges(table, text, fib.fc(FC.plcfandRef), fib.fc(FC.plcfAtnBkf), fib.fc(FC.plcfAtnBkl), commentIds);
   const { header, footer, extra: hfExtra } = parseHeaderFooter(full, fib, table, cpToFc, charSpans, imageAt, styleChpAt, (cp) => lookup(paraSpans, cpToFc(cp)));
-  const textboxes = parseTextboxes(full, fib, table, cpToFc, charSpans, imageAt);
+  const textboxes = parseTextboxes(full, fib, table, cpToFc, charSpans, imageAt, paraAtCp, subLabel);
   // An MS Equation 3.0 object stores its formula as MTEF in the "Equation Native" stream. We
   // can recover MathML for the common constructs; multiple equations can't be told apart from
   // the flat stream map, so only the first renders as math and the rest as a placeholder.

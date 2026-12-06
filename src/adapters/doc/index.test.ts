@@ -309,6 +309,14 @@ describe("doc write -> read round trip", () => {
     expect(fib.fc(FC.plcffldEdn).lcb).toBe(22);
   });
 
+  it("numbers list items inside a footnote", () => {
+    const body = '<p>x<sup class="docx-fnref" data-fn-id="fn1" data-fn-kind="footnote"></sup></p>';
+    const notes: Note[] = [{ id: "fn1", kind: "footnote", html: '<p data-doc-ilfo="2" data-doc-ilvl="0">first</p><p data-doc-ilfo="2" data-doc-ilvl="0">second</p>' }];
+    const html = docToParts(htmlToDoc(body, undefined, notes)).notes![0]!.html;
+    expect(html).toMatch(/<span class="doc-numlabel"[^>]*>1\. <\/span>first/);
+    expect(html).toMatch(/<span class="doc-numlabel"[^>]*>2\. <\/span>second/);
+  });
+
   it("keeps run formatting inside a footnote body", () => {
     const body = '<p>x<sup class="docx-fnref" data-fn-id="fn1" data-fn-kind="footnote"></sup></p>';
     const notes: Note[] = [{ id: "fn1", kind: "footnote", html: "<p>plain <b>bold</b> tail</p>" }];
