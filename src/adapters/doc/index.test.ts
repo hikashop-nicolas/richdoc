@@ -272,6 +272,15 @@ describe("doc write -> read round trip", () => {
     expect(m![0]).toMatch(/data-reserve="1"/); // top-and-bottom wrap survives via the FSPA flags
   });
 
+  it("preserves a floating picture in a header", () => {
+    const png = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAYAAADED76LAAAAFElEQVR42mP8z8BQz0AEYBxVSF+FAP5FDvcfRYWgAAAAAElFTkSuQmCC";
+    const header = `<p>H<img class="docx-float" src="${png}" data-reserve="0" style="left:30px;top:10px;width:90px;height:20px"></p>`;
+    const parts = docToParts(htmlToDoc("<p>body</p>", undefined, undefined, undefined, { header }));
+    const m = parts.header.match(/<img class="docx-float"[^>]*>/);
+    expect(m?.[0]).toMatch(/data:image\/png.*left:30px;top:10px;width:90px;height:20px/);
+    expect(parts.body).not.toContain("docx-float");
+  });
+
   it("writes a large document across multiple FKP pages", () => {
     // A single 512-byte FKP page holds only a few dozen runs; this many paragraphs forces the
     // writer to split CHPX/PAPX across pages and the PlcfBte to map each FC range to its page.

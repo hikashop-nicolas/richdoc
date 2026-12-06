@@ -886,6 +886,7 @@ function parseHeaderFooter(
   imageAt: (offset: number) => string | null = () => null,
   styleChpAt: (cp: number) => CharProps | undefined = () => undefined,
   paraAt: (cp: number) => ParaProps | undefined = () => undefined,
+  hFloats: DocFloat[] = [],
 ): { header: string; footer: string; extra?: NonNullable<DocParts["hfExtra"]> } {
   const empty = { header: "", footer: "" };
   if (fib.ccpHdd <= 0) return empty;
@@ -901,7 +902,12 @@ function parseHeaderFooter(
   // boxes keep their shape so they save in place.
   const hShapes = parseShapes(table, fib, 1);
   const anchorsBefore = (end: number) => { let k = 0; for (let c = base; c < end; c++) if (full.charCodeAt(c) === 0x08) k++; return k; };
-  const plainAt = (c: number) => { const sh = hShapes.get(c - base); return sh?.raw && !sh.txids.length ? `<span class="doc-shape" data-doc-shape="${bytesToBase64(sh.raw)}" contenteditable="false"></span>` : ""; };
+  const plainAt = (c: number) => {
+    // a floating picture of the header part, as in the body
+    const pics = hFloats.filter((f) => f.cp === c - base).map(floatImg).join("");
+    const sh = hShapes.get(c - base);
+    return pics + (sh?.raw && !sh.txids.length ? `<span class="doc-shape" data-doc-shape="${bytesToBase64(sh.raw)}" contenteditable="false"></span>` : "");
+  };
   const story = (i: number) => {
     if (cp(i + 1) <= cp(i)) return "";
     const a = base + cp(i), b = base + cp(i + 1);
@@ -1178,8 +1184,8 @@ function parseShapePibs(table: Uint8Array): Map<number, number> {
 // a page-relative rectangle in twips; resolving spid -> pib -> blip yields a positioned picture (a
 // logo, banner or page watermark). Returns floats in px, on page 1 (cover-page graphics; anchoring to
 // a specific later page is not modelled). Metafile and non-picture shapes are skipped.
-function parseFloats(wd: Uint8Array, table: Uint8Array, fib: ReturnType<typeof parseFib>): DocFloat[] {
-  const spa = fib.fc(FC.plcfspaMom);
+function parseFloats(wd: Uint8Array, table: Uint8Array, fib: ReturnType<typeof parseFib>, part: 0 | 1 = 0): DocFloat[] {
+  const spa = fib.fc(part ? FC.plcfspaHdr : FC.plcfspaMom);
   if (spa.lcb < 34 || (spa.lcb - 4) % 30 !== 0) return [];
   const blips = parseBlipStore(table, wd);
   if (blips.every((b) => !b)) return [];
@@ -1205,6 +1211,11 @@ function parseFloats(wd: Uint8Array, table: Uint8Array, fib: ReturnType<typeof p
     floats.push({ img, cp, dx: px(xl), dy: px(yt), w: px(xr - xl), h: px(yb - yt), reserve: wr !== 2 });
   }
   return floats;
+}
+
+// A floating picture: placed by its anchor paragraph, carried back as a 0x08 anchor on save.
+function floatImg(f: DocFloat): string {
+  return `<img class="docx-float" src="${f.img}" alt="" contenteditable="false" data-reserve="${f.reserve ? 1 : 0}" style="left:${f.dx}px;top:${f.dy}px;width:${f.w}px;height:${f.h}px">`;
 }
 
 // Drawn shapes carried back unchanged, by anchor CP: the FSPA (26 bytes) plus the shape's
@@ -1497,7 +1508,7 @@ function readParts(bytes: Uint8Array): DocParts {
   const commentIds: string[] = [];
   const comments = parseComments(full, fib, table, atnStart, cpToFc, charSpans, cmtRefMap, commentIds);
   const cmtRanges = parseCommentRanges(table, text, fib.fc(FC.plcfandRef), fib.fc(FC.plcfAtnBkf), fib.fc(FC.plcfAtnBkl), commentIds);
-  const { header, footer, extra: hfExtra } = parseHeaderFooter(full, fib, table, cpToFc, charSpans, imageAt, styleChpAt, (cp) => lookup(paraSpans, cpToFc(cp)));
+  const { header, footer, extra: hfExtra } = parseHeaderFooter(full, fib, table, cpToFc, charSpans, imageAt, styleChpAt, (cp) => lookup(paraSpans, cpToFc(cp)), parseFloats(wd, table, fib, 1));
   const textboxes = parseTextboxes(full, fib, table, cpToFc, charSpans, imageAt, paraAtCp, subLabel);
   // An MS Equation 3.0 object stores its formula as MTEF in the "Equation Native" stream. We
   // can recover MathML for the common constructs; multiple equations can't be told apart from
@@ -2043,7 +2054,7 @@ function buildHtml(
       for (const f of floatsByCp.get(cp) ?? []) {
         if (inlineImgs.has(f.img)) continue; // already shown inline (its textbox) - don't double it
         flushRun();
-        runHtml += `<img class="docx-float" src="${f.img}" alt="" contenteditable="false" data-reserve="${f.reserve ? 1 : 0}" style="left:${f.dx}px;top:${f.dy}px;width:${f.w}px;height:${f.h}px">`;
+        runHtml += floatImg(f);
         paraHasFloat = true;
         injected = true;
         // A wrapping float (top-and-bottom / square) reserves its vertical extent: make the anchor
