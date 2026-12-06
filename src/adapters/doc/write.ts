@@ -50,7 +50,10 @@ interface Run {
 }
 // Word field-type ids for the docx-field spans the editor emits. AUTHOR/FILENAME/DATE/TIME let
 // Word/LibreOffice recognise the field type; PAGE/NUMPAGES are also recomputed by the engine.
-const FIELD_TYPE: Record<string, number> = { PAGE: 33, NUMPAGES: 26, DATE: 31, TIME: 32, AUTHOR: 17, FILENAME: 29 };
+const FIELD_TYPE: Record<string, number> = {
+  PAGE: 33, NUMPAGES: 26, DATE: 31, TIME: 32, AUTHOR: 17, FILENAME: 29, TITLE: 15, SUBJECT: 16, KEYWORDS: 18, COMMENTS: 19,
+  LASTSAVEDBY: 20, CREATEDATE: 21, SAVEDATE: 22, PRINTDATE: 23, REVNUM: 24, EDITTIME: 25, NUMWORDS: 27, NUMCHARS: 28, FILESIZE: 69,
+};
 interface Para {
   align: number; // 0 left, 1 center, 2 right, 3 justify
   runs: Run[];

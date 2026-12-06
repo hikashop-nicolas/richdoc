@@ -843,7 +843,18 @@ function parseHeaderFooter(
   const n = hdd.lcb / 4;
   const cp = (k: number) => (k < n ? dv.getUint32(k * 4, true) : dv.getUint32((n - 1) * 4, true));
   const base = fib.ccpText + fib.ccpFtn;
-  const story = (i: number) => (cp(i + 1) > cp(i) ? renderNoteBody(full, base + cp(i), base + cp(i + 1), cpToFc, charSpans, imageAt, styleChpAt, paraAt) : "");
+  // Header text boxes pair positionally with the 0x08 anchors across the header subdocument.
+  const hBoxes = parseBoxStories(full, fib, table, fib.ccpText + fib.ccpFtn + fib.ccpHdd + fib.ccpAtn + fib.ccpEdn + fib.ccpTxbx, fib.ccpHdrTxbx, FC.plcfHdrtxbxTxt, cpToFc, charSpans, imageAt, paraAt);
+  const anchorsBefore = (end: number) => { let k = 0; for (let c = base; c < end; c++) if (full.charCodeAt(c) === 0x08) k++; return k; };
+  const story = (i: number) => {
+    if (cp(i + 1) <= cp(i)) return "";
+    const a = base + cp(i), b = base + cp(i + 1);
+    let h = renderNoteBody(full, a, b, cpToFc, charSpans, imageAt, styleChpAt, paraAt);
+    if (hBoxes.length) {
+      for (let k = anchorsBefore(a), e = anchorsBefore(b); k < e; k++) if (hBoxes[k]) h += `<div class="docx-textbox">${hBoxes[k]}</div>`;
+    }
+    return h;
+  };
   const clean = (h: string) => (h === "<p><br></p>" ? "" : h);
   // Each section has its own 6 stories after the 6 note separators: [evenHdr, oddHdr, evenFtr,
   // oddFtr, firstHdr, firstFtr]. The cover section's footer is often just a page number while a
@@ -880,16 +891,32 @@ function parseTextboxes(
   paraAt: (cp: number) => ParaProps | undefined = () => undefined,
   listLabel: (ilfo: number, ilvl: number) => ListLabel | null = () => null,
 ): string[] {
-  if (fib.ccpTxbx <= 0) return [];
   const txbxStart = fib.ccpText + fib.ccpFtn + fib.ccpHdd + fib.ccpAtn + fib.ccpEdn;
-  const plc = fib.fc(FC.plcftxbxTxt);
+  return parseBoxStories(full, fib, table, txbxStart, fib.ccpTxbx, FC.plcftxbxTxt, cpToFc, charSpans, imageAt, paraAt, listLabel);
+}
+
+function parseBoxStories(
+  full: string,
+  fib: ReturnType<typeof parseFib>,
+  table: Uint8Array,
+  start: number,
+  ccp: number,
+  plcIndex: number,
+  cpToFc: (cp: number) => number,
+  charSpans: Span<CharProps>[],
+  imageAt: (offset: number) => string | null,
+  paraAt: (cp: number) => ParaProps | undefined,
+  listLabel: (ilfo: number, ilvl: number) => ListLabel | null = () => null,
+): string[] {
+  if (ccp <= 0) return [];
+  const plc = fib.fc(plcIndex);
   const cps = readPlcfCps(table, plc.fc, plc.lcb, 22); // FTXBXS is 22 bytes per element
   const boxes: string[] = [];
   // Elements = cps.length - 1; the last element is the reserved sentinel, so drop it.
   for (let i = 0; i < cps.length - 2; i++) {
-    const a = txbxStart + cps[i];
-    const b = txbxStart + cps[i + 1];
-    if (b > a) boxes.push(renderNoteBody(full, a, b, cpToFc, charSpans, imageAt, undefined, paraAt, listLabel));
+    const a = start + cps[i];
+    const b = start + cps[i + 1];
+    boxes.push(b > a ? renderNoteBody(full, a, b, cpToFc, charSpans, imageAt, undefined, paraAt, listLabel) : "");
   }
   return boxes;
 }
@@ -1196,16 +1223,19 @@ function fieldSwitches(instr: string): string {
 // The kind of a field from its instruction: a live field the engine fills (PAGE / NUMPAGES),
 // a table of contents, or null (its result text is shown as-is).
 
-function fieldKind(instr: string): "PAGE" | "NUMPAGES" | "TOC" | "DATE" | "TIME" | "AUTHOR" | "FILENAME" | null {
+// Document-information fields kept live with their cached snapshot, like DATE/TIME.
+const INFO_FIELDS = ["DATE", "TIME", "AUTHOR", "FILENAME", "CREATEDATE", "SAVEDATE", "PRINTDATE", "EDITTIME", "REVNUM", "NUMWORDS", "NUMCHARS", "FILESIZE", "TITLE", "SUBJECT", "KEYWORDS", "COMMENTS", "LASTSAVEDBY"] as const;
+type InfoField = (typeof INFO_FIELDS)[number];
+function fieldKind(instr: string): "PAGE" | "NUMPAGES" | "TOC" | InfoField | null {
   const t = instr.trim().toUpperCase();
-  for (const k of ["PAGE", "NUMPAGES", "TOC", "DATE", "TIME", "AUTHOR", "FILENAME"] as const)
+  for (const k of ["PAGE", "NUMPAGES", "TOC", ...INFO_FIELDS] as const)
     if (new RegExp(`^${k}(\\s|$|\\\\)`).test(t)) return k;
   return null;
 }
 // True for the information fields whose cached snapshot is kept inside a live docx-field span
 // (matching the docx/odt readers), vs PAGE/NUMPAGES/TOC whose value the engine recomputes.
-function isInfoField(k: string | null): k is "DATE" | "TIME" | "AUTHOR" | "FILENAME" {
-  return k === "DATE" || k === "TIME" || k === "AUTHOR" || k === "FILENAME";
+function isInfoField(k: string | null): k is InfoField {
+  return (INFO_FIELDS as readonly string[]).includes(k ?? "");
 }
 
 function runStyle(p: CharProps | undefined, isHeading = false): string {

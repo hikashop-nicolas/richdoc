@@ -4,7 +4,7 @@ import type { Note } from "../../core/types";
 import { isCfb, readCfb, writeCfb } from "./cfb";
 import { FC, parseFib, parsePieceTable, readPieceText } from "./fib";
 import { docToHtml, docToParts, parseSepx } from "./read";
-import { EQUATION_DOC_GZ_B64, TEXTBOX_DOC_GZ_B64 } from "./textbox.fixture";
+import { EQUATION_DOC_GZ_B64, HEADER_TEXTBOX_DOC_GZ_B64, TEXTBOX_DOC_GZ_B64 } from "./textbox.fixture";
 import { htmlToDoc } from "./write";
 import { createDocAdapter } from "./index";
 
@@ -452,6 +452,19 @@ describe("doc write -> read round trip", () => {
     const parts = docToParts(htmlToDoc(body, page as unknown as Parameters<typeof htmlToDoc>[1]));
     expect(parts.page?.widthPx).toBe(1123); // last section = landscape
     expect(parts.body).toMatch(/data-rdoc-secbreak="[^"]*&quot;w&quot;:794/); // first section = portrait
+  });
+
+  it("reads a text box anchored in the header and keeps it on save", () => {
+    const bytes = gunzipSync(Uint8Array.from(atob(HEADER_TEXTBOX_DOC_GZ_B64), (c) => c.charCodeAt(0)));
+    const parts = docToParts(bytes);
+    expect(parts.header).toMatch(/Header line\.<\/p><div class="docx-textbox"><p>Header box GAMMA\.<\/p><\/div>/);
+    const again = docToParts(htmlToDoc(parts.body, parts.page, undefined, undefined, { header: parts.header, footer: parts.footer }));
+    expect(again.header).toContain("Header box GAMMA.");
+  });
+
+  it("keeps a document-information field inside a text box live", () => {
+    const html = docToHtml(htmlToDoc('<p>x</p><div class="docx-textbox"><p>Edited: <span class="docx-field" data-field="EDITTIME" contenteditable="false">2</span></p></div>'));
+    expect(html).toMatch(/<span class="docx-field" data-field="EDITTIME"[^>]*>2<\/span>/);
   });
 
   it("reads text boxes and places them after their anchor paragraph", () => {

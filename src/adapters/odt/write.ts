@@ -547,6 +547,8 @@ function htmlInlineToOdf(node: Node, parent: Element, f: Fmt, ctx: OdfCtx, rprSt
         if (k === "FILENAME") e.setAttributeNS(NS.text, "text:display", el.getAttribute("data-field-display") || "name-and-extension");
         e.appendChild(ctx.doc.createTextNode(el.textContent || ""));
         parent.appendChild(e);
+      } else if (el.textContent) {
+        parent.appendChild(ctx.doc.createTextNode(el.textContent)); // other fields keep their cached text
       }
       continue;
     }

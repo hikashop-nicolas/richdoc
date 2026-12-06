@@ -36,6 +36,7 @@ export const FC = {
   plcfendRef: 46, // endnote reference CPs (main doc)
   plcfendTxt: 47, // endnote text spans (endnote subdocument)
   plcftxbxTxt: 56, // textbox story breaks (CPs + FTXBXS) for the textbox subdocument
+  plcfHdrtxbxTxt: 58, // the same for the header textbox subdocument
 } as const;
 
 export interface Fib {
@@ -48,6 +49,7 @@ export interface Fib {
   ccpAtn: number; // comment (annotation) subdocument
   ccpEdn: number; // endnote subdocument
   ccpTxbx: number; // textbox subdocument
+  ccpHdrTxbx: number; // header textbox subdocument
   /** Offset of the fc/lcb blob within the WordDocument stream. */
   blobOffset: number;
   wd: Uint8Array;
@@ -73,6 +75,7 @@ export function parseFib(wd: Uint8Array): Fib {
     ccpAtn: lw(7),
     ccpEdn: lw(8),
     ccpTxbx: lw(9),
+    ccpHdrTxbx: lw(10),
     blobOffset,
     wd,
     fc(index: number) {
