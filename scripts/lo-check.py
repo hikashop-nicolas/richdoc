@@ -60,10 +60,25 @@ def to_fodt_batch(soffice: str, srcs: list, outdir: Path) -> dict:
     """
     if not srcs:
         return {}
-    subprocess.run(
-        [soffice, "--headless", "--convert-to", "fodt", "--outdir", str(outdir)] + [str(s) for s in srcs],
-        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False, timeout=900,
-    )
+    # A private profile, so a desktop LibreOffice already running never takes the job over.
+    profile = Path(tempfile.mkdtemp(prefix="lo-check-profile-"))
+    try:
+        proc = subprocess.Popen(
+            [soffice, f"-env:UserInstallation={profile.as_uri()}", "--headless", "--norestore",
+             "--convert-to", "fodt", "--outdir", str(outdir)] + [str(s) for s in srcs],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+        try:
+            proc.wait(timeout=900)
+        except subprocess.TimeoutExpired:
+            proc.terminate()  # SIGTERM first; SIGKILL only if it ignores that
+            try:
+                proc.wait(timeout=30)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
+    finally:
+        shutil.rmtree(profile, ignore_errors=True)
     return {p.stem: p for p in outdir.glob("*.fodt")}
 
 
