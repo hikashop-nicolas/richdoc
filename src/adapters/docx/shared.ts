@@ -40,6 +40,8 @@ export interface Fmt {
   sizeHalfPt?: number; // w:sz value, in half-points
   font?: string; // ascii font family
   cStyle?: string; // named character style id (w:rStyle)
+  caps?: boolean; // w:caps: shown in capitals
+  smallCaps?: boolean; // w:smallCaps
 }
 export const FMT0: Fmt = { b: false, i: false, u: false, strike: false };
 export const escapeHtml = (s: string): string => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");

@@ -760,6 +760,8 @@ function runStyle(f: Fmt): string {
   if (bg) parts.push(`background-color:${bg}`);
   if (f.sizeHalfPt) parts.push(`font-size:${f.sizeHalfPt / 2}pt`);
   if (f.font) parts.push(`font-family:'${f.font.replace(/'/g, "")}', serif`);
+  if (f.caps !== undefined) parts.push(`text-transform:${f.caps ? "uppercase" : "none"}`);
+  if (f.smallCaps !== undefined) parts.push(`font-variant:${f.smallCaps ? "small-caps" : "normal"}`);
   return parts.join(";");
 }
 
@@ -787,7 +789,7 @@ const pageBreakHtml = (kind: "manual" | "auto"): string =>
 // Which rPr/pPr content the editor models (rebuilt from the DOM on save). Anything
 // else is stashed on the emitted HTML so the writer can merge it back, instead of
 // silently dropping it document-wide on every save.
-const MODELED_RPR = new Set(["w:rStyle", "w:b", "w:i", "w:strike", "w:vertAlign", "w:color", "w:sz", "w:szCs", "w:highlight", "w:shd", "w:rPrChange"]);
+const MODELED_RPR = new Set(["w:rStyle", "w:b", "w:i", "w:caps", "w:smallCaps", "w:strike", "w:vertAlign", "w:color", "w:sz", "w:szCs", "w:highlight", "w:shd", "w:rPrChange"]);
 function rPrHasUnmodeled(rPr: Element): boolean {
   for (const c of Array.from(rPr.children)) {
     const tag = c.tagName;
@@ -846,6 +848,8 @@ function readFmt(rPr: Element | undefined): Fmt {
     i: onFlag(rPr, "w:i"),
     u: onFlag(rPr, "w:u"),
     strike: onFlag(rPr, "w:strike"),
+    caps: rPr?.getElementsByTagName("w:caps")[0] ? onFlag(rPr, "w:caps") : undefined, // false: turned off over its style
+    smallCaps: rPr?.getElementsByTagName("w:smallCaps")[0] ? onFlag(rPr, "w:smallCaps") : undefined,
     vertAlign: ((va) => (va === "superscript" ? "super" : va === "subscript" ? "sub" : undefined))(attrVal(rPr, "w:vertAlign")),
     color: color && color !== "auto" && /^[0-9a-fA-F]{6}$/.test(color) ? color.toUpperCase() : undefined,
     highlight: highlight && highlight !== "none" ? highlight : undefined,
@@ -910,8 +914,6 @@ function rPrDisplayAttrs(rPr: Element): string {
   const own = (tag: string) => Array.from(rPr.children).find((c) => c.tagName === tag);
   const flag = (tag: string) => { const e = own(tag); if (!e) return false; const v = e.getAttribute("w:val"); return v !== "false" && v !== "0" && v !== "off"; };
   const cls: string[] = [];
-  if (flag("w:caps")) cls.push("docx-caps");
-  if (flag("w:smallCaps")) cls.push("docx-smallcaps");
   if (flag("w:dstrike")) cls.push("docx-dstrike");
   if (flag("w:vanish")) cls.push("docx-hidden");
   const u = U_CLASS[own("w:u")?.getAttribute("w:val") ?? ""];

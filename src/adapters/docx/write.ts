@@ -196,7 +196,13 @@ function buildImageRun(ctx: DocxCtx, img: HTMLElement): Element | null {
   return src.startsWith("data:") ? buildImageDrawing(ctx, src, w, h, layout, alt) : null;
 }
 
-const fmtHasProps = (f: Fmt): boolean => !!(f.b || f.i || f.u || f.strike || f.vertAlign || f.color || f.highlight || f.shading || f.sizeHalfPt || f.font || f.cStyle);
+/** A caps setting from an element's own style: on, explicitly off, else inherited. */
+function capsOf(el: HTMLElement, prop: string, on: string, inherited?: boolean): boolean | undefined {
+  const v = el.style.getPropertyValue(prop);
+  return v ? v.includes(on) : inherited;
+}
+
+const fmtHasProps = (f: Fmt): boolean => !!(f.b || f.i || f.u || f.strike || f.caps !== undefined || f.smallCaps !== undefined || f.vertAlign || f.color || f.highlight || f.shading || f.sizeHalfPt || f.font || f.cStyle);
 
 /** Append the property elements for a Fmt to a w:rPr, in OOXML schema order. */
 function fillRPr(ctx: DocxCtx, rPr: Element, f: Fmt): void {
@@ -215,6 +221,8 @@ function fillRPr(ctx: DocxCtx, rPr: Element, f: Fmt): void {
   }
   if (f.b) flag("w:b");
   if (f.i) flag("w:i");
+  if (f.caps !== undefined) (f.caps ? flag("w:caps") : valEl("w:caps", "0"));
+  if (f.smallCaps !== undefined) (f.smallCaps ? flag("w:smallCaps") : valEl("w:smallCaps", "0"));
   if (f.strike) flag("w:strike");
   if (f.color) valEl("w:color", f.color);
   if (f.sizeHalfPt) {
@@ -316,6 +324,8 @@ function buildRPr(ctx: DocxCtx, f: Fmt, change?: RprChange, stashXml?: string | 
   }
   if (f.b) flag("w:b");
   if (f.i) flag("w:i");
+  if (f.caps !== undefined) (f.caps ? flag("w:caps") : valEl("w:caps", "0"));
+  if (f.smallCaps !== undefined) (f.smallCaps ? flag("w:smallCaps") : valEl("w:smallCaps", "0"));
   if (f.strike) flag("w:strike");
   if (f.color) valEl("w:color", f.color);
   if (f.sizeHalfPt) {
@@ -347,7 +357,7 @@ function buildRPr(ctx: DocxCtx, f: Fmt, change?: RprChange, stashXml?: string | 
 }
 // Modeled rPr children (owned by the DOM state and rebuilt on save); w:u and w:rFonts
 // get attribute-level treatment in buildRPr instead.
-const MODELED_RPR_W = new Set(["w:rStyle", "w:b", "w:i", "w:strike", "w:vertAlign", "w:color", "w:sz", "w:szCs", "w:highlight", "w:shd", "w:rPrChange"]);
+const MODELED_RPR_W = new Set(["w:rStyle", "w:b", "w:i", "w:caps", "w:smallCaps", "w:strike", "w:vertAlign", "w:color", "w:sz", "w:szCs", "w:highlight", "w:shd", "w:rPrChange"]);
 
 function makeRun(ctx: DocxCtx, text: string, f: Fmt, del = false, change?: RprChange, rprStash?: string | null): Element {
   const r = ctx.doc.createElementNS(W, "w:r");
@@ -1002,6 +1012,8 @@ function appendInline(ctx: DocxCtx, node: Node, parent: Element, f: Fmt, del = f
       i: f.i || tag === "em" || tag === "i" || el.style.fontStyle === "italic",
       u: f.u || tag === "u" || /underline/.test(deco),
       strike: f.strike || tag === "s" || tag === "strike" || tag === "del" || /line-through/.test(deco),
+      caps: capsOf(el, "text-transform", "uppercase", f.caps),
+      smallCaps: capsOf(el, "font-variant", "small-caps", f.smallCaps),
       vertAlign: f.vertAlign ?? (tag === "sup" || /vertical-align:\s*super/.test(el.style.cssText) ? "super" : tag === "sub" || /vertical-align:\s*sub/.test(el.style.cssText) ? "sub" : undefined),
       color: toHex6(el.style.color) ?? f.color,
       highlight,

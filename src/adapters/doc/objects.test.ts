@@ -60,10 +60,12 @@ describe("doc pictures the browser cannot draw", () => {
     expect(after).toEqual(before);
   });
 
-  it("rebuilds a picture the user resized instead of carrying its old bytes", () => {
-    const body = docToParts(bytes).body.replace(/<img src="data:image\/png/, '<img style="width:40px;height:40px" src="data:image/png');
+  it("saves a picture the user resized with its new size, not its old one", () => {
+    const body = docToParts(bytes).body.replace(/(<img src="data:image\/png[^>]*) width="\d+" height="\d+"/, '$1 width="40" height="40"');
+    expect(body).toContain('width="40" height="40"');
     const out = docToParts(save(bytes, body)).body;
     expect(out).toContain('<img src="data:image/png');
+    expect(out).toContain('width="40" height="40"');
     expect(raws(out)[1]).not.toBe(raws(docToParts(bytes).body)[1]);
   });
 

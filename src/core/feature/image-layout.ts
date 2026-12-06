@@ -21,6 +21,8 @@ export interface ImageLayoutDeps {
   mark: () => void;
   getZoom: () => number;
   reposition: () => void; // re-place the resize handle after a layout change moves the image
+  replace?: (img: HTMLImageElement) => void; // pick another picture for this one
+  resetSize?: (img: HTMLImageElement) => void; // back to the picture's own size
 }
 
 export const WRAP_ICONS: Record<"inline" | "square" | "tight" | "topbottom" | "behind" | "front", string> = {
@@ -50,6 +52,8 @@ export const BAR_ICONS = {
   width: svg('<path d="M1.5 8h13M4 5.5 1.5 8 4 10.5M12 5.5l2.5 2.5-2.5 2.5"/>', false),
   height: svg('<path d="M8 1.5v13M5.5 4 8 1.5 10.5 4M5.5 12 8 14.5l2.5-2.5"/>', false),
   alt: svg('<path d="M2.5 3.5h11v7h-6l-3 2.5v-2.5h-2z"/><path d="M5 6h6M5 8h4"/>', false),
+  replace: svg('<rect x="1.5" y="3.5" width="9" height="8" rx="1"/><path d="m1.5 10 3-3 3 3"/><path d="M12 6.5a3 3 0 0 1 2.5 3M14.5 9.5l-1.5-.5M14.5 9.5l.5-1.5"/>', false),
+  reset: svg('<rect x="4.5" y="4.5" width="7" height="7" rx="1"/><path d="M1.5 4.5v-3h3M14.5 4.5v-3h-3M1.5 11.5v3h3M14.5 11.5v3h-3"/>', false),
 };
 export const ALIGN_ICONS: Record<"left" | "center" | "right", string> = {
   left: '<svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><rect x="2" y="3" width="8" height="1.6" rx=".6"/><rect x="2" y="7" width="12" height="1.6" rx=".6"/><rect x="2" y="11" width="8" height="1.6" rx=".6"/></svg>',
@@ -58,7 +62,7 @@ export const ALIGN_ICONS: Record<"left" | "center" | "right", string> = {
 };
 
 export function setupImageLayout(deps: ImageLayoutDeps) {
-  const { wrap, doc, scroll, mark, getZoom, reposition } = deps;
+  const { wrap, doc, scroll, mark, getZoom, reposition, replace, resetSize } = deps;
   let img: HTMLImageElement | null = null;
 
   const bar = document.createElement("div");
@@ -226,6 +230,8 @@ export function setupImageLayout(deps: ImageLayoutDeps) {
     editAlt();
   });
   bar.append(wrapBtns.inline!, wrapBtns.square!, wrapBtns.tight!, wrapBtns.topbottom!, wrapBtns.behind!, wrapBtns.front!, sep, alignBtns.left!, alignBtns.center!, alignBtns.right!, sepZ, frontBtn, backBtn, sep2, altBtn);
+  if (replace) bar.append(mkBtn(BAR_ICONS.replace, t("replacePicture"), () => { if (img) replace(img); }));
+  if (resetSize) bar.append(mkBtn(BAR_ICONS.reset, t("resetPictureSize"), () => { if (img) { resetSize(img); reposition(); place(); } }));
   wrap.appendChild(bar);
 
   // Reflect the image's current wrap/align on the buttons; hide alignment for behind/front.
@@ -247,9 +253,14 @@ export function setupImageLayout(deps: ImageLayoutDeps) {
     }
     bar.hidden = false;
     const ir = img.getBoundingClientRect();
+    // Inside what is on screen: the visual viewport (a zoomed phone) and the editor itself.
+    const vv = window.visualViewport, wr = wrap.getBoundingClientRect();
+    const lo = Math.max(vv ? vv.offsetLeft : 0, wr.width ? wr.left : 0) + 8;
+    const hi = Math.min(vv ? vv.offsetLeft + vv.width : window.innerWidth, wr.width ? wr.right : Infinity) - 8;
+    bar.style.maxWidth = `${Math.max(120, hi - lo)}px`;
     const bw = bar.offsetWidth || 220;
     const bh = bar.offsetHeight || 32;
-    let left = Math.max(8, Math.min(ir.left, window.innerWidth - bw - 8));
+    let left = Math.max(lo, Math.min(ir.left, hi - bw));
     let top = ir.top - bh - 6;
     if (top < 8) top = ir.bottom + 6;
     bar.style.left = `${left}px`;

@@ -302,6 +302,7 @@ const MODELED_ODT_TP = new Set([
   "style:text-position", "fo:color", "fo:background-color",
   "fo:font-family", "style:font-name",
   "fo:font-size", "style:font-size-asian", "style:font-size-complex",
+  "fo:text-transform", "fo:font-variant",
 ]);
 const MODELED_ODT_PP = new Set([
   "fo:text-align", "fo:margin-left", "fo:line-height", "fo:margin-top", "fo:margin-bottom",
@@ -350,6 +351,8 @@ function collectTextStyles(doc: Document, faces: FontFaces): Map<string, Fmt> {
       i: tp?.getAttribute("fo:font-style") === "italic",
       u: !!tp && tp.getAttribute("style:text-underline-style") != null && tp.getAttribute("style:text-underline-style") !== "none",
       strike: !!tp && tp.getAttribute("style:text-line-through-style") != null && tp.getAttribute("style:text-line-through-style") !== "none",
+      caps: tp?.getAttribute("fo:text-transform") === "uppercase" || undefined,
+      smallCaps: tp?.getAttribute("fo:font-variant") === "small-caps" || undefined,
       vertAlign: ((p) => {
         const v = (p ?? "").trim().split(/\s+/)[0] ?? "";
         if (v === "super") return "super";
@@ -695,6 +698,8 @@ const wrapFmt = (inner: string, f: Fmt): string => {
   if (f.sizePt) css.push(`font-size:${f.sizePt}pt`);
   if (f.eaFont) css.push(`--rdoc-ea-font:${eaFontCss(f.eaFont)}`);
   if (f.eaSizePt) css.push(`--rdoc-ea-size:${f.eaSizePt}pt`);
+  if (f.caps) css.push("text-transform:uppercase");
+  if (f.smallCaps) css.push("font-variant:small-caps");
   if (css.length) s = `<span style="${css.join(";")}">${s}</span>`;
   if (f.vertAlign === "super") s = `<sup>${s}</sup>`;
   else if (f.vertAlign === "sub") s = `<sub>${s}</sub>`;

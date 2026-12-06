@@ -3,7 +3,7 @@ import { FC } from "./fib";
 import { docDop, docHeadingStyles, docListSource, type ListSource } from "./read";
 import { B64, b64 } from "./templates";
 import type { Note, PageGeometry } from "../../core/types";
-import { blockBorders, type BlockBorderSide } from "../../core/util";
+import { blockBorders, imageSizePx, type BlockBorderSide } from "../../core/util";
 import { blocksFromBody } from "../docx/shapes";
 import { buildShapeRaw, placeArtRaw } from "./shape-records";
 import { frameBytes } from "./frames";
@@ -53,7 +53,7 @@ interface Run {
   txbx?: Para[][]; // with shape: the stories of its text boxes (one, or a group's several)
   txids?: number[]; // those stories' ids in the written file ((index + 1) << 16)
   z?: number; // with shape: its place in the drawing order
-  float?: { bytes: Uint8Array; mime: string; xTw: number; yTw: number; wTw: number; hTw: number; reserve: boolean }; // an anchored floating picture (0x08)
+  float?: { bytes: Uint8Array; mime: string; xTw: number; yTw: number; wTw: number; hTw: number; fl: number }; // an anchored floating picture (0x08): FSPA rect and flags
   formData?: Uint8Array; // a form field's data (NilPICFAndBinData), written to the Data stream
   rawPic?: Uint8Array; // a source picture's PICF, written to the Data stream as it was
   oleId?: number; // on an EMBED field separator: the ObjectPool storage id of its object
@@ -175,8 +175,9 @@ function applyInlineStyle(f: Fmt, el: Element): Fmt {
   if (/font-style:\s*italic/i.test(style)) out.i = true;
   if (/text-decoration:[^;]*underline/i.test(style)) out.u = true;
   if (/text-decoration:[^;]*line-through/i.test(style)) out.strike = true;
-  if (/text-transform:\s*uppercase/i.test(style)) out.caps = true;
-  if (/font-variant:\s*small-caps/i.test(style)) out.smallCaps = true;
+  const tt = style.match(/text-transform:\s*([\w-]+)/i), fv = style.match(/font-variant:\s*([\w-]+)/i);
+  if (tt) out.caps = tt[1]!.toLowerCase() === "uppercase"; // "none" turns off an outer setting
+  if (fv) out.smallCaps = fv[1]!.toLowerCase() === "small-caps";
   const size = style.match(/font-size:\s*([\d.]+)pt/i);
   if (size) out.sizeHalf = Math.round(parseFloat(size[1]) * 2);
   const col = style.match(/(?:^|[;\s])color:\s*([^;]+)/i);
@@ -210,31 +211,72 @@ function imageRun(el: HTMLImageElement, f: Fmt): Run | null {
   const [wPx, hPx] = imageSizePx(dec.bytes);
   const styleW = parseFloat((el.getAttribute("style")?.match(/width:\s*([\d.]+)px/) || [])[1] || "");
   const styleH = parseFloat((el.getAttribute("style")?.match(/height:\s*([\d.]+)px/) || [])[1] || "");
-  const w = styleW || Number(el.getAttribute("width")) || wPx || 96;
-  const h = styleH || Number(el.getAttribute("height")) || hPx || 96;
+  const w = Number(el.getAttribute("width")) || styleW || wPx || 96;
+  const h = Number(el.getAttribute("height")) || styleH || hPx || 96;
   return { ...mkRun("\x01", f), special: true, image: { bytes: dec.bytes, mime: dec.mime, wTwips: Math.round(w * 15), hTwips: Math.round(h * 15) } };
 }
 
-// A floating <img class="docx-float"> becomes an anchored drawn-object run (0x08, special) carrying
-// the image plus its paragraph-relative position and size (from the inline style, px -> twips) and
-// the wrap-reserve flag. The assembler turns these into an FSPA anchor + an OfficeArt shape.
+// A wrapped or floating <img data-rdoc-wrap> becomes an anchored drawn-object run (0x08, special)
+// carrying the image and its FSPA rectangle and flags. A picture whose layout is as read keeps its
+// stored anchor (only its size follows); otherwise it is placed as the layout says: a free one at
+// its offset, a wrapped one at the top of its paragraph, across the column by its alignment.
 function floatRun(el: HTMLElement, f: Fmt): Run | null {
   const dec = decodeDataUrl(el.getAttribute("src") || "");
   if (!dec) return null;
   const kind = BLIP_KINDS[dec.mime];
   if (!kind || dec.mime === "image/gif") return null;
-  const px = (v: string) => Math.round((parseFloat(v) || 0) * 15);
+  const tw = (v: string | null) => Math.round((parseFloat(v || "") || 0) * 15);
   const [wPx, hPx] = imageSizePx(dec.bytes);
   const st = el.style;
-  return {
-    ...mkRun("\x08", f), special: true,
-    float: {
-      bytes: dec.bytes, mime: dec.mime,
-      xTw: px(st.left), yTw: px(st.top),
-      wTw: px(st.width) || Math.round((wPx || 96) * 15), hTw: px(st.height) || Math.round((hPx || 96) * 15),
-      reserve: el.getAttribute("data-reserve") === "1",
-    },
-  };
+  const wTw = tw(el.getAttribute("width")) || tw(st.width) || Math.round((wPx || 96) * 15);
+  const hTw = tw(el.getAttribute("height")) || tw(st.height) || Math.round((hPx || 96) * 15);
+  const wrap = el.getAttribute("data-rdoc-wrap") || "square";
+  const align = el.getAttribute("data-rdoc-align") || "left";
+  const free = wrap === "behind" || wrap === "front";
+  const pos = free ? `${el.getAttribute("data-rdoc-x") ?? ""},${el.getAttribute("data-rdoc-y") ?? ""}` : ",";
+  const a = (el.getAttribute("data-doc-anchor") || "").split(",");
+  let xTw: number, yTw: number, fl: number;
+  if (a.length === 7 && a[3] === wrap && a[4] === align && `${a[5]},${a[6]}` === pos) {
+    xTw = Number(a[0]) || 0; yTw = Number(a[1]) || 0; fl = Number(a[2]) & 0xffff;
+  } else {
+    let bx = 2, by = 2;
+    if (free) {
+      xTw = tw(el.getAttribute("data-rdoc-x") ?? st.left); yTw = tw(el.getAttribute("data-rdoc-y") ?? st.top);
+      const relh = el.getAttribute("data-rdoc-relh"), relv = el.getAttribute("data-rdoc-relv");
+      bx = relh === "page" ? 1 : 0;
+      by = relv === "page" ? 1 : relv === "margin" ? 0 : 2;
+    } else {
+      const col = Math.round(writeCtx.colW * 15);
+      xTw = align === "right" ? col - wTw : align === "center" ? Math.round((col - wTw) / 2) : 0;
+      yTw = 0;
+    }
+    const wr = free ? 3 : wrap === "topbottom" ? 1 : wrap === "tight" ? 4 : 2;
+    fl = (bx << 1) | (by << 3) | (wr << 5) | (wrap === "behind" ? 0x4000 : 0);
+  }
+  return { ...mkRun("\x08", f), special: true, float: { bytes: dec.bytes, mime: dec.mime, xTw, yTw, wTw, hTw, fl } };
+}
+
+/** An image's size in px: its width / height attributes (what the resize handle sets), else its style. */
+function imgDims(el: HTMLElement): [number, number] {
+  return [Number(el.getAttribute("width")) || parseFloat(el.style.width) || 0, Number(el.getAttribute("height")) || parseFloat(el.style.height) || 0];
+}
+
+/** A source picture's PICF scaled to a new display size in px (one side alone keeps the aspect):
+ *  its blip is kept as stored. */
+export function scalePicf(raw: Uint8Array, wPx: number, hPx: number): Uint8Array {
+  if (raw.length < 68 || !(wPx > 0 || hPx > 0)) return raw;
+  const out = raw.slice();
+  const dv = new DataView(out.buffer);
+  const g = (o: number) => dv.getInt16(o, true);
+  const bw = g(28) - g(36) - g(40), bh = g(30) - g(38) - g(42);
+  if (bw <= 0 || bh <= 0) return raw;
+  const curW = (bw * (dv.getUint16(32, true) || 1000)) / 1000, curH = (bh * (dv.getUint16(34, true) || 1000)) / 1000;
+  if (!(wPx > 0)) wPx = (hPx * curW) / curH;
+  if (!(hPx > 0)) hPx = (wPx * curH) / curW;
+  const clamp = (v: number) => Math.max(1, Math.min(65535, Math.round(v)));
+  dv.setUint16(32, clamp((wPx * 15 * 1000) / bw), true);
+  dv.setUint16(34, clamp((hPx * 15 * 1000) / bh), true);
+  return out;
 }
 
 const BR_BLOCKS = new Set(["p", "h1", "h2", "h3", "h4", "h5", "h6", "li", "div", "blockquote", "pre", "td", "th", "body"]);
@@ -399,17 +441,25 @@ function collectRuns(node: Node, f: Fmt, runs: Run[]): void {
         } else if (raw) runs.push({ ...mkRun("\x01", f), special: true, rawPic: raw });
         continue;
       }
-      // A source picture left as it was (a placeholder, or an <img> nobody resized): its PICF as read.
-      if (rawAttr && (el.classList.contains("doc-pic") || (tag === "img" && !/(^|;)\s*(width|height)\s*:/i.test(el.getAttribute("style") || "") && !el.hasAttribute("width") && !el.hasAttribute("height")))) {
-        runs.push({ ...mkRun("\x01", f), special: true, rawPic: b64Bytes(rawAttr) });
-        continue;
-      }
-      if (el.classList.contains("doc-pic")) continue;
-      if (tag === "img" && el.classList.contains("docx-float")) {
+      // A wrapped or floating picture: an anchored drawing.
+      if (tag === "img" && el.getAttribute("data-rdoc-wrap")) {
         const fr = floatRun(el as HTMLElement, f);
         if (fr) runs.push(fr);
         continue;
       }
+      // A source picture left as it was (a placeholder, or an <img> nobody resized): its PICF as read.
+      const [iw, ih] = tag === "img" ? imgDims(el as HTMLElement) : [0, 0];
+      const asRead = tag === "img" && (!(iw || ih) || `${Math.round(iw)},${Math.round(ih)}` === el.getAttribute("data-doc-size"));
+      if (rawAttr && (el.classList.contains("doc-pic") || asRead)) {
+        runs.push({ ...mkRun("\x01", f), special: true, rawPic: b64Bytes(rawAttr) });
+        continue;
+      }
+      // A source picture resized: its PICF scaled, so any blip (a metafile too) keeps as stored.
+      if (rawAttr && tag === "img") {
+        runs.push({ ...mkRun("\x01", f), special: true, rawPic: scalePicf(b64Bytes(rawAttr), iw, ih) });
+        continue;
+      }
+      if (el.classList.contains("doc-pic")) continue;
       if (tag === "img") {
         const img = imageRun(el as HTMLImageElement, f);
         if (img) runs.push(img);
@@ -1493,23 +1543,6 @@ function decodeDataUrl(src: string): { bytes: Uint8Array; mime: string } | null 
   return { bytes: new TextEncoder().encode(decodeURIComponent(body)), mime };
 }
 
-// Pixel dimensions of a PNG (IHDR) or JPEG (SOF marker); [0,0] if unknown.
-function imageSizePx(bytes: Uint8Array): [number, number] {
-  const be16 = (o: number) => (bytes[o]! << 8) | bytes[o + 1]!;
-  const be32 = (o: number) => (bytes[o]! << 24) | (bytes[o + 1]! << 16) | (bytes[o + 2]! << 8) | bytes[o + 3]!;
-  if (bytes[0] === 0x89 && bytes[1] === 0x50) return [be32(16), be32(20)]; // PNG IHDR
-  if (bytes[0] === 0xff && bytes[1] === 0xd8) {
-    let o = 2;
-    while (o + 9 < bytes.length) {
-      if (bytes[o] !== 0xff) { o++; continue; }
-      const marker = bytes[o + 1]!;
-      if (marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc)
-        return [be16(o + 7), be16(o + 5)]; // SOFn: height@+5, width@+7
-      o += 2 + be16(o + 2);
-    }
-  }
-  return [0, 0];
-}
 
 // An OfficeArt/Escher record header: (inst<<4 | ver) as u16, type as u16, length as u32.
 function escherHeader(b: Buf, inst: number, ver: number, type: number, len: number): void {
@@ -1728,14 +1761,15 @@ function escherRec(inst: number, ver: number, type: number, inner: Uint8Array): 
 
 // A shape's property table (FOPT): the pib property (0x4104) selects blip #pib; the rest are the
 // fill/line defaults Word writes for a picture frame.
-function buildFopt(pib: number): Uint8Array {
+function buildFopt(pib: number, behind = false): Uint8Array {
   const b = new Buf();
   const prop = (id: number, val: number) => { b.u16(id); b.u32(val >>> 0); };
   prop(0x0081, 0); prop(0x0082, 0); prop(0x0083, 0); prop(0x0084, 0);
   prop(0x4104, pib); // pib | fBid: blip index (1-based)
   prop(0x0106, 0); prop(0x013f, 0);
   prop(0x0181, 0x00ffffff); prop(0x0183, 0); prop(0x01bf, 0x00100010); prop(0x01ff, 0x00080000);
-  return escherRec(11, 3, 0xf00b, b.done());
+  if (behind) prop(0x03bf, 0x00200020); // fBehindDocument, with its fUse bit
+  return escherRec(behind ? 12 : 11, 3, 0xf00b, b.done());
 }
 
 // Build the three structures a set of floats needs: the FSPA table (plcfspaMom), the OfficeArt
@@ -1769,7 +1803,7 @@ function buildFloats(anchors: FloatAnchor[], ccpText: number, delayBase: number,
     let nextSpid = base + 1;
     const shapes = list.map((a) => {
       const spid = nextSpid;
-      if (a.float) { nextSpid++; return { spid, pib: floatBlip(a.float), body: null as Uint8Array | null }; }
+      if (a.float) { nextSpid++; return { spid, pib: floatBlip(a.float), behind: (a.float.fl & 0x4000) !== 0, body: null as Uint8Array | null }; }
       const cLen = 8 + new DataView(a.shape!.buffer, a.shape!.byteOffset + 26 + 4, 4).getUint32(0, true);
       const body = a.shape!.slice(26, 26 + cLen);
       const carried = blipRecords(a.shape!.subarray(26 + cLen));
@@ -1787,7 +1821,7 @@ function buildFloats(anchors: FloatAnchor[], ccpText: number, delayBase: number,
       if (a.shape) { fspa.bytes(a.shape.subarray(4, 22)); fspa.u32(0); return; } // source rect + flags
       const f = a.float!;
       fspa.u32(f.xTw); fspa.u32(f.yTw); fspa.u32(f.xTw + f.wTw); fspa.u32(f.yTw + f.hTw);
-      fspa.u16(0x14 | ((f.reserve ? 1 : 2) << 5)); // flags: bx=2, by=2, wr (1 = top-and-bottom, 2 = none)
+      fspa.u16(f.fl); // flags: bx, by, wr, fBelowText
       fspa.u32(0); // cTxbx
     });
     const csp = nextSpid - base;
@@ -1806,7 +1840,7 @@ function buildFloats(anchors: FloatAnchor[], ccpText: number, delayBase: number,
       if (sh.body) { spgr.bytes(sh.body); return; }
       const sp = new Buf();
       sp.bytes(escherRec(0x4b, 2, 0xf00a, (() => { const g = new Buf(); g.u32(sh.spid); g.u32(0xa00); return g.done(); })())); // FSP: picture frame, fHaveSpt | fHaveAnchor
-      sp.bytes(buildFopt(sh.pib));
+      sp.bytes(buildFopt(sh.pib, "behind" in sh && !!sh.behind));
       sp.bytes(escherRec(0, 0, 0xf010, (() => { const g = new Buf(); g.u32(0x80000000); return g.done(); })())); // ClientAnchor
       spgr.bytes(escherRec(0, 0xf, 0xf004, sp.done()));
     });

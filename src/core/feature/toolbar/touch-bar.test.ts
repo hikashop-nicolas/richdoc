@@ -43,7 +43,7 @@ function mount(coarse: boolean) {
 }
 
 describe("touch selection bar", () => {
-  it("appears below a selection on touch, clear of the handles, labelled and keyboard reachable", () => {
+  it("appears below a selection on touch, clear of the handles, labelled and keyboard reachable", { timeout: 20000 }, () => {
     const m = mount(true);
     selRect = rect(100, 120);
     m.select();

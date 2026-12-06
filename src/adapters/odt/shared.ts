@@ -29,10 +29,12 @@ export interface Fmt {
   eaFont?: string; // East Asian typeface family (display only; the stash keeps the XML)
   eaSizePt?: number; // East Asian font size (style:font-size-asian), in points
   cStyle?: string; // named character style id (text:style-name)
+  caps?: boolean; // fo:text-transform uppercase
+  smallCaps?: boolean; // fo:font-variant small-caps
 }
 export const FMT0: Fmt = { b: false, i: false, u: false };
 export const fmtKey = (f: Fmt): string =>
-  [f.b ? "b" : "", f.i ? "i" : "", f.u ? "u" : "", f.strike ? "k" : "", f.vertAlign ? "v" + f.vertAlign : "", f.color ? "c" + f.color : "", f.bg ? "g" + f.bg : "", f.font ? "f" + f.font : "", f.sizePt ? "s" + f.sizePt : "", f.eaSizePt ? "e" + f.eaSizePt : ""].join("");
+  [f.b ? "b" : "", f.i ? "i" : "", f.u ? "u" : "", f.strike ? "k" : "", f.vertAlign ? "v" + f.vertAlign : "", f.color ? "c" + f.color : "", f.bg ? "g" + f.bg : "", f.font ? "f" + f.font : "", f.sizePt ? "s" + f.sizePt : "", f.eaSizePt ? "e" + f.eaSizePt : "", f.caps ? "C" : "", f.smallCaps ? "K" : ""].join("");
 
 /** Paragraph-level formatting (text alignment), kept separate from run formatting. */
 export interface PFmt {

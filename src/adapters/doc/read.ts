@@ -21,7 +21,10 @@ interface DocFloat {
   dy: number;
   w: number;
   h: number;
-  reserve: boolean; // wrap "top and bottom" / "square": reserve the shape's vertical space in the flow
+  xl: number; // the FSPA's left / top in twips and its flags, kept so an untouched picture saves in place
+  yt: number;
+  fl: number;
+  colW: number; // the text column's width in px, to tell its alignment
 }
 
 // Read half of the .doc adapter: bytes -> HTML in richdoc's vocabulary. It extracts the
@@ -1202,7 +1205,8 @@ export function extractImageHtml(data: Uint8Array | undefined, offset: number): 
     // DIB: one or two 16-byte uids (odd inst = two), a tag byte, then the bitmap.
     url = dibToBmpUrl(info.blip!.data.subarray(info.blip!.inst & 1 ? 33 : 17));
   }
-  if (url) return `<img src="${url}" data-doc-pic="${raw}">`;
+  // shown at the PICF's display size; data-doc-size tells the writer whether it was resized
+  if (url) return `<img src="${url}" data-doc-pic="${raw}" data-doc-size="${info.w},${info.h}" width="${info.w}" height="${info.h}">`;
   if (!info.blip && info.hr) {
     // drawn as a rule: etched (two-tone) unless set to a flat colour
     const line = info.hr.shade ? "border-top:1px solid #a0a0a0;border-bottom:1px solid #f4f4f4;background:#d8d8d8" : `background:${info.hr.color}`;
@@ -1303,7 +1307,7 @@ function parseShapePibs(table: Uint8Array): Map<number, number> {
 // a page-relative rectangle in twips; resolving spid -> pib -> blip yields a positioned picture (a
 // logo, banner or page watermark). Returns floats in px, on page 1 (cover-page graphics; anchoring to
 // a specific later page is not modelled). Metafile and non-picture shapes are skipped.
-function parseFloats(wd: Uint8Array, table: Uint8Array, fib: ReturnType<typeof parseFib>, part: 0 | 1 = 0): DocFloat[] {
+function parseFloats(wd: Uint8Array, table: Uint8Array, fib: ReturnType<typeof parseFib>, part: 0 | 1 = 0, colW = 624): DocFloat[] {
   const spa = fib.fc(part ? FC.plcfspaHdr : FC.plcfspaMom);
   if (spa.lcb < 34 || (spa.lcb - 4) % 30 !== 0) return [];
   const blips = parseBlipStore(table, wd);
@@ -1323,11 +1327,7 @@ function parseFloats(wd: Uint8Array, table: Uint8Array, fib: ReturnType<typeof p
     const xl = dv.getInt32(o + 4, true), yt = dv.getInt32(o + 8, true);
     const xr = dv.getInt32(o + 12, true), yb = dv.getInt32(o + 16, true);
     if (xr <= xl || yb <= yt) continue;
-    // FSPA flags (2-byte bitfield at o+20): wr = bits 5-8 = text-wrap mode. wr 2 = "none"
-    // (floats in front of / behind text, no space reserved); every other mode (square,
-    // top-and-bottom, tight) reserves the shape's vertical extent in the text flow.
-    const wr = (dv.getUint16(o + 20, true) >> 5) & 0xf;
-    floats.push({ img, cp, dx: px(xl), dy: px(yt), w: px(xr - xl), h: px(yb - yt), reserve: wr !== 2 });
+    floats.push({ img, cp, dx: px(xl), dy: px(yt), w: px(xr - xl), h: px(yb - yt), xl, yt, fl: dv.getUint16(o + 20, true), colW });
   }
   return floats;
 }
@@ -1350,9 +1350,25 @@ function catBytes(parts: Uint8Array[]): Uint8Array {
   return out;
 }
 
-// A floating picture: placed by its anchor paragraph, carried back as a 0x08 anchor on save.
+/** A floating picture's layout from its FSPA flags: wr 1 no text beside, 3 no wrap (behind the
+ *  text when fBelowText), 4 / 5 tight, else square; bx / by 0 margin, 1 page, 2 column or paragraph. */
+export function floatLayout(fl: number, x: number, w: number, colW: number) {
+  const wr = (fl >> 5) & 0xf;
+  const wrap = wr === 1 ? "topbottom" : wr === 3 ? ((fl & 0x4000) !== 0 ? "behind" : "front") : wr === 4 || wr === 5 ? "tight" : "square";
+  const mid = (x + w / 2) / (colW || 624);
+  const align = wrap === "behind" || wrap === "front" ? "left" : mid > 0.66 ? "right" : mid > 0.34 ? "center" : "left";
+  const bx = (fl >> 1) & 3, by = (fl >> 3) & 3;
+  return { wrap, align, relh: bx === 1 ? "page" : "margin", relv: by === 1 ? "page" : by === 0 ? "margin" : "para" };
+}
+
+// A floating picture, in the layout vocabulary the image bar edits; data-doc-anchor keeps the
+// stored anchor so a picture whose layout is untouched saves where it was.
 function floatImg(f: DocFloat): string {
-  return `<img class="docx-float" src="${f.img}" alt="" contenteditable="false" data-reserve="${f.reserve ? 1 : 0}" style="left:${f.dx}px;top:${f.dy}px;width:${f.w}px;height:${f.h}px">`;
+  const l = floatLayout(f.fl, f.dx, f.w, f.colW);
+  const free = l.wrap === "behind" || l.wrap === "front";
+  const pos = free ? ` data-rdoc-x="${f.dx}" data-rdoc-y="${f.dy}" data-rdoc-relh="${l.relh}" data-rdoc-relv="${l.relv}"` : "";
+  const style = free ? ` style="left:${f.dx}px;top:${f.dy}px"` : "";
+  return `<img src="${f.img}" alt="" width="${f.w}" height="${f.h}" data-rdoc-wrap="${l.wrap}" data-rdoc-align="${l.align}"${pos} data-doc-anchor="${f.xl},${f.yt},${f.fl},${l.wrap},${l.align},${free ? `${f.dx},${f.dy}` : ","}"${style}>`;
 }
 
 // Drawn shapes carried back unchanged, by anchor CP: the FSPA (26 bytes) plus the shape's
@@ -1714,7 +1730,7 @@ function readParts(bytes: Uint8Array): DocParts {
   const equationMathml = eqNative ? mtefToMathml(eqNative) : null;
   const rmFc = fib.fc(FC.sttbfRMark);
   const rmAuthors = parseSttbStrings(table, rmFc.fc, rmFc.lcb);
-  const floats = parseFloats(wd, table, fib);
+  const floats = parseFloats(wd, table, fib, 0, page ? page.widthPx - page.margin.left - page.margin.right : 624);
   const shapes = parseShapes(table, fib, 0, wd);
   // Shapes are placed from their anchor paragraph; page-relative offsets go through its section's margins.
   const geomAt = (cp: number) => (sections.find((sec) => cp < sec.endCp) ?? sections[sections.length - 1])?.geom ?? page;
@@ -1845,7 +1861,6 @@ function buildHtml(
   const inlineImgs = new Set<string>(); // image srcs already shown inline (e.g. in a textbox)
   for (const tb of textboxes) for (const m of tb.matchAll(/<img [^>]*src="([^"]+)"/g)) inlineImgs.add(m[1]!);
   let paraHasFloat = false; // the current paragraph anchors a float (mark it position:relative)
-  let paraFloatReserve = 0; // px of vertical space a wrapping float reserves in this paragraph
   let textboxIdx = 0; // next textbox story to place (they follow the order of 0x08 anchors)
   let eqUsed = false; // the parsed equation has been placed (only one is recoverable)
   const emitEquation = (): string => {
@@ -2068,8 +2083,6 @@ function buildHtml(
     if (pp?.pageBreakBefore && !runHtml.replace(/^<span class="doc-numlabel"[^>]*>[^<]*<\/span>/, "").startsWith(brkSpan)) runHtml = brkSpan + runHtml;
     const secAttr = pendingSecBreak ? ` data-rdoc-secbreak="${esc(pendingSecBreak).replace(/"/g, "&quot;")}"` : "";
     pendingSecBreak = "";
-    if (paraFloatReserve > 0) styles.push(`min-height:${paraFloatReserve}px`);
-    paraFloatReserve = 0;
     const cls = paraHasFloat ? ' class="docx-float-anchor"' : "";
     paraHasFloat = false;
     const frameAttr = pp?.frame ? ` data-doc-frame="${bytesToBase64(Uint8Array.from(pp.frame))}"` : "";
@@ -2293,11 +2306,7 @@ function buildHtml(
         if (inlineImgs.has(f.img)) continue; // already shown inline (its textbox) - don't double it
         flushRun();
         runHtml += floatImg(f);
-        paraHasFloat = true;
         injected = true;
-        // A wrapping float (top-and-bottom / square) reserves its vertical extent: make the anchor
-        // paragraph at least tall enough to contain it so following content flows below, not over it.
-        if (f.reserve) paraFloatReserve = Math.max(paraFloatReserve, f.dy + f.h);
       }
       // A plain drawn shape: kept as an invisible marker that carries it back on save.
       // (in a SHAPE field's result the 0x01 fallback picture shows the drawing instead)

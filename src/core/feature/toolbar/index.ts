@@ -20,7 +20,7 @@ import type { FieldKind } from "../form-fields";
 import { LIST_PRESETS, applyListPreset, labelStyledLists, shiftItemLevel, styleNewSublist, type ListPreset } from "../../liststyle";
 import {
   alignIcon, indentIcon, bulletIcon, numberIcon, linkIcon, pbIcon, imgIcon, cmtIcon,
-  supIcon, subIcon, lineSpacingIcon, tableIcon, fieldIcon, furiganaIcon, footnoteIcon, bookmarkIcon, xrefIcon, captionIcon, equationIcon, symbolIcon, borderIcon, undoIcon, redoIcon, caret, styleGroupSvg, insertGroupSvg, INSERT_ICONS,
+  supIcon, subIcon, lineSpacingIcon, tableIcon, fieldIcon, furiganaIcon, footnoteIcon, bookmarkIcon, xrefIcon, captionIcon, equationIcon, symbolIcon, borderIcon, undoIcon, redoIcon, caret, styleGroupSvg, insertGroupSvg, INSERT_ICONS, clearFormatIcon,
 } from "./icons";
 import type { Adapter, Capabilities, CommentThread, EditorOptions, NewStyle, RichDoc } from "../../types";
 
@@ -414,6 +414,23 @@ export function setupToolbar(deps: ToolbarDeps) {
   const strikeBtn = btn("S", t("strikethrough"), () => { beginFormatChange(); exec("strikeThrough"); }, "docxedit-tb-strike");
   const supBtn = iconBtn(supIcon, t("superscript"), () => { beginFormatChange(); exec("superscript"); });
   const subBtn = iconBtn(subIcon, t("subscript"), () => { beginFormatChange(); exec("subscript"); });
+  // Small caps and all caps have no editing command: a span with the CSS property, turned off
+  // with the property's plain value so an outer setting is undone too.
+  const caretEl = (): HTMLElement | null => {
+    const n = window.getSelection()?.anchorNode ?? null;
+    return n ? (n.nodeType === 3 ? n.parentElement : (n as HTMLElement)) : null;
+  };
+  const capsOn = (prop: "textTransform" | "fontVariant", on: string) => {
+    const el = caretEl();
+    return !!el && inEditingHost(el) && (getComputedStyle(el)[prop] || "").includes(on);
+  };
+  const toggleCaps = (prop: "textTransform" | "fontVariant", on: string, off: string) => {
+    beginFormatChange();
+    styleSel(prop, capsOn(prop, on) ? off : on);
+  };
+  const smallCapsBtn = btn("Aᴀ", t("smallCaps"), () => toggleCaps("fontVariant", "small-caps", "normal"), "docxedit-tb-caps");
+  const allCapsBtn = btn("AA", t("allCaps"), () => toggleCaps("textTransform", "uppercase", "none"), "docxedit-tb-caps");
+  const clearBtn = iconBtn(clearFormatIcon, t("clearFormatting"), () => { beginFormatChange(); exec("removeFormat"); exec("unlink"); });
   const alignLeftBtn = caps.alignment ? iconBtn(alignIcon([[2, 12], [2, 8], [2, 11]]), withSc(t("alignLeft"), "L"), () => exec("justifyLeft")) : null;
   const alignCenterBtn = caps.alignment ? iconBtn(alignIcon([[2, 12], [4, 8], [3, 10]]), withSc(t("alignCenter"), "E"), () => exec("justifyCenter")) : null;
   const alignRightBtn = caps.alignment ? iconBtn(alignIcon([[2, 12], [6, 8], [3, 11]]), withSc(t("alignRight"), "R"), () => exec("justifyRight")) : null;
@@ -1083,6 +1100,8 @@ export function setupToolbar(deps: ToolbarDeps) {
     setOn(strikeBtn, queryState("strikeThrough"));
     setOn(supBtn, queryState("superscript"));
     setOn(subBtn, queryState("subscript"));
+    setOn(smallCapsBtn, cs.fontVariant.includes("small-caps"));
+    setOn(allCapsBtn, cs.textTransform === "uppercase");
     setOn(alignLeftBtn, queryState("justifyLeft"));
     setOn(alignCenterBtn, queryState("justifyCenter"));
     setOn(alignRightBtn, queryState("justifyRight"));
@@ -1321,7 +1340,7 @@ export function setupToolbar(deps: ToolbarDeps) {
 
   // Two clusters collapse into a single dropdown button when the toolbar runs out of room:
   // the character-formatting controls ("style"), and the insert controls.
-  const styleSrc: (HTMLElement | null)[] = [boldBtn, italicBtn, underlineBtn, strikeBtn, supBtn, subBtn, caps.textColor ? colorInput : null, caps.textColor ? bgWrap : null, caps.fontControls ? fontSel : null, caps.fontControls ? sizeSel : null];
+  const styleSrc: (HTMLElement | null)[] = [boldBtn, italicBtn, underlineBtn, strikeBtn, supBtn, subBtn, smallCapsBtn, allCapsBtn, clearBtn, caps.textColor ? colorInput : null, caps.textColor ? bgWrap : null, caps.fontControls ? fontSel : null, caps.fontControls ? sizeSel : null];
   const styleControls = styleSrc.filter((n): n is HTMLElement => n != null);
   // A collapsible cluster: a slot that holds the controls inline or a group button + a popover.
   const makeGroup = (controls: HTMLElement[], svg: string, title: string) => {

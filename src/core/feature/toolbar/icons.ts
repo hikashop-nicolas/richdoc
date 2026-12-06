@@ -112,6 +112,9 @@ export const redoIcon =
 
 // Insert menu entries with no toolbar icon of their own.
 const ico = (body: string) => `<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true">${body}</svg>`;
+/** Clear formatting: a T with a cross. */
+export const clearFormatIcon = '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M3 3h8M7 3 5 13M9.5 9.5l4 4M13.5 9.5l-4 4"/></svg>';
+
 export const INSERT_ICONS = {
   endnote: ico('<path d="M3 2.5h7l3 3v8H3z"/><path d="M5.5 10.5h5M5.5 12.5h3"/>'),
   chart: '<svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><rect x="2" y="8" width="3" height="6" rx=".5"/><rect x="6.5" y="4" width="3" height="10" rx=".5"/><rect x="11" y="6" width="3" height="8" rx=".5"/></svg>',
