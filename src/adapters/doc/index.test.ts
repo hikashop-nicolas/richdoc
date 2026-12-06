@@ -317,6 +317,33 @@ describe("doc write -> read round trip", () => {
     expect(parts.footer).toContain('data-field="PAGE"');
   });
 
+  it("draws a horizontal-rule picture as a rule and labels a linked picture", () => {
+    // A PICF (68-byte header) whose shape container holds one property table.
+    const picf = (mm: number, props: [number, number][], complex: Uint8Array = new Uint8Array(0)) => {
+      const opt = new Uint8Array(8 + props.length * 6 + complex.length);
+      const od = new DataView(opt.buffer);
+      od.setUint16(0, (props.length << 4) | 3, true); od.setUint16(2, 0xf00b, true); od.setUint32(4, opt.length - 8, true);
+      props.forEach(([id, v], k) => { od.setUint16(8 + k * 6, id, true); od.setUint32(10 + k * 6, v, true); });
+      opt.set(complex, 8 + props.length * 6);
+      const name = mm === 0x66 ? 1 : 0;
+      const out = new Uint8Array(68 + name + 8 + opt.length);
+      const dv = new DataView(out.buffer);
+      dv.setUint32(0, out.length, true); dv.setUint16(4, 68, true); dv.setUint16(6, mm, true);
+      dv.setInt16(28, 4500, true); dv.setInt16(30, 45, true); dv.setUint16(32, 1000, true); dv.setUint16(34, 1000, true);
+      dv.setUint16(68 + name, 0xf, true); dv.setUint16(70 + name, 0xf004, true); dv.setUint32(72 + name, opt.length, true);
+      out.set(opt, 76 + name);
+      return btoa(String.fromCharCode(...out));
+    };
+    const pic = (raw: string) => `<p>a<span class="doc-pic" data-doc-pic="${raw}" contenteditable="false"></span>b</p>`;
+    const hr = docToHtml(htmlToDoc(pic(picf(0x64, [[0x0181, 0x99a8ac], [0x03bf, 0x28002800]]))));
+    expect(hr).toMatch(/<span class="doc-pic"[^>]*data-doc-hr="1"[^>]*width:300px/);
+    const file = "C:\\pics\\logo.gif";
+    const utf16 = new Uint8Array((file.length + 1) * 2);
+    for (let i = 0; i < file.length; i++) utf16[i * 2] = file.charCodeAt(i);
+    const linked = docToHtml(htmlToDoc(pic(picf(0x66, [[0xc105, utf16.length], [0x0106, 0x0d]], utf16))));
+    expect(linked).toMatch(/<span class="doc-pic"[^>]*data-doc-link="C:\\pics\\logo.gif"[^>]*>logo\.gif<\/span>/);
+  });
+
   it("writes a large document across multiple FKP pages", () => {
     // A single 512-byte FKP page holds only a few dozen runs; this many paragraphs forces the
     // writer to split CHPX/PAPX across pages and the PlcfBte to map each FC range to its page.
