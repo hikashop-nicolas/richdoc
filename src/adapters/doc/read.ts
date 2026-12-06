@@ -937,7 +937,7 @@ function parseHeaderFooter(
   // oddFtr, firstHdr, firstFtr]. The cover section's footer is often just a page number while a
   // later section carries the real running footer, so pick the section story with the most text.
   // Letters weigh most; a story of only digits (a bare page number) still beats an empty one.
-  const letters = (h: string) => { const t = h.replace(/<[^>]+>/g, ""); return t.replace(/[^\p{L}]/gu, "").length * 1000 + t.replace(/\s/g, "").length + (h.match(/<img |class="doc-(?:pic|ole)"/g)?.length ?? 0); };
+  const letters = (h: string) => { const t = h.replace(/<[^>]+>/g, ""); return t.replace(/[^\p{L}]/gu, "").length * 1000 + t.replace(/\s/g, "").length + (h.match(/<img |class="doc-(?:pic|ole)"|class="docx-field"|data-doc-frame=/g)?.length ?? 0); };
   const sections = Math.max(1, Math.floor((n - 6) / 6));
   const pick = (slot: number): string => {
     let best = "";

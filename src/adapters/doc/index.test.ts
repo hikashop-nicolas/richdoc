@@ -311,6 +311,12 @@ describe("doc write -> read round trip", () => {
     expect(again.bytes).toEqual(first.bytes);
   });
 
+  it("keeps a footer that holds only a page number field", () => {
+    const footer = '<p><span class="docx-field" data-field="PAGE" contenteditable="false"></span></p>';
+    const parts = docToParts(htmlToDoc("<p>body</p>", undefined, undefined, undefined, { footer }));
+    expect(parts.footer).toContain('data-field="PAGE"');
+  });
+
   it("writes a large document across multiple FKP pages", () => {
     // A single 512-byte FKP page holds only a few dozen runs; this many paragraphs forces the
     // writer to split CHPX/PAPX across pages and the PlcfBte to map each FC range to its page.
