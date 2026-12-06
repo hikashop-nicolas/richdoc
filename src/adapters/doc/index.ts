@@ -19,6 +19,7 @@ import type {
 } from "../../core/types";
 import { docToParts } from "./read";
 import { htmlToDoc, type DocComment } from "./write";
+import { docShapeHooks } from "./shape-hooks";
 
 export { docToHtml, docToParts } from "./read";
 export { htmlToDoc } from "./write";
@@ -89,7 +90,9 @@ export function createDocAdapter(bytes: Uint8Array): Adapter {
       ref.setAttribute("data-comment-text", meta.text);
       return { start: cmark(), end: cmark(), ref };
     },
+    shapes: docShapeHooks,
     capabilities: {
+      shapes: true,
       comments: true,
       commentReplies: false,
       commentReactions: false,

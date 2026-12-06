@@ -348,7 +348,7 @@ export function setupShapeEdit(deps: ShapeEditDeps) {
         for (const a of ["alignh", "relh", "relv", "x", "y"]) s.removeAttribute(`data-shape-${a}`);
       }
     },
-    wraps: () => WRAPS.map(([w]) => w),
+    wraps: (s) => hooks?.wraps?.(s) ?? WRAPS.map(([w]) => w),
   };
   const SEL = hooks?.model ? `.docx-shape, ${hooks.model.selector}` : ".docx-shape";
   const modelOf = (s: HTMLElement): ShapeModel => (hooks?.model && s.matches(hooks.model.selector) ? hooks.model : cssModel);

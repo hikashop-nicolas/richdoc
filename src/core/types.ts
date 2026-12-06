@@ -325,6 +325,10 @@ export interface ShapeHooks {
   moveHandle?(shape: HTMLElement, i: number, x: number, y: number): void;
   /** Shapes edited through the adapter rather than their box's CSS. */
   model?: ShapeModel;
+  /** The wrap modes a CSS-box shape can take, when the format limits them. */
+  wraps?(shape: HTMLElement): ShapeWrap[];
+  /** Whether the shape bar offers changing a gallery shape's type (data-shape-prst). */
+  presets?: boolean;
 }
 
 /** The irreducible per-format layer: parse, serialize, comment markers, feature flags. */

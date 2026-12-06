@@ -6,6 +6,7 @@ import { mtefToMathml } from "./mtef";
 import { docShapeSvg } from "./shapes";
 import { bytesToBase64 } from "../../core/util";
 import { metafileBlipUrl } from "./metafile";
+import { docShapeHtml } from "./shape-html";
 import type { CommentThread, Note, PageGeometry } from "../../core/types";
 
 // A floating drawing anchored in the main text: a positioned image (logo, banner, page watermark).
@@ -907,7 +908,9 @@ function parseHeaderFooter(
     // a floating picture of the header part, as in the body
     const pics = hFloats.filter((f) => f.cp === c - base).map(floatImg).join("");
     const sh = hShapes.get(c - base);
-    return pics + (sh?.raw && !sh.txids.length && !pics ? `<span class="doc-shape" data-doc-shape="${bytesToBase64(sh.raw)}" contenteditable="false"></span>` : "");
+    if (!sh?.raw || sh.txids.length || pics) return pics;
+    // a single shape is edited as in the body; others ride as markers
+    return (!sh.pics && docShapeHtml(sh.raw, { z: sh.z ?? 1, colW: 624 })) || `<span class="doc-shape" data-doc-shape="${bytesToBase64(sh.raw)}" contenteditable="false"></span>`;
   };
   const story = (i: number) => {
     if (cp(i + 1) <= cp(i)) return "";
@@ -1292,7 +1295,7 @@ function floatImg(f: DocFloat): string {
 // boxes (txid set: the box's story is 1-based txid >> 16). part 1 = the header drawing.
 // Every anchored drawing gets an entry: raw only when carried; txids lists the stories of the
 // text boxes it holds (one for a box, several for a group), so anchors never take a wrong story.
-interface CarriedShape { raw?: Uint8Array; txid?: number; txids: number[]; pics?: boolean }
+interface CarriedShape { raw?: Uint8Array; txid?: number; txids: number[]; pics?: boolean; /** Its place in the drawing (later on top). */ z?: number }
 function parseShapes(table: Uint8Array, fib: ReturnType<typeof parseFib>, part: 0 | 1 = 0, wd?: Uint8Array): Map<number, CarriedShape> {
   const out = new Map<number, CarriedShape>();
   const spa = fib.fc(part ? FC.plcfspaHdr : FC.plcfspaMom);
@@ -1302,6 +1305,7 @@ function parseShapes(table: Uint8Array, fib: ReturnType<typeof parseFib>, part: 
   const rec = (o: number) => ({ ver: dv.getUint16(o, true) & 0xf, type: dv.getUint16(o + 2, true), len: dv.getUint32(o + 4, true) });
   const end = dgg.fc + dgg.lcb;
   const bySpid = new Map<number, CarriedShape>();
+  let order = 0;
   const firstSpid = (o: number, e: number): number => {
     for (let q = o; q + 8 <= e;) {
       const r = rec(q);
@@ -1418,7 +1422,7 @@ function parseShapes(table: Uint8Array, fib: ReturnType<typeof parseFib>, part: 
           // the blips its pictures show follow the container, in order of first use
           const blips = info ? info.pibs.map((p) => blipRecs[p]!) : [];
           const body = single || group ? catBytes([table.slice(c, cEnd), ...blips]) : undefined;
-          bySpid.set(spid, { ...(body ? { raw: body } : {}), ...(single && info!.txid ? { txid: info!.txid } : {}), ...(blips.length ? { pics: true } : {}), txids });
+          bySpid.set(spid, { ...(body ? { raw: body } : {}), ...(single && info!.txid ? { txid: info!.txid } : {}), ...(blips.length ? { pics: true } : {}), txids, z: ++order });
         }
       }
     }
@@ -1434,7 +1438,7 @@ function parseShapes(table: Uint8Array, fib: ReturnType<typeof parseFib>, part: 
     const raw = new Uint8Array(26 + c.raw.length);
     raw.set(table.subarray(f, f + 26), 0);
     raw.set(c.raw, 26);
-    out.set(cp, { raw, txid: c.txid, txids: c.txids, pics: c.pics });
+    out.set(cp, { raw, txid: c.txid, txids: c.txids, pics: c.pics, z: c.z });
   }
   return out;
 }
@@ -1648,12 +1652,19 @@ function readParts(bytes: Uint8Array): DocParts {
   const floats = parseFloats(wd, table, fib);
   const shapes = parseShapes(table, fib, 0, wd);
   // Shapes are placed from their anchor paragraph; page-relative offsets go through its section's margins.
+  const geomAt = (cp: number) => (sections.find((sec) => cp < sec.endCp) ?? sections[sections.length - 1])?.geom ?? page;
   const drawShape = (raw: Uint8Array, cp: number): string | null => {
-    const g = (sections.find((sec) => cp < sec.endCp) ?? sections[sections.length - 1])?.geom ?? page;
+    const g = geomAt(cp);
     return docShapeSvg(raw, { marginLeft: g?.margin.left ?? 0, marginTop: g?.margin.top ?? 0 });
   };
+  // A shape the editor can edit, as shape markup (later shapes stack on top).
+  const editShape = (raw: Uint8Array, cp: number, o: { text?: string; inline?: boolean } = {}): string | null => {
+    const g = geomAt(cp);
+    const colW = g ? g.widthPx - g.margin.left - g.margin.right : 624; // no page: Letter with 1" margins, as written
+    return docShapeHtml(raw, { ...o, z: shapes.get(cp)?.z ?? 1, colW, marginL: g?.margin.left });
+  };
   return {
-    body: buildHtml(text, cpToFc, charSpans, paraSpans, refMap, cmtRefMap, imageAt, rmAuthors, sectionBreaks, textboxes, { mathml: equationMathml, present: !!eqNative }, floats, docLists, bookmarks, cmtRanges, dataStream, shapes, oleMath, drawShape),
+    body: buildHtml(text, cpToFc, charSpans, paraSpans, refMap, cmtRefMap, imageAt, rmAuthors, sectionBreaks, textboxes, { mathml: equationMathml, present: !!eqNative }, floats, docLists, bookmarks, cmtRanges, dataStream, shapes, oleMath, drawShape, editShape),
     page,
     notes: notes.length ? notes : undefined,
     comments: comments.length ? comments : undefined,
@@ -1744,6 +1755,7 @@ function buildHtml(
   shapes: Map<number, CarriedShape> = new Map(),
   oleMath: (id: number) => string | null = () => null,
   drawShape: (raw: Uint8Array, cp: number) => string | null = (raw) => docShapeSvg(raw),
+  editShape: (raw: Uint8Array, cp: number, o?: { text?: string; inline?: boolean }) => string | null = () => null,
 ): string {
   let inShapeResult = false; // in a SHAPE field's result: its 0x01 fallback picture shows the drawing
   let shapeBoxShown = false; // ...unless the drawing was a text box, kept as one
@@ -2194,6 +2206,8 @@ function buildHtml(
       const shape = shapes.get(cp);
       if (shape?.raw && !shape.txids.length && !injected && !inShapeResult) {
         flushRun();
+        const editable = shape.pics ? null : editShape(shape.raw, cp);
+        if (editable) { runHtml += editable; paraHasFloat = true; continue; }
         const drawn = drawShape(shape.raw, cp) ?? (shape.pics ? carriedPicSvg(shape.raw) : null); // drawn read-only from its type, fill, line and position
         runHtml += `<span class="doc-shape" data-doc-shape="${bytesToBase64(shape.raw)}" contenteditable="false">${drawn ?? ""}</span>`;
         if (drawn) paraHasFloat = true;
@@ -2205,6 +2219,9 @@ function buildHtml(
         const stories = shape.txids.map((t) => (t >>> 16) - 1).filter((k) => k >= 0 && k < textboxes.length && !usedBoxes.has(k));
         const whole = !!shape.raw && stories.length === shape.txids.length;
         if (inShapeResult && stories.length) shapeBoxShown = true;
+        // A single text box: a shape the editor moves, sizes and paints, in place in the text.
+        const box = whole && shape.txid && stories.length === 1 && !shape.pics ? editShape(shape.raw!, cp, { text: textboxes[stories[0]!], inline: inShapeField(cp) }) : null;
+        if (box) { usedBoxes.add(stories[0]!); flushRun(); runHtml += box; paraHasFloat = true; continue; }
         stories.forEach((k, i) => {
           const div = boxDiv(k, whole && i === 0 ? shape.raw : undefined, inShapeField(cp));
           pendingTextboxes.push(whole && i === 0 && !shape.txid ? div.replace('<div class="docx-textbox"', `<div class="docx-textbox" data-doc-group="${stories.length}"`) : div);

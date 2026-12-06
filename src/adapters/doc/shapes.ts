@@ -4,7 +4,7 @@ import { presetGeometry } from "../docx/drawingml-geom";
 import { lineEnd } from "../docx/shapes";
 
 // MSOSPT shape types and the DrawingML preset that draws the same outline.
-const SPT: Record<number, string> = {
+export const SPT: Record<number, string> = {
   1: "rect", 2: "roundRect", 3: "ellipse", 4: "diamond", 5: "triangle", 6: "rtTriangle", 7: "parallelogram",
   8: "trapezoid", 9: "hexagon", 10: "octagon", 11: "plus", 12: "star5", 13: "rightArrow", 14: "rightArrow",
   15: "homePlate", 16: "cube", 19: "arc", 20: "line", 21: "plaque", 22: "can", 23: "donut",
@@ -20,11 +20,11 @@ const SPT: Record<number, string> = {
   129: "flowChartOfflineStorage", 130: "flowChartOnlineStorage", 131: "flowChartMagneticTape", 132: "flowChartMagneticDisk",
   133: "flowChartMagneticDrum", 134: "flowChartDisplay", 135: "flowChartDelay", 183: "sun", 184: "moon", 187: "star4", 188: "doubleWave",
 };
-const HEADS = ["", "triangle", "stealth", "diamond", "oval", "arrow"];
-const HEAD_SIZE = ["sm", "med", "lg"];
+export const HEADS = ["", "triangle", "stealth", "diamond", "oval", "arrow"];
+export const HEAD_SIZE = ["sm", "med", "lg"];
 
 /** What a shape container says about its look, from its OPT tables (primary then tertiary). */
-interface ShapeProps {
+export interface ShapeProps {
   spt: number;
   flipH: boolean;
   flipV: boolean;
@@ -32,7 +32,7 @@ interface ShapeProps {
   bools: Map<number, number>; // boolean property -> effective bits (only those whose use-bit is set)
 }
 
-function readShape(c: Uint8Array): ShapeProps | null {
+export function readShape(c: Uint8Array): ShapeProps | null {
   const dv = new DataView(c.buffer, c.byteOffset, c.byteLength);
   const out: ShapeProps = { spt: -1, flipH: false, flipV: false, props: new Map(), bools: new Map() };
   for (let q = 8; q + 8 <= c.length;) {
@@ -62,13 +62,13 @@ function readShape(c: Uint8Array): ShapeProps | null {
 }
 
 // A boolean property's value, or `def` when the shape does not set it. `bit` is its value bit.
-const bool = (s: ShapeProps, id: number, bit: number, def: boolean): boolean => {
+export const bool = (s: ShapeProps, id: number, bit: number, def: boolean): boolean => {
   const v = s.bools.get(id);
   return v !== undefined && (v >>> 16) & (1 << bit) ? (v & (1 << bit)) !== 0 : def;
 };
 
 // An OfficeArtCOLORREF as #rrggbb; undefined for a scheme / system colour we cannot resolve.
-function color(v: number | undefined, def: string): string | undefined {
+export function color(v: number | undefined, def: string): string | undefined {
   if (v === undefined) return def;
   if ((v >>> 24) & 0x18) return def;
   return "#" + [v & 0xff, (v >> 8) & 0xff, (v >> 16) & 0xff].map((x) => x.toString(16).padStart(2, "0")).join("");
