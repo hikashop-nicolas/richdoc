@@ -175,7 +175,7 @@ describe("doc write -> read round trip", () => {
     const row = /<tr>(.*?)<\/tr>/.exec(html)![1]!;
     expect(row.match(/<td/g)!.length).toBe(3);
     expect(row).toMatch(/<td[^>]*><p>one<\/p><p>two<\/p><\/td>/);
-    expect(row).toMatch(/<p data-doc-ilfo="\d+" data-doc-ilvl="0"><span class="doc-numlabel"[^>]*>1\. <\/span>a<\/p><p [^>]*><span [^>]*>2\. <\/span>b<\/p>/);
+    expect(row).toMatch(/<p data-doc-ilfo="\d+" data-doc-ilvl="0"[^>]*><span class="doc-numlabel"[^>]*>1\. <\/span>a<\/p><p [^>]*><span [^>]*>2\. <\/span>b<\/p>/);
   });
 
   it("writes a Dop, keeping the edited file's note numbering", () => {

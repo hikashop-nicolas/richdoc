@@ -3,6 +3,7 @@
 // / caption text, page number, or above/below), and the table-of-contents rebuild. Pure DOM over the
 // editable body; the only outward effect is asking for one more reflow when a TOC's height changed.
 import { t } from "../i18n";
+import { renumberLists } from "../listnum";
 
 export interface FieldsDeps {
   doc: HTMLElement; // the editable body
@@ -49,6 +50,7 @@ export function setupFields(deps: FieldsDeps) {
     // The 1-based page an element sits on. Guard pageStep <= 0 (e.g. before pagination has measured,
     // or a pageless view) so the division never yields Infinity in a page number.
     const pageAt = (el: HTMLElement) => (pageStep > 0 ? Math.max(1, Math.floor(el.offsetTop / pageStep) + 1) : 1);
+    renumberLists(doc); // list items read from a file show their live number
     for (const f of Array.from(doc.querySelectorAll<HTMLElement>('.docx-field[data-field="NUMPAGES"]'))) f.textContent = String(cardCount);
     for (const f of Array.from(doc.querySelectorAll<HTMLElement>('.docx-field[data-field="PAGE"]')))
       f.textContent = formatPage(vertical ? 1 : pageAt(f));

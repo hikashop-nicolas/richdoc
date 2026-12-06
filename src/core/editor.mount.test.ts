@@ -2,6 +2,8 @@ import { beforeAll, describe, expect, it } from "vitest";
 import { strToU8, zipSync } from "fflate";
 import { createDocxEditor } from "../adapters/docx/index";
 import { createOdtEditor } from "../adapters/odt/index";
+import { createDocEditor } from "../adapters/doc/index";
+import { htmlToDoc } from "../adapters/doc/write";
 
 // jsdom lacks ResizeObserver (used to reposition comment cards) and Range.getBoundingClientRect /
 // getClientRects (the ruler reads the caret rect); both exist in every real browser, so stub them
@@ -57,6 +59,22 @@ describe("shared engine mount", () => {
     expect(host.querySelector(".docxedit-read-error")).toBeTruthy();
     expect(ed.isDirty()).toBe(false);
     expect(Array.from(await ed.getBytes())).toEqual([9, 9, 9]);
+    ed.destroy();
+  });
+
+  it("renumbers a .doc list live when an item is added", async () => {
+    const host = document.createElement("div");
+    const ed = createDocEditor(host, htmlToDoc("<ol><li>a</li><li>b</li><li>c</li></ol>"));
+    const docEl = host.querySelector(".docxedit-doc") as HTMLElement;
+    const lis = () => Array.from(docEl.querySelectorAll("li"));
+    expect(lis()[1].style.listStyleType).toContain("2.");
+    // What Enter at the end of "b" leaves: a copy of the item after it.
+    const copy = lis()[1].cloneNode(false) as HTMLElement;
+    copy.textContent = "new";
+    lis()[1].after(copy);
+    docEl.dispatchEvent(new Event("input", { bubbles: true }));
+    await new Promise((r) => setTimeout(r, 300));
+    expect(lis().map((li) => li.style.listStyleType.replace(/["']/g, "").trim())).toEqual(["1.", "2.", "3.", "4."]);
     ed.destroy();
   });
 

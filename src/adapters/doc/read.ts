@@ -1395,7 +1395,7 @@ function buildHtml(
       const cellLabel = pp.ilfo && pp.ilfo > 0 && !pp.ttp ? numberer?.next(pp.ilfo, pp.ilvl ?? 0) : null;
       let pAttr = styles.filter((x) => x.startsWith("text-align")).map((x) => ` style="${x}"`).join("");
       if (cellLabel) {
-        pAttr += ` data-doc-ilfo="${pp.ilfo}" data-doc-ilvl="${pp.ilvl ?? 0}"`;
+        pAttr += ` data-doc-ilfo="${pp.ilfo}" data-doc-ilvl="${pp.ilvl ?? 0}"${numAttr(cellLabel)}`;
         runHtml = `<span class="doc-numlabel" contenteditable="false">${esc(cellLabel.text)}${cellLabel.follow === 2 ? "" : " "}</span>${runHtml}`;
       }
       const depth = Math.max(1, pp.itap ?? 1);
@@ -1451,7 +1451,7 @@ function buildHtml(
     const label = pp?.ilfo && pp.ilfo > 0 && !pp.inTable ? numberer?.next(pp.ilfo, pp.ilvl ?? 0) : null;
     if (label && pp?.ilfo) {
       const ilvl = pp.ilvl ?? 0;
-      listAttr = ` data-doc-ilfo="${pp.ilfo}" data-doc-ilvl="${ilvl}"`;
+      listAttr = ` data-doc-ilfo="${pp.ilfo}" data-doc-ilvl="${ilvl}"${numAttr(label)}`;
       if (curHeading >= 1) runHtml = `<span class="doc-numlabel" contenteditable="false">${esc(label.text)}${label.follow === 2 ? "" : " "}</span>${runHtml}`;
       else {
         list = { ordered: label.ordered, label: label.text + (label.follow === 2 ? "" : " "), ilfo: pp.ilfo };
@@ -1711,6 +1711,13 @@ function listMarker(inner: string): { kind: "ul" | "ol"; rest: string } | null {
   if (BULLET_RE.test(inner)) return { kind: "ul", rest: plain };
   if (NUMBER_RE.test(inner)) return { kind: "ol", rest: plain };
   return null;
+}
+
+// The label template the editor renumbers from, the follow space included.
+function numAttr(label: ListLabel): string {
+  if (!label.spec) return "";
+  const t = label.follow === 2 ? label.spec.t : [...label.spec.t, " "];
+  return ` data-rdoc-num="${JSON.stringify({ ...label.spec, t }).replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;")}"`;
 }
 
 interface Block {
