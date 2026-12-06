@@ -29,6 +29,8 @@ interface Run {
   i: boolean;
   u: boolean;
   strike: boolean;
+  caps?: boolean; // sprmCFCaps
+  smallCaps?: boolean; // sprmCFSmallCaps
   sizeHalf?: number; // font size in half-points
   color?: number; // packed RR | GG<<8 | BB<<16
   font?: string; // font family name
@@ -89,6 +91,8 @@ interface Fmt {
   i: boolean;
   u: boolean;
   strike: boolean;
+  caps?: boolean;
+  smallCaps?: boolean;
   sizeHalf?: number;
   color?: number;
   font?: string;
@@ -147,6 +151,8 @@ function applyInlineStyle(f: Fmt, el: Element): Fmt {
   if (/font-style:\s*italic/i.test(style)) out.i = true;
   if (/text-decoration:[^;]*underline/i.test(style)) out.u = true;
   if (/text-decoration:[^;]*line-through/i.test(style)) out.strike = true;
+  if (/text-transform:\s*uppercase/i.test(style)) out.caps = true;
+  if (/font-variant:\s*small-caps/i.test(style)) out.smallCaps = true;
   const size = style.match(/font-size:\s*([\d.]+)pt/i);
   if (size) out.sizeHalf = Math.round(parseFloat(size[1]) * 2);
   const col = style.match(/(?:^|[;\s])color:\s*([^;]+)/i);
@@ -166,7 +172,7 @@ function applyInlineStyle(f: Fmt, el: Element): Fmt {
 }
 
 function mkRun(text: string, f: Fmt): Run {
-  return { text, b: f.b, i: f.i, u: f.u, strike: f.strike, sizeHalf: f.sizeHalf, color: f.color, font: f.font, highlight: f.highlight, rev: f.rev, rmAuthor: f.rmAuthor, rmDate: f.rmDate };
+  return { text, b: f.b, i: f.i, u: f.u, strike: f.strike, caps: f.caps, smallCaps: f.smallCaps, sizeHalf: f.sizeHalf, color: f.color, font: f.font, highlight: f.highlight, rev: f.rev, rmAuthor: f.rmAuthor, rmDate: f.rmDate };
 }
 
 // An <img> becomes a picture placeholder run (0x01, special) carrying the decoded image bytes
@@ -527,6 +533,8 @@ function chpxGrpprl(r: Run, fontFtc: (name: string) => number, rmIbst: (author: 
     b.u16(0x0837);
     b.u8(1);
   }
+  if (r.smallCaps) { b.u16(0x083a); b.u8(1); }
+  if (r.caps) { b.u16(0x083b); b.u8(1); }
   if (r.font) {
     const ftc = fontFtc(r.font);
     if (ftc >= 0) {

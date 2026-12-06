@@ -197,6 +197,12 @@ describe("doc write -> read round trip", () => {
     expect(dopOf(htmlToDoc("<p>y</p>", undefined, undefined, undefined, undefined, { source: src }))[54]).toBe(0x08);
   });
 
+  it("keeps capitals and small capitals", () => {
+    const html = docToHtml(htmlToDoc('<p><span style="text-transform:uppercase">loud</span> <span style="font-variant:small-caps">quiet</span></p>'));
+    expect(html).toMatch(/<span style="[^"]*text-transform:uppercase[^"]*">loud<\/span>/);
+    expect(html).toMatch(/<span style="[^"]*font-variant:small-caps[^"]*">quiet<\/span>/);
+  });
+
   it("keeps the even-page and first-page headers and footers, and a footer of only a number", () => {
     const hf = { header: "<p>odd head</p>", footer: "<p>7</p>", evenHeader: "<p>even head</p>", firstFooter: "<p>first foot</p>", titlePage: true };
     const parts = docToParts(htmlToDoc("<p>body</p>", undefined, undefined, undefined, hf));

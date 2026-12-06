@@ -40,6 +40,8 @@ interface NoteRef {
 }
 
 interface CharProps {
+  caps?: boolean; // sprmCFCaps: shown in capitals
+  smallCaps?: boolean; // sprmCFSmallCaps
   b?: boolean;
   i?: boolean;
   u?: boolean;
@@ -253,6 +255,12 @@ function decodeCharSprms(g: Uint8Array, fonts: string[] = []): CharProps {
         break;
       case 0x0837:
         p.strike = v[0] !== 0;
+        break;
+      case 0x083b: // sprmCFCaps
+        if (v[0] !== 0x80) p.caps = v[0] !== 0;
+        break;
+      case 0x083a: // sprmCFSmallCaps
+        if (v[0] !== 0x80) p.smallCaps = v[0] !== 0;
         break;
       case 0x2a3e:
         p.u = v[0] !== 0;
@@ -1038,7 +1046,7 @@ export function docToParts(bytes: Uint8Array): DocParts {
   // The default style (istd 0 = Normal) IS the document default, so only carry a style's DELTA
   // from it: a plain Normal paragraph then adds no formatting, while e.g. a bold Title style does.
   const defaultChp = styleChps.get(0)?.chp ?? {};
-  const CHP_KEYS = ["b", "i", "u", "strike", "sizeHalf", "color", "font", "highlight"] as const;
+  const CHP_KEYS = ["b", "i", "u", "strike", "sizeHalf", "color", "font", "highlight", "caps", "smallCaps"] as const;
   const deltaChp = (chp: CharProps): CharProps | undefined => {
     const d: CharProps = {};
     let has = false;
@@ -1175,6 +1183,8 @@ function runStyle(p: CharProps | undefined, isHeading = false): string {
   if (p.color && p.color !== "#000000") s.push(`color:${p.color}`);
   if (p.font) s.push(`font-family:${/\s/.test(p.font) ? `'${p.font}'` : p.font}`);
   if (p.highlight) s.push(`background-color:${p.highlight}`);
+  if (p.caps) s.push("text-transform:uppercase");
+  if (p.smallCaps) s.push("font-variant:small-caps");
   return s.join(";");
 }
 
