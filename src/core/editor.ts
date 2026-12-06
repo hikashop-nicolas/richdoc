@@ -293,7 +293,8 @@ export function createRichEditor(container: HTMLElement, adapter: Adapter, optio
   }
   // A band counts as empty when it has no text and no image, so an abandoned new one
   // (created by a double-click but never typed in) is dropped instead of being saved.
-  const isBandEmpty = (el: HTMLElement): boolean => !el.textContent?.trim() && !el.querySelector("img");
+  // a field (a page number shows no text until laid out) or an object still makes a band
+  const isBandEmpty = (el: HTMLElement): boolean => !el.textContent?.trim() && !el.querySelector("img, .docx-field, .doc-pic, .doc-shape, .doc-ole, .docx-textbox");
 
   // Paginated view: one continuous editable body (doc) on top of a layer of page-card
   // decorations, with inert spacer gaps inserted at page boundaries. Pageless view keeps
