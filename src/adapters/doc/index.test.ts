@@ -2,6 +2,7 @@ import { gunzipSync } from "fflate";
 import { describe, expect, it } from "vitest";
 import type { Note } from "../../core/types";
 import { isCfb, readCfb, writeCfb } from "./cfb";
+import { FC, parseFib, parsePieceTable, readPieceText } from "./fib";
 import { docToHtml, docToParts, parseSepx } from "./read";
 import { EQUATION_DOC_GZ_B64, TEXTBOX_DOC_GZ_B64 } from "./textbox.fixture";
 import { htmlToDoc } from "./write";
@@ -129,6 +130,15 @@ describe("doc write -> read round trip", () => {
     expect(html).toMatch(/<table[^>]*><tr><td[^>]*>A1<\/td><td[^>]*>B1<\/td><\/tr>/);
     expect(html).toContain("A2");
     expect(html).toContain("B2");
+  });
+
+  it("ends a document that ends in a table with a paragraph outside it", () => {
+    // Word and LibreOffice need the last paragraph mark outside any table, or the table is dropped.
+    const s = readCfb(htmlToDoc("<table><tr><td>A</td><td>B</td></tr></table>"));
+    const wd = s.get("WordDocument")!;
+    const fib = parseFib(wd);
+    const text = readPieceText(wd, parsePieceTable(s.get(fib.tableStream)!, fib.fc(FC.clx).fc, fib.fc(FC.clx).lcb));
+    expect(text).toMatch(/\x07\x07\r$/);
   });
 
   it("preserves table cell shading (sprmTDefTableShd)", () => {

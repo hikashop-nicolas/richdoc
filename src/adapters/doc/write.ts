@@ -401,7 +401,8 @@ function parseHtml(bodyHtml: string): Para[] {
     }
   };
   walk(doc.body, null);
-  if (paras.length === 0) paras.push({ align: 0, runs: [], istd: 0 });
+  // Word needs a last paragraph outside any table; without it readers drop the table.
+  if (paras.length === 0 || paras[paras.length - 1].table) paras.push({ align: 0, runs: [], istd: 0 });
   return paras;
 }
 
