@@ -98,3 +98,24 @@ describe("image bar: replace picture and reset size", { timeout: 30000 }, () => 
     });
   }
 });
+
+describe("image bar position", { timeout: 30000 }, () => {
+  it("stays inside the editor on a narrow screen and wraps there", async () => {
+    const f = FORMATS[0];
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    const ed = f.open(host, await withPicture(f));
+    const wrap = host.querySelector<HTMLElement>(".docxedit-wrap") ?? host;
+    const img = host.querySelector<HTMLImageElement>(".docxedit-doc img")!;
+    const rect = (l: number, t: number, w: number, h: number) => () => ({ left: l, top: t, right: l + w, bottom: t + h, width: w, height: h, x: l, y: t, toJSON() {} }) as DOMRect;
+    for (const el of [wrap, ...Array.from(host.querySelectorAll<HTMLElement>(".docxedit-wrap"))]) el.getBoundingClientRect = rect(0, 0, 300, 800);
+    img.getBoundingClientRect = rect(280, 300, 80, 80);
+    img.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    const bar = host.querySelector<HTMLElement>(".docxedit-imgbar:not(.docxedit-tablebar):not(.docxedit-shapebar):not(.docxedit-touchbar):not(.docxedit-hfbar)")!;
+    expect(bar.hidden).toBe(false);
+    expect(parseFloat(bar.style.left)).toBeLessThanOrEqual(300 - 8 - 220);
+    expect(parseFloat(bar.style.maxWidth)).toBe(284);
+    ed.destroy();
+    host.remove();
+  });
+});

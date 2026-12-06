@@ -253,9 +253,14 @@ export function setupImageLayout(deps: ImageLayoutDeps) {
     }
     bar.hidden = false;
     const ir = img.getBoundingClientRect();
+    // Inside what is on screen: the visual viewport (a zoomed phone) and the editor itself.
+    const vv = window.visualViewport, wr = wrap.getBoundingClientRect();
+    const lo = Math.max(vv ? vv.offsetLeft : 0, wr.width ? wr.left : 0) + 8;
+    const hi = Math.min(vv ? vv.offsetLeft + vv.width : window.innerWidth, wr.width ? wr.right : Infinity) - 8;
+    bar.style.maxWidth = `${Math.max(120, hi - lo)}px`;
     const bw = bar.offsetWidth || 220;
     const bh = bar.offsetHeight || 32;
-    let left = Math.max(8, Math.min(ir.left, window.innerWidth - bw - 8));
+    let left = Math.max(lo, Math.min(ir.left, hi - bw));
     let top = ir.top - bh - 6;
     if (top < 8) top = ir.bottom + 6;
     bar.style.left = `${left}px`;
