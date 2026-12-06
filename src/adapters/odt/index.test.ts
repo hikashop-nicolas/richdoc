@@ -1567,3 +1567,42 @@ describe("odt drawing shapes (lines, paths, boxes)", () => {
     expect(html).toContain('class="docx-pass"');
   });
 });
+
+describe("table bar properties", () => {
+  const NSS = 'xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0" xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0" xmlns:style="urn:oasis:names:tc:opendocument:xmlns:style:1.0" xmlns:fo="urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0"';
+  const content = `<?xml version="1.0"?>
+<office:document-content ${NSS}><office:automatic-styles>
+ <style:style style:name="Tc1" style:family="table-cell"><style:table-cell-properties fo:background-color="#ffcc00" style:vertical-align="bottom" fo:padding="0.1cm"/></style:style>
+</office:automatic-styles><office:body><office:text>
+ <table:table table:name="T"><table:table-column table:number-columns-repeated="2"/>
+ <table:table-header-rows><table:table-row><table:table-cell><text:p>H1</text:p></table:table-cell><table:table-cell><text:p>H2</text:p></table:table-cell></table:table-row></table:table-header-rows>
+ <table:table-row><table:table-cell table:style-name="Tc1"><text:p>A1</text:p></table:table-cell><table:table-cell><text:p>B1</text:p></table:table-cell></table:table-row></table:table>
+</office:text></office:body></office:document-content>`;
+
+  it("reads header rows as the table head and shows a cell style's shading and alignment", () => {
+    const html = odtToHtml(makeOdt(content));
+    expect(html).toMatch(/<thead><tr><td><div class="docx-cell"[^>]*><p[^>]*>H1.*<\/thead><tbody>.*A1/);
+    expect(html).toContain('style="background-color:#ffcc00;vertical-align:bottom"');
+    // An untouched table saves its cells in place, the header rows included.
+    const xml = strFromU8(unzipSync(htmlToOdt(html.replace(">B1<", ">B1x<"), makeOdt(content)))["content.xml"]);
+    expect(xml).toMatch(/<table:table-header-rows><table:table-row><table:table-cell><text:p[^>]*>H1<\/text:p>/);
+    expect(xml).toMatch(/<table:table-cell><text:p[^>]*>B1x<\/text:p>/);
+  });
+
+  it("writes shading, vertical alignment and the header rows of an edited table", () => {
+    const html = odtToHtml(makeOdt(content));
+    const edited = html
+      .replace(/ data-odt-xml="[^"]*"/, "")
+      .replace(/<td data-odt-cellstyle="Tc1" style="[^"]*"/, '<td data-odt-cellstyle="Tc1" data-rdoc-shd="#00ff00" data-rdoc-valign="middle"')
+      .replace(/(B1.*?)?<\/thead><tbody>/, "</tbody><tbody>")
+      .replace("<thead>", "<tbody>");
+    const xml = strFromU8(unzipSync(htmlToOdt(edited, makeOdt(content)))["content.xml"]);
+    expect(xml).not.toContain("table:table-header-rows");
+    const st = xml.match(/<style:style style:name="OTc\d+"[^]*?<\/style:style>/)?.[0] ?? "";
+    expect(st).toContain('fo:background-color="#00ff00"');
+    expect(st).toContain('style:vertical-align="middle"');
+    expect(st).toContain('fo:padding="0.1cm"'); // the cell style's other properties survive
+    const headed = strFromU8(unzipSync(htmlToOdt(html.replace(/ data-odt-xml="[^"]*"/, ""), makeOdt(content)))["content.xml"]);
+    expect(headed).toMatch(/<table:table-header-rows><table:table-row><table:table-cell><text:p[^>]*>H1/);
+  });
+});

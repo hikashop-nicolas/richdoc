@@ -477,6 +477,11 @@ const resolveCellBorder = (tcB: Element | undefined, tblB: Element | undefined, 
   return docxBorderSpec(tblB?.getElementsByTagName(edge ? side : inside)[0]);
 };
 
+const isHeaderRow = (trPr: Element | undefined): boolean => {
+  const h = kid(trPr, "w:tblHeader");
+  return !!h && !/^(0|false|off)$/.test(h.getAttribute("w:val") ?? "");
+};
+
 function tableHtml(tbl: Element, ctx: RenderCtx): string {
   const tblPr = tbl.getElementsByTagName("w:tblPr")[0];
   const tblGrid = tbl.getElementsByTagName("w:tblGrid")[0];
@@ -515,6 +520,8 @@ function tableHtml(tbl: Element, ctx: RenderCtx): string {
   const gridW = kids(tblGrid, "w:gridCol").map((g) => twipToPx(g.getAttribute("w:w")) ?? 0);
   const colPx = gridW.length === totalCols && gridW.every((w) => w > 0) ? gridW.map((w) => Math.round(w)) : [];
   let rows = "";
+  let thead = "";
+  let head = 0;
   for (let r = 0; r < grid.length; r++) {
     let cells = "";
     for (const ci of grid[r]) {
@@ -546,16 +553,24 @@ function tableHtml(tbl: Element, ctx: RenderCtx): string {
       // table style's; the style's text colour / weight; and the grid column width.
       const cellCss: Record<string, string> = {};
       if (ts) rPrCss([...ts.rPr, ...conds.flatMap((c) => c.rPr)], cellCss);
-      const fill = fillOf(ci.tcPr) ?? [...conds].reverse().find((c) => c.shd)?.shd ?? ts?.shd;
+      // A cell's own w:shd with an automatic fill clears the style's shading.
+      const ownAuto = kid(ci.tcPr, "w:shd")?.getAttribute("w:fill") === "auto";
+      const fill = ownAuto ? undefined : fillOf(ci.tcPr) ?? [...conds].reverse().find((c) => c.shd)?.shd ?? ts?.shd;
       if (fill) cellCss["background-color"] = `#${fill}`;
+      const va = kid(ci.tcPr, "w:vAlign")?.getAttribute("w:val");
+      if (va === "center" || va === "bottom") cellCss["vertical-align"] = va === "center" ? "middle" : "bottom";
       const wPx = colPx.slice(ci.gridCol, ci.gridCol + ci.gridSpan).reduce((a, b) => a + b, 0);
       if (wPx > 0) cellCss["width"] = `${wPx}px`;
       const cssBody = Object.entries(cellCss).map(([k, v]) => `${k}:${v}`).join(";");
       const bg = cssBody ? ` style="${cssBody}"` : "";
       cells += `<td${cs}${rs}${bg}${propAttr("tcpr", ci.tcPr)}${borders}><div class="docx-cell" contenteditable="true">${inner || "<br>"}</div></td>`;
     }
-    rows += `<tr>${cells}</tr>`;
+    const trPr = kid(trs[r], "w:trPr");
+    const row = `<tr${propAttr("trpr", trPr)}>${cells}</tr>`;
+    // Leading rows that repeat on each page form the <thead>.
+    if (r === head && isHeaderRow(trPr)) { head++; thead += row; } else rows += row;
   }
+  if (thead) rows = `<thead>${thead}</thead><tbody>${rows}</tbody>`;
   // Table indent (w:tblInd) -> inline margin-left so it shows and round-trips.
   const tblInd = tblPr?.getElementsByTagName("w:tblInd")[0];
   const indPx = twipToPx(tblInd?.getAttributeNS(W, "w") ?? tblInd?.getAttribute("w:w"));

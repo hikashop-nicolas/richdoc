@@ -5,7 +5,7 @@ import { bytesToBase64, imageLayoutAttrs } from "../../core/util";
 import { t } from "../../core/i18n";
 import type { CommentThread, PageBorder, PageGeometry } from "../../core/types";
 import { collectShapeStyles, isShapeTag, shapeHtml, type ShapeCtx } from "./shapes";
-import { ODF_ALIGN, escapeHtml, escapeAttr, inlinePass, blockPass, passthroughAttr, serializePassthrough, FMT0, IMG_MIME } from "./shared";
+import { ODF_ALIGN, escapeHtml, escapeAttr, inlinePass, blockPass, passthroughAttr, serializePassthrough, FMT0, IMG_MIME, odtTableRows } from "./shared";
 import type { Fmt, PFmt } from "./shared";
 import { collectGraphicStyles, readOdtLayout } from "./image-layout";
 import type { GraphicStyleInfo } from "./image-layout";
@@ -60,6 +60,8 @@ interface CellBorders {
   r: string | null;
   b: string | null;
   l: string | null;
+  bg?: string | null; // fo:background-color, shown on the cell
+  va?: string | null; // style:vertical-align
 }
 
 interface RCtx {
@@ -448,8 +450,9 @@ function collectCellStyles(doc: Document): Map<string, CellBorders> {
     const cp = st.getElementsByTagName("style:table-cell-properties")[0];
     const all = cp?.getAttribute("fo:border") ?? undefined;
     const side = (a: string): string | null => parseOdtBorder(cp?.getAttribute(a) ?? all);
+    const bg = cp?.getAttribute("fo:background-color");
     raw.set(name, {
-      own: { t: side("fo:border-top"), r: side("fo:border-right"), b: side("fo:border-bottom"), l: side("fo:border-left") },
+      own: { t: side("fo:border-top"), r: side("fo:border-right"), b: side("fo:border-bottom"), l: side("fo:border-left"), bg: bg && /^#[0-9a-f]{6}$/i.test(bg) ? bg.toLowerCase() : bg === "transparent" ? "transparent" : null, va: cp?.getAttribute("style:vertical-align") || null },
       parent: st.getAttribute("style:parent-style-name") ?? undefined,
     });
   }
@@ -459,7 +462,7 @@ function collectCellStyles(doc: Document): Map<string, CellBorders> {
     if (!e || seen.has(name)) return empty;
     seen.add(name);
     const base = e.parent ? resolve(e.parent, seen) : empty;
-    return { t: e.own.t ?? base.t, r: e.own.r ?? base.r, b: e.own.b ?? base.b, l: e.own.l ?? base.l };
+    return { t: e.own.t ?? base.t, r: e.own.r ?? base.r, b: e.own.b ?? base.b, l: e.own.l ?? base.l, bg: e.own.bg ?? base.bg, va: e.own.va ?? base.va };
   };
   const map = new Map<string, CellBorders>();
   for (const name of raw.keys()) map.set(name, resolve(name, new Set()));
@@ -874,8 +877,8 @@ function listToHtml(el: Element, ctx: RCtx, level = 1, styleName = ""): string {
     preserved as passthrough), mirroring the docx adapter so the engine treats both alike. */
 function odtTableHtml(el: Element, ctx: RCtx): string {
   let rows = "";
-  for (const tr of Array.from(el.children)) {
-    if (tr.tagName !== "table:table-row") continue;
+  let thead = "";
+  for (const tr of odtTableRows(el)) {
     let cells = "";
     for (const tc of Array.from(tr.children)) {
       if (tc.tagName !== "table:table-cell") continue; // skip table:covered-table-cell (covered by a span)
@@ -891,10 +894,17 @@ function odtTableHtml(el: Element, ctx: RCtx): string {
       const cb = cstyle ? ctx.cellStyles.get(cstyle) : undefined;
       const bAttr = (k: string, spec: string | null | undefined): string => (spec ? ` data-rdoc-b${k}="${spec}"` : "");
       const borders = cb ? bAttr("t", cb.t) + bAttr("r", cb.r) + bAttr("b", cb.b) + bAttr("l", cb.l) : "";
-      cells += `<td${cs}${rs}${cellStyle}${borders}><div class="docx-cell" contenteditable="true">${inner || "<br>"}</div></td>`;
+      const css: string[] = [];
+      if (cb?.bg && cb.bg !== "transparent") css.push(`background-color:${cb.bg}`);
+      if (cb?.va === "middle" || cb?.va === "bottom") css.push(`vertical-align:${cb.va}`);
+      const look = css.length ? ` style="${css.join(";")}"` : "";
+      cells += `<td${cs}${rs}${cellStyle}${look}${borders}><div class="docx-cell" contenteditable="true">${inner || "<br>"}</div></td>`;
     }
-    rows += `<tr>${cells}</tr>`;
+    // Rows of table:table-header-rows repeat on each page: the <thead>.
+    if (!rows && tr.parentElement?.tagName === "table:table-header-rows") thead += `<tr>${cells}</tr>`;
+    else rows += `<tr>${cells}</tr>`;
   }
+  if (thead) rows = `<thead>${thead}</thead><tbody>${rows}</tbody>`;
   // Preserve the table style-name and the column declarations so a structural edit keeps styling.
   const tstyle = el.getAttribute("table:style-name");
   const tableStyle = tstyle ? ` data-odt-tablestyle="${escapeAttr(tstyle)}"` : "";

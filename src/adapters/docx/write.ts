@@ -1108,7 +1108,23 @@ function applyCellBorders(ctx: DocxCtx, tcPr: Element, td: HTMLTableCellElement)
     }
     tb.appendChild(b);
   }
-  tcPr.appendChild(tb);
+  insertInOrder(tcPr, tb, TCPR_ORDER);
+}
+
+const TCPR_ORDER = ["w:cnfStyle", "w:tcW", "w:gridSpan", "w:hMerge", "w:vMerge", "w:tcBorders", "w:shd", "w:noWrap", "w:tcMar", "w:textDirection", "w:tcFitText", "w:vAlign", "w:hideMark", "w:headers", "w:cellIns", "w:cellDel", "w:cellMerge", "w:tcPrChange"];
+
+/** A cell's shading and vertical alignment set from the table bar (data-rdoc-shd / -valign). */
+function applyCellLook(ctx: DocxCtx, tcPr: Element, td: HTMLTableCellElement): void {
+  const set = (tag: string, attrs: Record<string, string>): void => {
+    for (const o of Array.from(tcPr.getElementsByTagName(tag))) o.parentNode?.removeChild(o);
+    const el = ctx.doc.createElementNS(W, tag);
+    for (const [k, v] of Object.entries(attrs)) el.setAttributeNS(W, k, v);
+    insertInOrder(tcPr, el, TCPR_ORDER);
+  };
+  const shd = td.getAttribute("data-rdoc-shd");
+  if (shd) set("w:shd", { "w:val": "clear", "w:color": "auto", "w:fill": /^#[0-9a-f]{6}$/i.test(shd) ? shd.slice(1).toUpperCase() : "auto" });
+  const va = td.getAttribute("data-rdoc-valign");
+  if (va) set("w:vAlign", { "w:val": va === "middle" ? "center" : va === "bottom" ? "bottom" : "top" });
 }
 
 /** Build a w:tbl from a table in the DOM (a newly inserted or a structurally-edited one).
@@ -1203,7 +1219,7 @@ function buildNewTable(ctx: DocxCtx, tableEl: HTMLElement): Element {
     if (old) old.parentNode?.removeChild(old);
     const el = ctx.doc.createElementNS(W, tag);
     if (val !== undefined) el.setAttributeNS(W, "w:val", val);
-    tcPr.insertBefore(el, tcPr.firstChild);
+    insertInOrder(tcPr, el, TCPR_ORDER);
   };
   const occupied: ({ rows: number; span: number } | null)[] = [];
   for (const tr of rows) {
@@ -1246,7 +1262,7 @@ function buildNewTable(ctx: DocxCtx, tableEl: HTMLElement): Element {
         const wsum = colWidths.slice(col, col + colspan).reduce((a, b) => a + b, 0);
         tcW.setAttributeNS(W, "w:w", String(Math.round(wsum * 15)));
         tcW.setAttributeNS(W, "w:type", "dxa");
-        tcPr.appendChild(tcW);
+        insertInOrder(tcPr, tcW, TCPR_ORDER);
       }
       // remove any preserved span markers, then set from the current DOM (gridSpan before vMerge)
       for (const t of ["w:gridSpan", "w:vMerge"]) {
@@ -1256,6 +1272,7 @@ function buildNewTable(ctx: DocxCtx, tableEl: HTMLElement): Element {
       if (rowspan > 1) setSpan(tcPr, "w:vMerge", "restart");
       if (colspan > 1) setSpan(tcPr, "w:gridSpan", String(colspan));
       applyCellBorders(ctx, tcPr, td);
+      applyCellLook(ctx, tcPr, td);
       tc.appendChild(tcPr);
       const cell = (td.querySelector(".docx-cell") as HTMLElement) ?? td;
       for (const node of Array.from(cell.childNodes)) appendBlock(ctx, tc, node);
@@ -1266,15 +1283,19 @@ function buildNewTable(ctx: DocxCtx, tableEl: HTMLElement): Element {
       if (rowspan > 1) occupied[col] = { rows: rowspan - 1, span: colspan };
       col += colspan;
     }
+    // The row's own properties are kept; its height and header flag come from the DOM.
+    const trPr = importEl(tr.getAttribute("data-docx-trpr"), "w:trPr") ?? ctx.doc.createElementNS(W, "w:trPr");
     const rh = parseFloat((tr as HTMLElement).style.height);
     if (rh > 0) {
-      const trPr = ctx.doc.createElementNS(W, "w:trPr");
+      for (const o of Array.from(trPr.getElementsByTagName("w:trHeight"))) o.parentNode?.removeChild(o);
       const th = ctx.doc.createElementNS(W, "w:trHeight");
       th.setAttributeNS(W, "w:val", String(Math.round(rh * 15))); // px -> twips
       th.setAttributeNS(W, "w:hRule", "atLeast");
       trPr.appendChild(th);
-      wtr.insertBefore(trPr, wtr.firstChild); // w:trPr must precede the cells
     }
+    for (const o of Array.from(trPr.getElementsByTagName("w:tblHeader"))) o.parentNode?.removeChild(o);
+    if (tr.parentElement?.tagName === "THEAD") trPr.appendChild(ctx.doc.createElementNS(W, "w:tblHeader"));
+    if (trPr.children.length) wtr.insertBefore(trPr, wtr.firstChild); // w:trPr must precede the cells
     tbl.appendChild(wtr);
   }
   return tbl;

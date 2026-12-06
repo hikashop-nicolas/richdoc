@@ -1931,3 +1931,39 @@ describe("in-cell paragraph formatting", () => {
     expect(out).toContain("changed");
   });
 });
+
+describe("table bar properties", () => {
+  const W_NS = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"';
+  const tbl =
+    '<w:tbl><w:tblGrid><w:gridCol w:w="4500"/><w:gridCol w:w="4500"/></w:tblGrid>' +
+    '<w:tr><w:trPr><w:cantSplit/><w:tblHeader/></w:trPr><w:tc><w:p><w:r><w:t>H1</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>H2</w:t></w:r></w:p></w:tc></w:tr>' +
+    '<w:tr><w:tc><w:tcPr><w:tcW w:w="4500" w:type="dxa"/><w:vAlign w:val="center"/></w:tcPr><w:p><w:r><w:t>A1</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>B1</w:t></w:r></w:p></w:tc></w:tr></w:tbl>';
+  const doc = `<?xml version="1.0"?><w:document ${W_NS}><w:body>${tbl}</w:body></w:document>`;
+
+  it("reads a repeating header row as the table head and shows a cell's vertical alignment", () => {
+    const html = docxToHtml(makeDocx(doc));
+    expect(html).toMatch(/<thead><tr data-docx-trpr="[^"]*"><td[^>]*>.*H1.*<\/thead><tbody>.*A1/);
+    expect(html).toMatch(/<td style="vertical-align:middle[^"]*"[^>]*><div class="docx-cell"[^>]*><p[^>]*>A1/);
+  });
+
+  it("writes shading, vertical alignment and the header rows of an edited table", () => {
+    const html = docxToHtml(makeDocx(doc));
+    // Edit: the header moves to the second row too, A1 is shaded and bottom-aligned, B1 loses its fill.
+    const edited = html
+      .replace(/ data-docx-xml="[^"]*"/, "")
+      .replace(/<\/thead><tbody>(<tr>.*?<\/tr>)<\/tbody>/, "$1</thead>")
+      .replace(/<td style="vertical-align:middle/, '<td data-rdoc-shd="#ff0000" data-rdoc-valign="bottom" style="vertical-align:bottom')
+      .replace(/(A1.*?)<td/, '$1<td data-rdoc-shd="none"');
+    const xml = strFromU8(unzipSync(htmlToDocx(edited, makeDocx(doc)))["word/document.xml"]);
+    const rows = xml.split("<w:tr>").slice(1);
+    expect(rows).toHaveLength(2);
+    expect(rows[0]).toMatch(/<w:trPr[^>]*><w:cantSplit\/><w:tblHeader\/><\/w:trPr>/); // row properties kept
+    expect(rows[1]).toContain("<w:tblHeader/>");
+    // tcPr children in schema order: width, shading, vertical alignment.
+    expect(rows[1]).toMatch(/<w:tcPr[^>]*><w:tcW [^>]*\/><w:shd w:val="clear" w:color="auto" w:fill="FF0000"\/><w:vAlign w:val="bottom"\/><\/w:tcPr>/);
+    expect(rows[1]).toContain('<w:shd w:val="clear" w:color="auto" w:fill="auto"/>');
+    // Removing the head: no row repeats.
+    const plain = htmlToDocx(html.replace(/ data-docx-xml="[^"]*"/, "").replace("<thead>", "<tbody>").replace("</thead><tbody>", ""), makeDocx(doc));
+    expect(strFromU8(unzipSync(plain)["word/document.xml"])).not.toContain("tblHeader");
+  });
+});
