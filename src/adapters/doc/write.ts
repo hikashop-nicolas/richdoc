@@ -40,7 +40,9 @@ interface Run {
   bookmark?: { name: string; end: boolean }; // a bookmark boundary; contributes no text
   cmtRange?: { id: string; end: boolean }; // where a commented range opens or closes
   image?: { bytes: Uint8Array; mime: string; wTwips: number; hTwips: number }; // an inline picture
+  shape?: Uint8Array; // a plain drawn shape carried from the source: its FSPA + OfficeArt container
   float?: { bytes: Uint8Array; mime: string; xTw: number; yTw: number; wTw: number; hTw: number; reserve: boolean }; // an anchored floating picture (0x08)
+  formData?: Uint8Array; // a form field's data (NilPICFAndBinData), written to the Data stream
   picLoc?: number; // sprmCPicLocation: this picture's offset in the Data stream (set during assembly)
   fldFlt?: number; // on a 0x13 field-begin char: the field type (PAGE=33, NUMPAGES=26, TOC=13, EQ=49, HYPERLINK=88)
   rev?: "ins" | "del"; // a tracked insertion / deletion
@@ -49,7 +51,10 @@ interface Run {
 }
 // Word field-type ids for the docx-field spans the editor emits. AUTHOR/FILENAME/DATE/TIME let
 // Word/LibreOffice recognise the field type; PAGE/NUMPAGES are also recomputed by the engine.
-const FIELD_TYPE: Record<string, number> = { PAGE: 33, NUMPAGES: 26, DATE: 31, TIME: 32, AUTHOR: 17, FILENAME: 29 };
+const FIELD_TYPE: Record<string, number> = {
+  PAGE: 33, NUMPAGES: 26, DATE: 31, TIME: 32, AUTHOR: 17, FILENAME: 29, TITLE: 15, SUBJECT: 16, KEYWORDS: 18, COMMENTS: 19,
+  LASTSAVEDBY: 20, CREATEDATE: 21, SAVEDATE: 22, PRINTDATE: 23, REVNUM: 24, EDITTIME: 25, NUMWORDS: 27, NUMCHARS: 28, FILESIZE: 69,
+};
 interface Para {
   align: number; // 0 left, 1 center, 2 right, 3 justify
   runs: Run[];
@@ -59,7 +64,8 @@ interface Para {
   spaceBeforeTw?: number; // space above the paragraph (twips) -> sprmPDyaBefore
   spaceAfterTw?: number; // space below the paragraph (twips) -> sprmPDyaAfter
   endChar?: number; // paragraph terminator (0x0D normally, 0x07 for table cells/rows)
-  table?: { cell?: boolean; ttp?: boolean; cols?: number; shd?: (number | null)[]; header?: boolean };
+  // depth: nesting level (1 = top table); a nested cell/row ends on 0x0D with the inner flags.
+  table?: { cell?: boolean; ttp?: boolean; cols?: number; shd?: (number | null)[]; header?: boolean; depth?: number; width?: number };
   noteBoundary?: SubKind; // first para of a note/comment (or its subdoc's trailing mark)
   hddStory?: number; // first paragraph of header/footer story slot 0..5 (even/odd/first)
   secBreak?: PageGeometry; // this paragraph ends a section with this geometry
@@ -260,6 +266,22 @@ function collectRuns(node: Node, f: Fmt, runs: Run[]): void {
         continue;
       }
       if (el.classList.contains("docx-cmark")) continue; // docx comment markers carry no text
+      if (el.classList.contains("doc-formfield")) {
+        // A legacy dropdown / checkbox: the field again, its state from the source data.
+        const kind = el.getAttribute("data-ff-kind") === "FORMCHECKBOX" ? "FORMCHECKBOX" : "FORMDROPDOWN";
+        const bin = atob(el.getAttribute("data-ff") || "");
+        const data = Uint8Array.from(bin, (ch) => ch.charCodeAt(0));
+        runs.push({ ...mkRun("\x13", f), special: true, fldFlt: kind === "FORMCHECKBOX" ? 71 : 83 });
+        runs.push(mkRun(` ${kind} `, f));
+        runs.push({ ...mkRun("\x01", f), special: true, formData: data });
+        runs.push({ ...mkRun("\x15", f), special: true });
+        continue;
+      }
+      if (el.classList.contains("doc-shape")) {
+        const bin = atob(el.getAttribute("data-doc-shape") || "");
+        if (bin.length > 34) runs.push({ ...mkRun("\x08", f), special: true, shape: Uint8Array.from(bin, (ch) => ch.charCodeAt(0)) });
+        continue;
+      }
       if (el.classList.contains("doc-numlabel")) continue; // a heading's shown number comes from its list
       if (el.classList.contains("docx-eq-raw")) continue; // an unrecoverable imported equation: drop the marker
       if (el.classList.contains("docx-eq")) {
@@ -375,9 +397,10 @@ function emitToc(el: HTMLElement, paras: Para[]): void {
 }
 
 const CELL_BLOCKS = new Set(["p", "div", "h1", "h2", "h3", "h4", "h5", "h6", "li", "blockquote", "pre"]);
-/** A cell's paragraphs: one per block it holds, the last ending in the cell mark (0x07). */
-function cellParas(td: Element): Para[] {
+/** A cell's paragraphs: one per block it holds, the last ending in the cell mark. */
+function cellParas(td: Element, depth = 1, width = 8640): Para[] {
   const F: Fmt = { b: false, i: false, u: false, strike: false };
+  const end = depth > 1 ? undefined : 0x07; // a nested cell ends on a paragraph mark
   const blocks: Element[] = [];
   const flat = (el: Element): boolean => {
     for (const n of Array.from(el.childNodes)) {
@@ -385,7 +408,7 @@ function cellParas(td: Element): Para[] {
       if (n.nodeType !== 1) continue;
       const t = (n as Element).tagName.toLowerCase();
       if (t === "ul" || t === "ol") { if (!flat(n as Element)) return false; }
-      else if (CELL_BLOCKS.has(t)) blocks.push(n as Element);
+      else if (CELL_BLOCKS.has(t) || t === "table") blocks.push(n as Element);
       else return false;
     }
     return true;
@@ -393,16 +416,42 @@ function cellParas(td: Element): Para[] {
   if (!flat(td) || !blocks.length) {
     const cr: Run[] = [];
     collectRuns(td, F, cr);
-    return [{ align: 0, runs: cr, istd: 0, endChar: 0x07, table: { cell: true } }];
+    return [{ align: 0, runs: cr, istd: 0, endChar: end, table: { cell: true, depth } }];
   }
-  return blocks.map((b, i) => {
+  const out: Para[] = [];
+  for (const b of blocks) {
+    if (b.tagName === "TABLE") {
+      for (const tr of Array.from(b.querySelectorAll(":scope > tr, :scope > tbody > tr, :scope > thead > tr"))) out.push(...rowParas(tr, depth + 1, false, width - 216));
+      continue;
+    }
     const runs: Run[] = [];
     collectRuns(b, F, runs);
     const ilfo = Number(b.getAttribute("data-doc-ilfo")) || 0;
     const list = ilfo > 0 ? { ordered: true, ilvl: Math.min(8, Number(b.getAttribute("data-doc-ilvl")) || 0), ilfo }
       : b.tagName === "LI" ? { ordered: b.parentElement?.tagName === "OL", ilvl: 0 } : undefined;
-    return { align: blockAlign(b), runs, istd: 0, list, endChar: i === blocks.length - 1 ? 0x07 : undefined, table: { cell: true } };
-  });
+    out.push({ align: blockAlign(b), runs, istd: 0, list, table: { depth } });
+  }
+  // The cell mark goes on the last paragraph; a cell ending in a nested table needs its own.
+  const last = out[out.length - 1];
+  if (!last || last.table?.depth !== depth) out.push({ align: 0, runs: [], istd: 0, table: { depth } });
+  const fin = out[out.length - 1];
+  fin.endChar = end;
+  fin.table!.cell = true;
+  return out;
+}
+
+/** A row's paragraphs: each cell's, then the row-end mark carrying the row's geometry. */
+function rowParas(tr: Element, depth: number, header?: boolean, width = 8640): Para[] {
+  const cells = Array.from(tr.children).filter((c) => /^t[dh]$/.test(c.tagName.toLowerCase()));
+  const shd: (number | null)[] = [];
+  const out: Para[] = [];
+  for (const td of cells) {
+    out.push(...cellParas(td, depth, Math.round(width / cells.length)));
+    const bg = (td as HTMLElement).style.backgroundColor || (td.getAttribute("style")?.match(/background(?:-color)?:\s*([^;]+)/i)?.[1] ?? "");
+    shd.push(bg ? (parseColor(bg) ?? null) : null);
+  }
+  out.push({ align: 0, runs: [], istd: 0, endChar: depth > 1 ? undefined : 0x07, table: { ttp: true, cols: cells.length, shd: shd.some((c) => c != null) ? shd : undefined, header: header || undefined, depth, width } });
+  return out;
 }
 
 function parseHtml(bodyHtml: string): Para[] {
@@ -417,16 +466,7 @@ function parseHtml(bodyHtml: string): Para[] {
       else if (tag === "ol") walk(child, { ordered: true, depth: list ? list.depth + 1 : 0 });
       else if (tag === "table" || tag === "tbody") walk(child, list);
       else if (tag === "thead") walk(child, list, true);
-      else if (tag === "tr") {
-        const cells = Array.from(child.children).filter((c) => /^t[dh]$/.test(c.tagName.toLowerCase()));
-        const shd: (number | null)[] = [];
-        for (const td of cells) {
-          for (const cp of cellParas(td)) paras.push(cp);
-          const bg = (td as HTMLElement).style.backgroundColor || (td.getAttribute("style")?.match(/background(?:-color)?:\s*([^;]+)/i)?.[1] ?? "");
-          shd.push(bg ? (parseColor(bg) ?? null) : null);
-        }
-        paras.push({ align: 0, runs: [], istd: 0, endChar: 0x07, table: { ttp: true, cols: cells.length, shd: shd.some((c) => c != null) ? shd : undefined, header: inHead || undefined } });
-      }
+      else if (tag === "tr") paras.push(...rowParas(child, 1, inHead));
       else if ((tag === "div" || tag === "blockquote") && Array.from(child.children).some((c) => blockTags.has(c.tagName.toLowerCase()) || /^(table|ul|ol)$/i.test(c.tagName))) {
         walk(child, list); // a container of paragraphs (e.g. a text box): keep them apart
       }
@@ -519,6 +559,7 @@ function chpxGrpprl(r: Run, fontFtc: (name: string) => number, rmIbst: (author: 
   if (r.picLoc !== undefined) {
     b.u16(0x6a03); // sprmCPicLocation: this picture's byte offset in the Data stream
     b.u32(r.picLoc);
+    if (r.formData) { b.u16(0x0806); b.u8(1); } // sprmCFData: the offset holds field data
   }
   if (r.b) {
     b.u16(0x0835);
@@ -580,11 +621,17 @@ function papxGrpprl(p: Para): Uint8Array {
   if (p.indentTwips) add(0x840f, (b) => b.u16(p.indentTwips!)); // sprmPDxaLeft
   if (p.spaceBeforeTw) add(0xa413, (b) => b.u16(p.spaceBeforeTw!)); // sprmPDyaBefore
   if (p.spaceAfterTw) add(0xa414, (b) => b.u16(p.spaceAfterTw!)); // sprmPDyaAfter
-  if (p.table?.cell || p.table?.ttp) add(0x2416, (b) => b.u8(1)); // sprmPFInTable
+  const depth = p.table?.depth ?? 1;
+  if (p.table) add(0x2416, (b) => b.u8(1)); // sprmPFInTable
+  if (p.table) add(0x6649, (b) => b.u32(depth)); // sprmPItap: nesting depth
+  if (p.table && depth > 1) {
+    if (p.table.cell || p.table.ttp) add(0x244b, (b) => b.u8(1)); // sprmPFInnerTableCell
+    if (p.table.ttp) add(0x244c, (b) => b.u8(1)); // sprmPFInnerTtp
+  }
   if (p.table?.ttp) {
-    add(0x2417, (b) => b.u8(1)); // sprmPFTtp
+    if (depth === 1) add(0x2417, (b) => b.u8(1)); // sprmPFTtp
     if (p.table.header) add(0x3404, (b) => b.u8(1)); // sprmTFTableHeader: repeats each page
-    const operand = buildTDef(p.table.cols || 1);
+    const operand = buildTDef(p.table.cols || 1, p.table.width);
     add(0xd608, (b) => { // sprmTDefTable (2-byte length prefix)
       b.u16(operand.length + 1); // Word counts one more than the operand it writes
       b.bytes(operand);
@@ -619,11 +666,10 @@ function buildTableShd(shd: (number | null)[], cols: number): Uint8Array {
 }
 
 // sprmTDefTable operand: itcMac + rgdxaCenter (column boundaries, twips) + a TC80 per
-// column (single-line borders), spanning a 6" (8640-twip) table width.
-function buildTDef(cols: number): Uint8Array {
+// column (single-line borders), spanning a 6" (8640-twip) table width, or a nested table's cell.
+function buildTDef(cols: number, total = 8640): Uint8Array {
   const b = new Buf();
   b.u8(cols); // itcMac
-  const total = 8640;
   for (let i = 0; i <= cols; i++) b.u16(Math.round((i * total) / cols)); // rgdxaCenter
   for (let i = 0; i < cols; i++) {
     b.u16(0x0680); // TC80 grfcotc
@@ -1204,7 +1250,23 @@ function buildPictureData(bytes: Uint8Array, blip: { bt: number; type: number; i
 // FSPA rect -> position, spid -> pib -> blip.
 // ---------------------------------------------------------------------------
 
-interface FloatAnchor { cp: number; float: NonNullable<Run["float"]> }
+interface FloatAnchor { cp: number; float?: NonNullable<Run["float"]>; shape?: Uint8Array }
+
+// A carried shape container with every shape id inside renumbered from `next`; returns the count.
+function renumberSpids(c: Uint8Array, next: number): number {
+  const dv = new DataView(c.buffer, c.byteOffset, c.byteLength);
+  let n = 0;
+  const walk = (o: number, e: number): void => {
+    while (o + 8 <= e) {
+      const ver = dv.getUint16(o, true) & 0xf, type = dv.getUint16(o + 2, true), len = dv.getUint32(o + 4, true);
+      if (type === 0xf00a && o + 12 <= e) dv.setUint32(o + 8, next + n++, true);
+      else if (ver === 0xf) walk(o + 8, Math.min(e, o + 8 + len));
+      o += 8 + len;
+    }
+  };
+  walk(0, c.length);
+  return n;
+}
 
 // A 16-byte blip id derived from the image (Word uses an MD5; only used for de-dup, which we skip).
 function blipUid(bytes: Uint8Array): Uint8Array {
@@ -1238,29 +1300,42 @@ function buildFopt(pib: number): Uint8Array {
 // blip at its foDelay). spids start at 1024 (the group patriarch); float shapes are 1025, 1026, ...
 function buildFloats(anchors: FloatAnchor[], ccpText: number, delayBase: number): { fspa: Uint8Array; dgg: Uint8Array; delay: Uint8Array } {
   const SPID_GROUP = 1024;
-  const n = anchors.length;
+  const pics = anchors.filter((a) => a.float);
 
-  // Blip records into the delay area, one BSE per float (no de-dup).
+  // Blip records into the delay area, one BSE per picture float (no de-dup).
   const delay = new Buf();
-  const blips = anchors.map((a) => {
-    const kind = BLIP_KINDS[a.float.mime]!;
-    const uid = blipUid(a.float.bytes);
+  const blips = pics.map((a) => {
+    const kind = BLIP_KINDS[a.float!.mime]!;
+    const uid = blipUid(a.float!.bytes);
     const rec = new Buf();
-    escherHeader(rec, kind.inst, 0, kind.type, 16 + 1 + a.float.bytes.length);
-    rec.bytes(uid); rec.u8(0xff); rec.bytes(a.float.bytes);
+    escherHeader(rec, kind.inst, 0, kind.type, 16 + 1 + a.float!.bytes.length);
+    rec.bytes(uid); rec.u8(0xff); rec.bytes(a.float!.bytes);
     const recBytes = rec.done();
     const foDelay = delayBase + delay.length;
     delay.bytes(recBytes);
     return { kind, uid, blipRecLen: recBytes.length, foDelay };
   });
 
+  // Shape ids: pictures take one each; a carried shape (or group) takes as many as it holds.
+  let nextSpid = SPID_GROUP + 1;
+  let pib = 0;
+  const shapes = anchors.map((a) => {
+    const spid = nextSpid;
+    if (a.float) { nextSpid++; return { spid, pib: ++pib, body: null as Uint8Array | null }; }
+    const body = a.shape!.slice(26);
+    nextSpid += Math.max(1, renumberSpids(body, spid));
+    return { spid, pib: 0, body };
+  });
+  const csp = nextSpid - SPID_GROUP; // patriarch + every shape
+
   // FSPA plcf: CP array (n anchors + terminator) then a 26-byte FSPA per float.
   const fspa = new Buf();
   for (const a of anchors) fspa.u32(a.cp);
   fspa.u32(ccpText);
   anchors.forEach((a, i) => {
-    const f = a.float;
-    fspa.u32(SPID_GROUP + 1 + i); // spid
+    fspa.u32(shapes[i]!.spid);
+    if (a.shape) { fspa.bytes(a.shape.subarray(4, 22)); fspa.u32(0); return; } // source rect + flags
+    const f = a.float!;
     fspa.u32(f.xTw); fspa.u32(f.yTw); fspa.u32(f.xTw + f.wTw); fspa.u32(f.yTw + f.hTw);
     fspa.u16(0x14 | ((f.reserve ? 1 : 2) << 5)); // flags: bx=2, by=2, wr (1 = top-and-bottom, 2 = none)
     fspa.u32(0); // cTxbx
@@ -1268,11 +1343,11 @@ function buildFloats(anchors: FloatAnchor[], ccpText: number, delayBase: number)
 
   // OfficeArt drawing group.
   const fdgg = new Buf();
-  fdgg.u32(SPID_GROUP + n + 1); // spidMax
+  fdgg.u32(nextSpid); // spidMax
   fdgg.u32(2); // cidcl
-  fdgg.u32(n + 1); // cspSaved (patriarch + n shapes)
+  fdgg.u32(csp); // cspSaved
   fdgg.u32(1); // cdgSaved
-  fdgg.u32(1); fdgg.u32(SPID_GROUP + n + 1); // rgidcl[0] = { dgid, cspidCur }
+  fdgg.u32(1); fdgg.u32(nextSpid); // rgidcl[0] = { dgid, cspidCur }
   const fdggRec = escherRec(0, 0, 0xf006, fdgg.done());
 
   const bstore = new Buf();
@@ -1284,10 +1359,10 @@ function buildFloats(anchors: FloatAnchor[], ccpText: number, delayBase: number)
     bse.u8(0); bse.u8(0); bse.u8(0); bse.u8(0); // usage, cbName, unused1, unused2
     bstore.bytes(escherRec(bl.kind.bt, 2, 0xf007, bse.done()));
   }
-  const bstoreRec = escherRec(n, 0xf, 0xf001, bstore.done());
+  const bstoreRec = blips.length ? escherRec(blips.length, 0xf, 0xf001, bstore.done()) : new Uint8Array(0);
 
   const fdg = new Buf();
-  fdg.u32(n + 1); fdg.u32(SPID_GROUP + n); // csp, spidCur
+  fdg.u32(csp); fdg.u32(nextSpid - 1); // csp, spidCur
   const fdgRec = escherRec(1, 0, 0xf008, fdg.done());
 
   const spgr = new Buf();
@@ -1296,11 +1371,12 @@ function buildFloats(anchors: FloatAnchor[], ccpText: number, delayBase: number)
   grp.bytes(escherRec(0, 0, 0xf009, (() => { const g = new Buf(); g.u32(0); g.u32(0); g.u32(0); g.u32(0); return g.done(); })()));
   grp.bytes(escherRec(0, 2, 0xf00a, (() => { const g = new Buf(); g.u32(SPID_GROUP); g.u32(0x5); return g.done(); })()));
   spgr.bytes(escherRec(0, 0xf, 0xf004, grp.done()));
-  // One picture-frame shape per float.
-  anchors.forEach((_, i) => {
+  // One picture-frame shape per picture float; a carried shape goes in as stored.
+  shapes.forEach((sh) => {
+    if (sh.body) { spgr.bytes(sh.body); return; }
     const sp = new Buf();
-    sp.bytes(escherRec(0x4b, 2, 0xf00a, (() => { const g = new Buf(); g.u32(SPID_GROUP + 1 + i); g.u32(0xa00); return g.done(); })())); // FSP: picture frame, fHaveSpt | fHaveAnchor
-    sp.bytes(buildFopt(i + 1));
+    sp.bytes(escherRec(0x4b, 2, 0xf00a, (() => { const g = new Buf(); g.u32(sh.spid); g.u32(0xa00); return g.done(); })())); // FSP: picture frame, fHaveSpt | fHaveAnchor
+    sp.bytes(buildFopt(sh.pib));
     sp.bytes(escherRec(0, 0, 0xf010, (() => { const g = new Buf(); g.u32(0x80000000); return g.done(); })())); // ClientAnchor
     spgr.bytes(escherRec(0, 0xf, 0xf004, sp.done()));
   });
@@ -1393,6 +1469,7 @@ export function htmlToDoc(bodyHtml: string, page?: PageGeometry, notes?: Note[],
   // byte offset, which its CHPX then points at via sprmCPicLocation.
   const dataBuf = new Buf();
   for (const p of paras) for (const r of p.runs) {
+    if (r.formData) { r.picLoc = dataBuf.length; dataBuf.bytes(r.formData); continue; }
     if (!r.image) continue;
     const kind = BLIP_KINDS[r.image.mime];
     if (!kind) continue;
@@ -1436,6 +1513,7 @@ export function htmlToDoc(bodyHtml: string, page?: PageGeometry, notes?: Note[],
       if (r.text === "\x13" || r.text === "\x14" || r.text === "\x15")
         fieldChars.push({ cp: startCp, ch: r.text.charCodeAt(0), flt: r.text === "\x13" ? (r.fldFlt ?? 0) : r.text === "\x14" ? 0xff : 0x80 });
       if (r.float) floatAnchors.push({ cp: startCp, float: r.float });
+      if (r.shape) floatAnchors.push({ cp: startCp, shape: r.shape });
       for (const ch of r.text) chars.push(ch.codePointAt(0)!);
       charRuns.push({ fcStart: fcAt(startCp), fcEnd: fcAt(chars.length), grpprl: chpxGrpprl(r, fontTable.ftc, rmIbst) });
     }
@@ -1532,7 +1610,9 @@ export function htmlToDoc(bodyHtml: string, page?: PageGeometry, notes?: Note[],
   // Floating pictures store their blips in a delay area appended to WordDocument; the FSPA table and
   // the drawing group go in the table stream (added below). ccpText bounds the FSPA anchor CPs.
   const delayBase = floatAnchors.length ? Math.ceil(wdEndBase / 4) * 4 : wdEndBase;
-  const floats = floatAnchors.length ? buildFloats(floatAnchors, ccpText, delayBase) : null;
+  // Carried shapes only exist in the main document's drawing.
+  const anchorsMain = floatAnchors.filter((a) => a.float || a.cp < ccpText);
+  const floats = anchorsMain.length ? buildFloats(anchorsMain, ccpText, delayBase) : null;
   const wdEnd = floats ? delayBase + floats.delay.length : wdEndBase;
   const wdLen = Math.max(4096, Math.ceil(wdEnd / 512) * 512);
   const wd = new Uint8Array(wdLen);

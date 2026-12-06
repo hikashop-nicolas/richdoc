@@ -1,5 +1,6 @@
 // List definitions of a .doc (PlfLst + PlfLfo), read in full so the reader can show each
 // paragraph's real number and the writer can carry the source definitions back unchanged.
+import { formatNumber, type NumSpec } from "../../core/listnum";
 
 export interface DocListLevel {
   start: number; // iStartAt
@@ -137,42 +138,7 @@ export function parseDocLists(t: Uint8Array, lst: { fc: number; lcb: number }, l
   }
 }
 
-const ROMAN: [number, string][] = [[1000, "m"], [900, "cm"], [500, "d"], [400, "cd"], [100, "c"], [90, "xc"], [50, "l"], [40, "xl"], [10, "x"], [9, "ix"], [5, "v"], [4, "iv"], [1, "i"]];
-const roman = (n: number): string => { let s = ""; for (const [v, r] of ROMAN) while (n >= v) { s += r; n -= v; } return s; };
-const letters = (n: number): string => { const c = String.fromCharCode(97 + ((n - 1) % 26)); return c.repeat(Math.floor((n - 1) / 26) + 1); };
-const CJK_DIGITS = "〇一二三四五六七八九";
-const cjkCount = (n: number): string => {
-  if (n <= 0) return String(n);
-  if (n < 10) return CJK_DIGITS[n]!;
-  if (n < 100) { const t = Math.floor(n / 10), u = n % 10; return (t > 1 ? CJK_DIGITS[t] : "") + "十" + (u ? CJK_DIGITS[u] : ""); }
-  return String(n).split("").map((c) => CJK_DIGITS[+c]).join("");
-};
-const fullWidth = (s: string): string => s.replace(/[0-9]/g, (c) => String.fromCharCode(c.charCodeAt(0) + 0xfee0));
-const cycle = (set: string, n: number): string => set[(n - 1) % set.length] ?? String(n);
-const AIUEO = "アイウエオカキクケコサシスセソタチツテトナニヌネノハヒフヘホマミムメモヤユヨラリルレロワヲン";
-const IROHA = "イロハニホヘトチリヌルヲワカヨタレソツネナラムウヰノオクヤマケフコエテアサキユメミシヱヒモセス";
-
-/** A counter value in a Word number format. */
-export function formatNumber(n: number, nfc: number): string {
-  switch (nfc) {
-    case 1: return roman(n).toUpperCase();
-    case 2: return roman(n);
-    case 3: return letters(n).toUpperCase();
-    case 4: return letters(n);
-    case 5: { const s = n % 100 >= 11 && n % 100 <= 13 ? "th" : (["th", "st", "nd", "rd"][n % 10] ?? "th"); return `${n}${s}`; }
-    case 10: return String(n).split("").map((c) => CJK_DIGITS[+c]).join("");
-    case 11: case 37: case 33: case 39: case 35: return cjkCount(n);
-    case 12: return cycle(AIUEO, n);
-    case 13: return cycle(IROHA, n);
-    case 14: case 19: return fullWidth(String(n));
-    case 18: return n >= 1 && n <= 20 ? String.fromCharCode(0x245f + n) : String(n);
-    case 22: return n < 10 ? `0${n}` : String(n);
-    case 30: return cycle("甲乙丙丁戊己庚辛壬癸", n);
-    case 31: return cycle("子丑寅卯辰巳午未申酉戌亥", n);
-    case 23: case 255: return "";
-    default: return String(n);
-  }
-}
+export { formatNumber };
 
 // Symbol / Wingdings private-use bullets, as the Unicode glyph a browser can show.
 const PUA_BULLETS: Record<number, string> = { 0xf0b7: "•", 0xf0a7: "▪", 0xf06f: "o", 0xf0d8: "➢", 0xf0fc: "✓", 0xf076: "❖", 0xf0a8: "◆", 0xf06e: "■", 0xf0e0: "➔", 0xf0b2: "◇", 0xf0de: "➞" };
@@ -181,6 +147,7 @@ export interface ListLabel {
   text: string; // the marker as Word would show it ("2.3.1", "a)", "•")
   ordered: boolean;
   follow: number;
+  spec?: NumSpec; // how to recompute this label live in the editor
 }
 
 /** Word's running numbers over a document, one paragraph at a time. */
@@ -205,9 +172,10 @@ export class ListNumberer {
     const { list, lvl, lfo } = hit;
     const c = this.counters.get(list.lsid) ?? this.counters.set(list.lsid, []).get(list.lsid)!;
     const startOf = (k: number): number => lfo.starts.get(k) ?? (lfo.formats.get(k) ?? list.levels[Math.min(k, list.levels.length - 1)])?.start ?? 1;
+    const restart: number[] = [];
     if (!this.seenLfo.has(ilfo)) {
       this.seenLfo.add(ilfo);
-      for (const k of lfo.starts.keys()) c[k] = undefined; // a start override restarts the level
+      for (const k of lfo.starts.keys()) { c[k] = undefined; restart.push(k); } // a start override restarts the level
     }
     c[ilvl] = c[ilvl] == null ? startOf(ilvl) : c[ilvl]! + 1;
     for (let k = ilvl + 1; k < 9; k++) {
@@ -216,16 +184,33 @@ export class ListNumberer {
       if (!deeper?.noRestart || ilvl < deeper.restartLim) c[k] = undefined;
     }
     let text = "";
+    const t: NumSpec["t"] = [];
     const placeholders = new Set(lvl.nums.filter((n) => n > 0).map((n) => n - 1));
     for (let i = 0; i < lvl.text.length; i++) {
       const code = lvl.text.charCodeAt(i);
       if (placeholders.has(i) && code < 9) {
         const ref = list.levels[Math.min(code, list.levels.length - 1)];
         const v = c[code] ?? startOf(code);
-        const nfc = code === ilvl ? lvl.nfc : ref?.nfc ?? 0;
-        text += formatNumber(v, lvl.legal ? 0 : nfc);
-      } else text += PUA_BULLETS[code] ?? lvl.text[i];
+        const nfc = lvl.legal ? 0 : code === ilvl ? lvl.nfc : ref?.nfc ?? 0;
+        text += formatNumber(v, nfc);
+        t.push([code, nfc, startOf(code)]);
+      } else {
+        const lit = PUA_BULLETS[code] ?? lvl.text[i]!;
+        text += lit;
+        if (typeof t[t.length - 1] === "string") t[t.length - 1] += lit;
+        else t.push(lit);
+      }
     }
-    return { text, ordered: lvl.nfc !== 23 && lvl.nfc !== 255, follow: lvl.follow };
+    // The template the editor renumbers from (only when the label holds a number).
+    let spec: NumSpec | undefined;
+    if (t.some((x) => typeof x !== "string")) {
+      const keep: number[] = [];
+      for (let k = ilvl + 1; k < 9; k++) {
+        const deeper = list.levels[Math.min(k, list.levels.length - 1)];
+        if (deeper?.noRestart && ilvl >= deeper.restartLim) keep.push(k);
+      }
+      spec = { l: list.lsid, v: ilvl, s: startOf(ilvl), t, ...(restart.length ? { r: restart } : {}), ...(keep.length ? { k: keep } : {}) };
+    }
+    return { text, ordered: lvl.nfc !== 23 && lvl.nfc !== 255, follow: lvl.follow, spec };
   }
 }

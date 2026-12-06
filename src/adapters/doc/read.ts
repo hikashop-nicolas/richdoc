@@ -1,6 +1,7 @@
 import { readCfb } from "./cfb";
 import { parseFib, parsePieceTable, readPieceText, FC, type Piece } from "./fib";
 import { ListNumberer, parseDocLists, type DocLists, type ListLabel } from "./lists";
+import { parseFormField } from "./formfield";
 import { mtefToMathml } from "./mtef";
 import { bytesToBase64 } from "../../core/util";
 import type { CommentThread, Note, PageGeometry } from "../../core/types";
@@ -201,6 +202,9 @@ interface ParaProps {
   styleChp?: CharProps; // character formatting inherited from the paragraph's named style
   inTable?: boolean; // sprmPFInTable
   ttp?: boolean; // sprmPFTtp (table-terminating / row-end paragraph)
+  itap?: number; // sprmPItap: table nesting depth (2+ = a table inside a cell)
+  innerCell?: boolean; // sprmPFInnerTableCell: ends a cell of a nested table
+  innerTtp?: boolean; // sprmPFInnerTtp: ends a row of a nested table
   tableHeader?: boolean; // sprmTFTableHeader: this row repeats as a header on each page
   ilfo?: number; // sprmPIlfo: list-format index (>0 = a list item)
   ilvl?: number; // sprmPIlvl: list nesting level (0-based)
@@ -326,6 +330,9 @@ function decodeParaSprms(g: Uint8Array): ParaProps {
     else if (op === 0x840f) p.indentTwips = dv.getInt16(i - len, true);
     else if (op === 0x2416) p.inTable = v[0] !== 0;
     else if (op === 0x2417) p.ttp = v[0] !== 0;
+    else if (op === 0x6649) { p.itap = dv.getInt32(i - len, true); if (p.itap > 0) p.inTable = true; }
+    else if (op === 0x244b) p.innerCell = v[0] !== 0;
+    else if (op === 0x244c) p.innerTtp = v[0] !== 0;
     else if (op === 0x3404) p.tableHeader = v[0] !== 0; // sprmTFTableHeader: repeats on each page
     else if (op === 0x460b) p.ilfo = dv.getInt16(i - len, true); // sprmPIlfo: list index
     else if (op === 0x260a) p.ilvl = v[0]; // sprmPIlvl: list level
@@ -842,7 +849,18 @@ function parseHeaderFooter(
   const n = hdd.lcb / 4;
   const cp = (k: number) => (k < n ? dv.getUint32(k * 4, true) : dv.getUint32((n - 1) * 4, true));
   const base = fib.ccpText + fib.ccpFtn;
-  const story = (i: number) => (cp(i + 1) > cp(i) ? renderNoteBody(full, base + cp(i), base + cp(i + 1), cpToFc, charSpans, imageAt, styleChpAt, paraAt) : "");
+  // Header text boxes pair positionally with the 0x08 anchors across the header subdocument.
+  const hBoxes = parseBoxStories(full, fib, table, fib.ccpText + fib.ccpFtn + fib.ccpHdd + fib.ccpAtn + fib.ccpEdn + fib.ccpTxbx, fib.ccpHdrTxbx, FC.plcfHdrtxbxTxt, cpToFc, charSpans, imageAt, paraAt);
+  const anchorsBefore = (end: number) => { let k = 0; for (let c = base; c < end; c++) if (full.charCodeAt(c) === 0x08) k++; return k; };
+  const story = (i: number) => {
+    if (cp(i + 1) <= cp(i)) return "";
+    const a = base + cp(i), b = base + cp(i + 1);
+    let h = renderNoteBody(full, a, b, cpToFc, charSpans, imageAt, styleChpAt, paraAt);
+    if (hBoxes.length) {
+      for (let k = anchorsBefore(a), e = anchorsBefore(b); k < e; k++) if (hBoxes[k]) h += `<div class="docx-textbox">${hBoxes[k]}</div>`;
+    }
+    return h;
+  };
   const clean = (h: string) => (h === "<p><br></p>" ? "" : h);
   // Each section has its own 6 stories after the 6 note separators: [evenHdr, oddHdr, evenFtr,
   // oddFtr, firstHdr, firstFtr]. The cover section's footer is often just a page number while a
@@ -879,16 +897,32 @@ function parseTextboxes(
   paraAt: (cp: number) => ParaProps | undefined = () => undefined,
   listLabel: (ilfo: number, ilvl: number) => ListLabel | null = () => null,
 ): string[] {
-  if (fib.ccpTxbx <= 0) return [];
   const txbxStart = fib.ccpText + fib.ccpFtn + fib.ccpHdd + fib.ccpAtn + fib.ccpEdn;
-  const plc = fib.fc(FC.plcftxbxTxt);
+  return parseBoxStories(full, fib, table, txbxStart, fib.ccpTxbx, FC.plcftxbxTxt, cpToFc, charSpans, imageAt, paraAt, listLabel);
+}
+
+function parseBoxStories(
+  full: string,
+  fib: ReturnType<typeof parseFib>,
+  table: Uint8Array,
+  start: number,
+  ccp: number,
+  plcIndex: number,
+  cpToFc: (cp: number) => number,
+  charSpans: Span<CharProps>[],
+  imageAt: (offset: number) => string | null,
+  paraAt: (cp: number) => ParaProps | undefined,
+  listLabel: (ilfo: number, ilvl: number) => ListLabel | null = () => null,
+): string[] {
+  if (ccp <= 0) return [];
+  const plc = fib.fc(plcIndex);
   const cps = readPlcfCps(table, plc.fc, plc.lcb, 22); // FTXBXS is 22 bytes per element
   const boxes: string[] = [];
   // Elements = cps.length - 1; the last element is the reserved sentinel, so drop it.
   for (let i = 0; i < cps.length - 2; i++) {
-    const a = txbxStart + cps[i];
-    const b = txbxStart + cps[i + 1];
-    if (b > a) boxes.push(renderNoteBody(full, a, b, cpToFc, charSpans, imageAt, undefined, paraAt, listLabel));
+    const a = start + cps[i];
+    const b = start + cps[i + 1];
+    boxes.push(b > a ? renderNoteBody(full, a, b, cpToFc, charSpans, imageAt, undefined, paraAt, listLabel) : "");
   }
   return boxes;
 }
@@ -1010,6 +1044,88 @@ function parseFloats(wd: Uint8Array, table: Uint8Array, fib: ReturnType<typeof p
     floats.push({ img, cp, dx: px(xl), dy: px(yt), w: px(xr - xl), h: px(yb - yt), reserve: wr !== 2 });
   }
   return floats;
+}
+
+// Plain drawn shapes (lines, rectangles, arrows: no picture, no text) of the main document, by
+// anchor CP: the FSPA (26 bytes) plus the shape's OfficeArt container, carried back unchanged.
+function parseShapes(table: Uint8Array, fib: ReturnType<typeof parseFib>): Map<number, Uint8Array> {
+  const out = new Map<number, Uint8Array>();
+  const spa = fib.fc(FC.plcfspaMom);
+  const dgg = fib.fc(FC.dggInfo);
+  if (spa.lcb < 34 || (spa.lcb - 4) % 30 !== 0 || !dgg.lcb || dgg.fc + dgg.lcb > table.length) return out;
+  const dv = new DataView(table.buffer, table.byteOffset, table.byteLength);
+  const rec = (o: number) => ({ ver: dv.getUint16(o, true) & 0xf, type: dv.getUint16(o + 2, true), len: dv.getUint32(o + 4, true) });
+  const end = dgg.fc + dgg.lcb;
+  // Containers of the main drawing (dgglbl 0) under its shape group, keyed by their own spid.
+  const bySpid = new Map<number, Uint8Array>();
+  const firstSpid = (o: number, e: number): number => {
+    for (let q = o; q + 8 <= e;) {
+      const r = rec(q);
+      if (r.type === 0xf00a) return dv.getUint32(q + 8, true);
+      if (r.ver === 0xf) { const v = firstSpid(q + 8, q + 8 + r.len); if (v >= 0) return v; }
+      q += 8 + r.len;
+    }
+    return -1;
+  };
+  // A shape is plain when nothing in it points at a picture, text or embedded object.
+  const plain = (o: number, e: number): boolean => {
+    for (let q = o; q + 8 <= e;) {
+      const r = rec(q);
+      if (q + 8 + r.len > e) return false;
+      if (r.type === 0xf00d || r.type === 0xf00f) return false; // client textbox / child anchor of a textbox
+      if (r.type === 0xf00b || r.type === 0xf122) {
+        const n = (dv.getUint16(q, true) >> 4) & 0xfff;
+        for (let k = 0; k < n; k++) {
+          const id = dv.getUint16(q + 8 + k * 6, true) & 0x3fff;
+          if (id === 0x0080 || id === 0x0104 || id === 0x0186 || id === 0x0105 || id === 0x010c) return false;
+        }
+      }
+      if (r.ver === 0xf && !plain(q + 8, q + 8 + r.len)) return false;
+      q += 8 + r.len;
+    }
+    return true;
+  };
+  let o = dgg.fc;
+  if (o + 8 > end || rec(o).type !== 0xf000) return out;
+  o += 8 + rec(o).len;
+  while (o + 8 <= end) {
+    // Each drawing is a dgglbl byte (0 = main document) then its Dg container; tolerate a bare one.
+    const bare = rec(o).type === 0xf002;
+    const lbl = bare ? 0 : table[o]!;
+    const at = bare ? o : o + 1;
+    const dg = rec(at);
+    if (dg.type !== 0xf002) break;
+    const dgEnd = at + 8 + dg.len;
+    if (lbl === 0) {
+      for (let q = at + 8; q + 8 <= dgEnd; q += 8 + rec(q).len) {
+        if (rec(q).type !== 0xf003) continue;
+        const gEnd = q + 8 + rec(q).len;
+        let first = true;
+        for (let c = q + 8; c + 8 <= gEnd; c += 8 + rec(c).len) {
+          const r = rec(c);
+          if (first) { first = false; continue; } // the group patriarch
+          if (r.type !== 0xf004 && r.type !== 0xf003) continue;
+          const cEnd = c + 8 + r.len;
+          if (cEnd > gEnd || !plain(c + 8, cEnd)) continue;
+          const spid = firstSpid(c + 8, cEnd);
+          if (spid >= 0) bySpid.set(spid, table.slice(c, cEnd));
+        }
+      }
+    }
+    o = dgEnd;
+  }
+  const n = (spa.lcb - 4) / 30;
+  for (let k = 0; k < n; k++) {
+    const cp = dv.getUint32(spa.fc + k * 4, true);
+    const f = spa.fc + (n + 1) * 4 + k * 26;
+    const c = bySpid.get(dv.getUint32(f, true));
+    if (!c) continue;
+    const raw = new Uint8Array(26 + c.length);
+    raw.set(table.subarray(f, f + 26), 0);
+    raw.set(c, 26);
+    out.set(cp, raw);
+  }
+  return out;
 }
 
 /** A source document's list definitions and font names, for the writer to carry them over. */
@@ -1155,8 +1271,9 @@ export function docToParts(bytes: Uint8Array): DocParts {
   const rmFc = fib.fc(FC.sttbfRMark);
   const rmAuthors = parseSttbStrings(table, rmFc.fc, rmFc.lcb);
   const floats = parseFloats(wd, table, fib);
+  const shapes = parseShapes(table, fib);
   return {
-    body: buildHtml(text, cpToFc, charSpans, paraSpans, refMap, cmtRefMap, imageAt, rmAuthors, sectionBreaks, textboxes, { mathml: equationMathml, present: !!eqNative }, floats, docLists, bookmarks, cmtRanges),
+    body: buildHtml(text, cpToFc, charSpans, paraSpans, refMap, cmtRefMap, imageAt, rmAuthors, sectionBreaks, textboxes, { mathml: equationMathml, present: !!eqNative }, floats, docLists, bookmarks, cmtRanges, dataStream, shapes),
     page,
     notes: notes.length ? notes : undefined,
     comments: comments.length ? comments : undefined,
@@ -1195,16 +1312,19 @@ function fieldSwitches(instr: string): string {
 // The kind of a field from its instruction: a live field the engine fills (PAGE / NUMPAGES),
 // a table of contents, or null (its result text is shown as-is).
 
-function fieldKind(instr: string): "PAGE" | "NUMPAGES" | "TOC" | "DATE" | "TIME" | "AUTHOR" | "FILENAME" | null {
+// Document-information fields kept live with their cached snapshot, like DATE/TIME.
+const INFO_FIELDS = ["DATE", "TIME", "AUTHOR", "FILENAME", "CREATEDATE", "SAVEDATE", "PRINTDATE", "EDITTIME", "REVNUM", "NUMWORDS", "NUMCHARS", "FILESIZE", "TITLE", "SUBJECT", "KEYWORDS", "COMMENTS", "LASTSAVEDBY"] as const;
+type InfoField = (typeof INFO_FIELDS)[number];
+function fieldKind(instr: string): "PAGE" | "NUMPAGES" | "TOC" | InfoField | null {
   const t = instr.trim().toUpperCase();
-  for (const k of ["PAGE", "NUMPAGES", "TOC", "DATE", "TIME", "AUTHOR", "FILENAME"] as const)
+  for (const k of ["PAGE", "NUMPAGES", "TOC", ...INFO_FIELDS] as const)
     if (new RegExp(`^${k}(\\s|$|\\\\)`).test(t)) return k;
   return null;
 }
 // True for the information fields whose cached snapshot is kept inside a live docx-field span
 // (matching the docx/odt readers), vs PAGE/NUMPAGES/TOC whose value the engine recomputes.
-function isInfoField(k: string | null): k is "DATE" | "TIME" | "AUTHOR" | "FILENAME" {
-  return k === "DATE" || k === "TIME" || k === "AUTHOR" || k === "FILENAME";
+function isInfoField(k: string | null): k is InfoField {
+  return (INFO_FIELDS as readonly string[]).includes(k ?? "");
 }
 
 function runStyle(p: CharProps | undefined, isHeading = false): string {
@@ -1240,6 +1360,8 @@ function buildHtml(
   docLists: DocLists | null = null,
   bookmarks: { starts: Map<number, string[]>; ends: Map<number, string[]> } = { starts: new Map(), ends: new Map() },
   cmtRanges: { open: Map<number, string>; close: Map<number, string> } = { open: new Map(), close: new Map() },
+  dataStream?: Uint8Array,
+  shapes: Map<number, Uint8Array> = new Map(),
 ): string {
   const blocks: Block[] = [];
   const numberer = docLists ? new ListNumberer(docLists) : null;
@@ -1266,6 +1388,18 @@ function buildHtml(
   let anchorOpen = false; // an <a> from a HYPERLINK field is open
   let fieldClose = ""; // HTML to append at the field end (e.g. "</a>" or "</span>")
   let suppressResult = false; // skip the field result text (a live field span replaces it)
+  let tocLead = "";
+  let instrPicCp = -1;
+  // A dropdown / checkbox form field: its shown state, with its data kept for the writer.
+  const formField = (): boolean => {
+    const k = /^\s*(FORMDROPDOWN|FORMCHECKBOX)\b/i.exec(instr)?.[1]?.toUpperCase();
+    if (!k || instrPicCp < 0) return false;
+    const off = lookup(charSpans, cpToFc(instrPicCp))?.picOffset;
+    const ff = off != null ? parseFormField(dataStream, off) : null;
+    if (!ff) return false;
+    runHtml += `<span class="doc-formfield" data-ff-kind="${k}" data-ff="${bytesToBase64(ff.raw)}" contenteditable="false">${esc(ff.display)}</span>`;
+    return true;
+  };
   let pendingToc = false; // inside a TOC field's result (emit an empty toc div; engine rebuilds it)
   let pendingEmbed = false; // inside an EMBED field wrapping an equation OLE object
   let swallowNextPara = false; // drop the para mark that terminates the last TOC entry
@@ -1287,6 +1421,18 @@ function buildHtml(
   let tableRowShd: (string | null)[][] = []; // per-row, per-cell background colour (parallel to tableRows)
   let rowCells: string[] = [];
   let cellParas: string[] = []; // finished paragraphs of the current cell
+  // Tables nested in a cell: nest[k] is the open table at depth k + 2.
+  const nest: { rows: string[][]; cells: string[]; paras: string[] }[] = [];
+  const closeNested = (depth: number): void => {
+    while (nest.length > depth - 1) {
+      const n = nest.pop()!;
+      if (n.paras.length) n.cells.push(n.paras.join(""));
+      if (n.cells.length) n.rows.push(n.cells);
+      const td = (c: string) => `<td style="border:1px solid #999;padding:2px 6px">${c || "<br>"}</td>`;
+      const html = `<table style="border-collapse:collapse">${n.rows.map((r) => `<tr>${r.map(td).join("")}</tr>`).join("")}</table>`;
+      (nest.length ? nest[nest.length - 1].paras : cellParas).push(html);
+    }
+  };
   const flushTable = (): void => {
     if (!tableRows.length) return;
     const row = (cells: string[], r: number): string => `<tr>${cells.map((c, i) => {
@@ -1333,8 +1479,28 @@ function buildHtml(
       const cellLabel = pp.ilfo && pp.ilfo > 0 && !pp.ttp ? numberer?.next(pp.ilfo, pp.ilvl ?? 0) : null;
       let pAttr = styles.filter((x) => x.startsWith("text-align")).map((x) => ` style="${x}"`).join("");
       if (cellLabel) {
-        pAttr += ` data-doc-ilfo="${pp.ilfo}" data-doc-ilvl="${pp.ilvl ?? 0}"`;
+        pAttr += ` data-doc-ilfo="${pp.ilfo}" data-doc-ilvl="${pp.ilvl ?? 0}"${numAttr(cellLabel)}`;
         runHtml = `<span class="doc-numlabel" contenteditable="false">${esc(cellLabel.text)}${cellLabel.follow === 2 ? "" : " "}</span>${runHtml}`;
+      }
+      const depth = Math.max(1, pp.itap ?? 1);
+      closeNested(depth);
+      if (depth > 1) {
+        while (nest.length < depth - 1) nest.push({ rows: [], cells: [], paras: [] });
+        const n = nest[depth - 2];
+        const pHtml = `<p${pAttr}>${runHtml || "<br>"}</p>`;
+        if (pp.innerTtp) {
+          if (runHtml || n.paras.length) n.cells.push(n.paras.join("") + (runHtml ? pHtml : ""));
+          n.rows.push(n.cells);
+          n.cells = [];
+          n.paras = [];
+        } else if (pp.innerCell) {
+          n.cells.push(n.paras.length || pAttr ? n.paras.join("") + pHtml : runHtml);
+          n.paras = [];
+        } else n.paras.push(pHtml);
+        runHtml = "";
+        curStyle = null;
+        curHeading = headingAt(cp + 1);
+        return;
       }
       // A cell of several paragraphs (or a list one) holds a <p> per paragraph; a plain one stays inline.
       const cellHtml = (): string => {
@@ -1369,7 +1535,7 @@ function buildHtml(
     const label = pp?.ilfo && pp.ilfo > 0 && !pp.inTable ? numberer?.next(pp.ilfo, pp.ilvl ?? 0) : null;
     if (label && pp?.ilfo) {
       const ilvl = pp.ilvl ?? 0;
-      listAttr = ` data-doc-ilfo="${pp.ilfo}" data-doc-ilvl="${ilvl}"`;
+      listAttr = ` data-doc-ilfo="${pp.ilfo}" data-doc-ilvl="${ilvl}"${numAttr(label)}`;
       if (curHeading >= 1) runHtml = `<span class="doc-numlabel" contenteditable="false">${esc(label.text)}${label.follow === 2 ? "" : " "}</span>${runHtml}`;
       else {
         list = { ordered: label.ordered, label: label.text + (label.follow === 2 ? "" : " "), ilfo: pp.ilfo };
@@ -1425,6 +1591,7 @@ function buildHtml(
       flushRun();
       inInstr = true;
       instr = "";
+      instrPicCp = -1;
       fieldClose = "";
       suppressResult = false;
       continue;
@@ -1435,7 +1602,9 @@ function buildHtml(
       const url = m && (m[1] || m[2]);
       const kind = fieldKind(instr);
       flushRun();
-      if (url) {
+      if (formField()) {
+        suppressResult = true; // its result is only placeholder spaces
+      } else if (url) {
         runHtml += `<a href="${esc(url).replace(/"/g, "&quot;")}">`;
         anchorOpen = true;
       } else if (kind === "PAGE" || kind === "NUMPAGES") {
@@ -1452,6 +1621,8 @@ function buildHtml(
         // so we emit an empty toc div and drop the cached entries (and their para marks).
         suppressResult = true;
         pendingToc = true;
+        flushRun();
+        tocLead = runHtml; // text before the field in its paragraph (e.g. a "Contents" title)
       } else if (equation.present && /^\s*EMBED\b/i.test(instr)) {
         // An embedded OLE object; when the file carries an Equation Native stream we treat it as
         // the equation and replace the 0x01 placeholder char (suppressed) with recovered MathML.
@@ -1473,6 +1644,12 @@ function buildHtml(
         // Discard the (empty) first-TOC-paragraph accumulation and emit the toc div as its own
         // block; the last entry's own paragraph mark is swallowed so it adds no empty <p>.
         curText = ""; runHtml = ""; curStyle = null;
+        // A title sharing the TOC's first paragraph keeps its own paragraph, and its page break.
+        const brk = '<span class="docx-pagebreak" contenteditable="false" data-docx-pagebreak="manual"></span>';
+        const title = tocLead.split(brk).join("");
+        if (title.replace(/<[^>]+>/g, "").trim()) blocks.push({ tag: "p", attr: "", inner: title });
+        if (title !== tocLead) blocks.push({ tag: "p", attr: "", inner: brk });
+        tocLead = "";
         blocks.push({ tag: "div", attr: ' class="docx-field-toc"', inner: "" });
         pendingToc = false;
         suppressResult = false;
@@ -1482,6 +1659,7 @@ function buildHtml(
       }
       flushRun();
       if (anchorOpen) { runHtml += "</a>"; anchorOpen = false; }
+      else if (inInstr && formField()) { /* shown from its data */ }
       else if (inInstr) {
         // A field with no separator (e.g. ruby, stored as an EQ field with no result).
         const ruby = rubyFromEq(instr);
@@ -1494,6 +1672,7 @@ function buildHtml(
       continue;
     }
     if (inInstr) {
+      if (c === 0x01) instrPicCp = cp; // a form field's data anchor
       instr += text[cp];
       continue;
     }
@@ -1567,6 +1746,13 @@ function buildHtml(
         // paragraph at least tall enough to contain it so following content flows below, not over it.
         if (f.reserve) paraFloatReserve = Math.max(paraFloatReserve, f.dy + f.h);
       }
+      // A plain drawn shape: kept as an invisible marker that carries it back on save.
+      const shape = shapes.get(cp);
+      if (shape && !injected) {
+        flushRun();
+        runHtml += `<span class="doc-shape" data-doc-shape="${bytesToBase64(shape)}" contenteditable="false"></span>`;
+        continue;
+      }
       // No floating image placed here: pair the anchor with the next textbox story (placed after
       // this paragraph). A deduped float still falls through to its textbox, which shows the image.
       if (!injected && textboxIdx < textboxes.length) pendingTextboxes.push(textboxes[textboxIdx++]);
@@ -1616,6 +1802,13 @@ function listMarker(inner: string): { kind: "ul" | "ol"; rest: string } | null {
   if (BULLET_RE.test(inner)) return { kind: "ul", rest: plain };
   if (NUMBER_RE.test(inner)) return { kind: "ol", rest: plain };
   return null;
+}
+
+// The label template the editor renumbers from, the follow space included.
+function numAttr(label: ListLabel): string {
+  if (!label.spec) return "";
+  const t = label.follow === 2 ? label.spec.t : [...label.spec.t, " "];
+  return ` data-rdoc-num="${JSON.stringify({ ...label.spec, t }).replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;")}"`;
 }
 
 interface Block {

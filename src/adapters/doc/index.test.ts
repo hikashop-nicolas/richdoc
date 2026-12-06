@@ -4,7 +4,7 @@ import type { Note } from "../../core/types";
 import { isCfb, readCfb, writeCfb } from "./cfb";
 import { FC, parseFib, parsePieceTable, readPieceText } from "./fib";
 import { docToHtml, docToParts, parseSepx } from "./read";
-import { EQUATION_DOC_GZ_B64, TEXTBOX_DOC_GZ_B64 } from "./textbox.fixture";
+import { EQUATION_DOC_GZ_B64, HEADER_TEXTBOX_DOC_GZ_B64, SHAPE_DOC_GZ_B64, TEXTBOX_DOC_GZ_B64 } from "./textbox.fixture";
 import { htmlToDoc } from "./write";
 import { createDocAdapter } from "./index";
 
@@ -175,7 +175,7 @@ describe("doc write -> read round trip", () => {
     const row = /<tr>(.*?)<\/tr>/.exec(html)![1]!;
     expect(row.match(/<td/g)!.length).toBe(3);
     expect(row).toMatch(/<td[^>]*><p>one<\/p><p>two<\/p><\/td>/);
-    expect(row).toMatch(/<p data-doc-ilfo="\d+" data-doc-ilvl="0"><span class="doc-numlabel"[^>]*>1\. <\/span>a<\/p><p [^>]*><span [^>]*>2\. <\/span>b<\/p>/);
+    expect(row).toMatch(/<p data-doc-ilfo="\d+" data-doc-ilvl="0"[^>]*><span class="doc-numlabel"[^>]*>1\. <\/span>a<\/p><p [^>]*><span [^>]*>2\. <\/span>b<\/p>/);
   });
 
   it("writes a Dop, keeping the edited file's note numbering", () => {
@@ -221,6 +221,30 @@ describe("doc write -> read round trip", () => {
   it("keeps the paragraphs of a text box apart", () => {
     const html = docToHtml(htmlToDoc('<p>x</p><div class="docx-textbox"><p>one</p><p>two</p></div>'));
     expect(html).toMatch(/<p>one<\/p><p>two<\/p>/);
+  });
+
+  it("keeps a title that shares the table of contents' first paragraph", () => {
+    const toc = '<div class="docx-field-toc"><div class="docx-field-toc-row toc-h1"><span class="docx-field-toc-text">Alpha</span><span class="docx-field-toc-page">2</span></div></div>';
+    const s = readCfb(htmlToDoc(`<p>MYTITLE</p>${toc}<h1>Alpha</h1>`));
+    // Turn the title's paragraph mark into a page break, so the TOC field starts in its paragraph.
+    const wd = s.get("WordDocument")!.slice();
+    const at = new TextDecoder("utf-16le").decode(wd).indexOf("MYTITLE\r") * 2 + 14;
+    wd[at] = 0x0c;
+    const html = docToHtml(writeCfb([...s].map(([name, data]) => ({ name, data: name === "WordDocument" ? wd : data }))));
+    expect(html).toMatch(/<p>MYTITLE<\/p><p><span class="docx-pagebreak"[^>]*><\/span><\/p><div class="docx-field-toc">/);
+  });
+
+  it("keeps a legacy dropdown form field and its chosen entry", () => {
+    // NilPICFAndBinData { lcb, cbHeader 0x44, 62 bytes } + FFData for a dropdown on entry 1.
+    const u16 = (n: number) => [n & 0xff, n >> 8];
+    const xstz = (t: string) => [...u16(t.length), ...[...t].flatMap((c) => u16(c.charCodeAt(0))), 0, 0];
+    const ff = [0xff, 0xff, 0xff, 0xff, ...u16(2 | (1 << 2)), 0, 0, 0, 0, ...xstz("Drop"), ...u16(0), ...[0, 0, 0, 0, 0].flatMap(() => xstz("")),
+      0xff, 0xff, ...u16(2), 0, 0, ...["fifi", "riri"].flatMap((t) => [...u16(t.length), ...[...t].flatMap((c) => u16(c.charCodeAt(0)))])];
+    const total = 68 + ff.length;
+    const raw = new Uint8Array([total & 0xff, total >> 8, 0, 0, 0x44, 0, ...new Array(62).fill(0), ...ff]);
+    const span = `<span class="doc-formfield" data-ff-kind="FORMDROPDOWN" data-ff="${btoa(String.fromCharCode(...raw))}" contenteditable="false">riri</span>`;
+    const html = docToHtml(htmlToDoc(`<p>Duck: ${span}</p>`));
+    expect(html).toMatch(/<span class="doc-formfield" data-ff-kind="FORMDROPDOWN" data-ff="[^"]+" contenteditable="false">riri<\/span>/);
   });
 
   it("preserves table cell shading (sprmTDefTableShd)", () => {
@@ -428,6 +452,39 @@ describe("doc write -> read round trip", () => {
     const parts = docToParts(htmlToDoc(body, page as unknown as Parameters<typeof htmlToDoc>[1]));
     expect(parts.page?.widthPx).toBe(1123); // last section = landscape
     expect(parts.body).toMatch(/data-rdoc-secbreak="[^"]*&quot;w&quot;:794/); // first section = portrait
+  });
+
+  it("carries a plain floating shape back on save with its anchor and position", () => {
+    const bytes = gunzipSync(Uint8Array.from(atob(SHAPE_DOC_GZ_B64), (c) => c.charCodeAt(0)));
+    const shapeOf = (html: string) => /data-doc-shape="([^"]+)"/.exec(html)?.[1];
+    const body = docToParts(bytes).body;
+    const raw = shapeOf(body);
+    expect(raw).toBeTruthy();
+    const again = docToParts(htmlToDoc(body)).body;
+    expect(again).toMatch(/^<p><span class="doc-shape"[^>]*><\/span>Shape anchor\.<\/p>/);
+    // The FSPA rectangle and wrap flags (bytes 4..22) come back as stored.
+    const rect = (b64: string) => atob(b64).slice(4, 22);
+    expect(rect(shapeOf(again)!)).toBe(rect(raw!));
+  });
+
+  it("keeps a table nested inside a cell", () => {
+    const html = docToHtml(htmlToDoc('<table><tr><td>A</td><td><p>before</p><table><tr><td>N1</td><td>N2</td></tr><tr><td>N3</td><td>N4</td></tr></table></td></tr><tr><td>C</td><td>D</td></tr></table><p>after</p>'));
+    const plain = html.replace(/ style="[^"]*"/g, "");
+    expect(plain).toContain("<td><p>before</p><table><tr><td>N1</td><td>N2</td></tr><tr><td>N3</td><td>N4</td></tr></table><p><br></p></td>");
+    expect(plain).toContain("<tr><td>C</td><td>D</td></tr></table><p>after</p>");
+  });
+
+  it("reads a text box anchored in the header and keeps it on save", () => {
+    const bytes = gunzipSync(Uint8Array.from(atob(HEADER_TEXTBOX_DOC_GZ_B64), (c) => c.charCodeAt(0)));
+    const parts = docToParts(bytes);
+    expect(parts.header).toMatch(/Header line\.<\/p><div class="docx-textbox"><p>Header box GAMMA\.<\/p><\/div>/);
+    const again = docToParts(htmlToDoc(parts.body, parts.page, undefined, undefined, { header: parts.header, footer: parts.footer }));
+    expect(again.header).toContain("Header box GAMMA.");
+  });
+
+  it("keeps a document-information field inside a text box live", () => {
+    const html = docToHtml(htmlToDoc('<p>x</p><div class="docx-textbox"><p>Edited: <span class="docx-field" data-field="EDITTIME" contenteditable="false">2</span></p></div>'));
+    expect(html).toMatch(/<span class="docx-field" data-field="EDITTIME"[^>]*>2<\/span>/);
   });
 
   it("reads text boxes and places them after their anchor paragraph", () => {

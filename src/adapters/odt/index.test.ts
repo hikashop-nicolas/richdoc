@@ -1318,6 +1318,11 @@ describe("odt info fields (date / author / file name)", () => {
     expect(xml).toMatch(/<text:file-name[^>]*text:display="name-and-extension"/);
     expect(xml).toContain("Jane"); // the cached snapshot survives
   });
+
+  it("keeps the cached text of a field it has no odt element for", () => {
+    const body = '<p>Edited <span class="docx-field" data-field="EDITTIME" contenteditable="false">42</span> min</p>';
+    expect(odtToHtml(htmlToOdt(body, makeOdt()))).toContain("Edited 42 min");
+  });
 });
 
 describe("odt preserve-by-default (unmodeled style content survives saves)", () => {
