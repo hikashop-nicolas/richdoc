@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { readCfb, readCfbStorage, writeCfb } from "./cfb";
 import { docToParts, extractImageHtml } from "./read";
 import { htmlToDoc } from "./write";
-import { DRAWN_SHAPES_DOC_GZ_B64, PICTURES_DOC_GZ_B64 } from "./objects.fixture";
+import { DRAWN_SHAPES_DOC_GZ_B64, GROUP_SHAPES_DOC_GZ_B64, PICTURES_DOC_GZ_B64 } from "./objects.fixture";
 import { EQUATION_DOC_GZ_B64 } from "./textbox.fixture";
 
 const gunzip = (b64: string) => gunzipSync(Uint8Array.from(atob(b64), (c) => c.charCodeAt(0)));
@@ -120,7 +120,7 @@ describe("doc vector shapes", () => {
     expect(shapes.length).toBe(2);
     const [rect, line] = shapes;
     // 1cm, 0.5cm from the anchor; 3cm x 2cm.
-    expect(rect[2]).toMatch(/^left:37\.8px;top:18\.87px;width:113\.33px;height:75\.53px/);
+    expect(rect[2]).toMatch(/^left:0;top:0;width:113\.33px;height:75\.53px;transform:translate\(37\.8px,18\.87px\)/);
     expect(rect[3]).toMatch(/<path d="M0,0 L113\.33,0 L113\.33,75\.53 L0,75\.53 Z" fill="#ff0000" stroke="#0000ff"/);
     expect(line[3]).toContain('stroke="#00aa00"');
     expect(line[3]).toMatch(/data-head|fill="#00aa00" stroke="none"/); // the end arrowhead
@@ -128,6 +128,30 @@ describe("doc vector shapes", () => {
     const again = docToParts(htmlToDoc(body)).body;
     // Written back, the shapes read and draw the same (shape ids are renumbered on write).
     expect([...again.matchAll(/<span class="doc-shape"[^>]*>(<svg.*?<\/svg>)<\/span>/g)].map((m) => m[1])).toEqual(shapes.map((m) => /<svg.*<\/svg>/.exec(m[0])![0]));
+  });
+});
+
+describe("doc grouped and page-placed shapes", () => {
+  const bytes = gunzip(GROUP_SHAPES_DOC_GZ_B64);
+  const shapeIn = (html: string, text: string) => new RegExp(`<span class="doc-shape" data-doc-shape="([^"]+)" contenteditable="false">(<svg(?:(?!</svg>).)*</svg>)</span>${text}`).exec(html);
+
+  it("carries a group of shapes on save and draws each member in the group's frame", () => {
+    const body = docToParts(bytes).body;
+    const m = shapeIn(body, "Group here\\.");
+    expect(m).toBeTruthy();
+    expect(atob(m![1]).charCodeAt(26 + 2)).toBe(0x03); // an F003 group container
+    expect(m![2]).toMatch(/fill="#00ff00"/);
+    expect(m![2]).toMatch(/<g transform="translate\(113\.4,0\)"><path d="M0,37\.73 C[^"]*" fill="#ff0000"/); // the ellipse, 3cm right of the rectangle
+    const again = docToParts(htmlToDoc(body)).body;
+    expect(shapeIn(again, "Group here\\.")?.[2]).toBe(m![2]);
+  });
+
+  it("brings a page-relative position to the anchor paragraph through the margins", () => {
+    const p = docToParts(bytes);
+    const m = shapeIn(p.body, "Page shape\\.")!;
+    const x = 6803 / 15 - p.page!.margin.left, y = 11339 / 15 - p.page!.margin.top;
+    const r = (n: number) => String(Math.round(n * 100) / 100);
+    expect(m[2]).toContain(`style="left:0;top:0;width:75.53px;height:37.73px;transform:translate(${r(x)}px,${r(y)}px)"`);
   });
 });
 

@@ -1164,12 +1164,12 @@ function parseShapes(table: Uint8Array, fib: ReturnType<typeof parseFib>): Map<n
     }
     return -1;
   };
-  // A shape is plain when nothing in it points at a picture, text or embedded object.
+  // A shape (or group of shapes) is plain when nothing in it points at a picture, text or embedded object.
   const plain = (o: number, e: number): boolean => {
     for (let q = o; q + 8 <= e;) {
       const r = rec(q);
       if (q + 8 + r.len > e) return false;
-      if (r.type === 0xf00d || r.type === 0xf00f) return false; // client textbox / child anchor of a textbox
+      if (r.type === 0xf00d) return false; // client textbox
       if (r.type === 0xf00b || r.type === 0xf122) {
         const n = (dv.getUint16(q, true) >> 4) & 0xfff;
         for (let k = 0; k < n; k++) {
@@ -1369,6 +1369,11 @@ export function docToParts(bytes: Uint8Array): DocParts {
   const rmAuthors = parseSttbStrings(table, rmFc.fc, rmFc.lcb);
   const floats = parseFloats(wd, table, fib);
   const shapes = parseShapes(table, fib);
+  // Shapes are placed from their anchor paragraph; page-relative offsets go through its section's margins.
+  const drawShape = (raw: Uint8Array, cp: number): string | null => {
+    const g = (sections.find((sec) => cp < sec.endCp) ?? sections[sections.length - 1])?.geom ?? page;
+    return docShapeSvg(raw, { marginLeft: g?.margin.left ?? 0, marginTop: g?.margin.top ?? 0 });
+  };
   // An embedded object's own equation (MTEF in its ObjectPool storage), as MathML.
   const oleMath = (id: number): string | null => {
     const st = cfb.has("Equation Native") ? readCfbStorage(bytes, ["ObjectPool", `_${id}`]) : null;
@@ -1376,7 +1381,7 @@ export function docToParts(bytes: Uint8Array): DocParts {
     return eq ? mtefToMathml(eq.data) : null;
   };
   return {
-    body: buildHtml(text, cpToFc, charSpans, paraSpans, refMap, cmtRefMap, imageAt, rmAuthors, sectionBreaks, textboxes, { mathml: equationMathml, present: !!eqNative }, floats, docLists, bookmarks, cmtRanges, dataStream, shapes, oleMath),
+    body: buildHtml(text, cpToFc, charSpans, paraSpans, refMap, cmtRefMap, imageAt, rmAuthors, sectionBreaks, textboxes, { mathml: equationMathml, present: !!eqNative }, floats, docLists, bookmarks, cmtRanges, dataStream, shapes, oleMath, drawShape),
     page,
     notes: notes.length ? notes : undefined,
     comments: comments.length ? comments : undefined,
@@ -1466,7 +1471,9 @@ function buildHtml(
   dataStream?: Uint8Array,
   shapes: Map<number, Uint8Array> = new Map(),
   oleMath: (id: number) => string | null = () => null,
+  drawShape: (raw: Uint8Array, cp: number) => string | null = (raw) => docShapeSvg(raw),
 ): string {
+  let inShapeResult = false; // in a SHAPE field's result: its 0x01 fallback picture shows the drawing
   const blocks: Block[] = [];
   // An embedded OLE object (EMBED field whose separator is marked fOle2): its preview PICFs.
   let pendingOle: { instr: string; id: number; pics: PicInfo[] } | null = null;
@@ -1717,6 +1724,7 @@ function buildHtml(
       const url = m && (m[1] || m[2]);
       const kind = fieldKind(instr);
       flushRun();
+      inShapeResult = /^\s*SHAPE\b/i.test(instr);
       const sepProps = lookup(charSpans, cpToFc(cp));
       if (sepProps?.ole && sepProps.picOffset !== undefined && /^\s*EMBED\b/i.test(instr)) {
         pendingOle = { instr, id: sepProps.picOffset >>> 0, pics: [] };
@@ -1751,6 +1759,7 @@ function buildHtml(
       continue;
     }
     if (c === FIELD_END) {
+      inShapeResult = false;
       if (pendingOle && !inInstr) {
         flushRun();
         runHtml += emitOle(pendingOle);
@@ -1886,10 +1895,10 @@ function buildHtml(
         if (f.reserve) paraFloatReserve = Math.max(paraFloatReserve, f.dy + f.h);
       }
       // A plain drawn shape: kept as an invisible marker that carries it back on save.
-      const shape = shapes.get(cp);
+      const shape = inShapeResult ? undefined : shapes.get(cp);
       if (shape && !injected) {
         flushRun();
-        const drawn = docShapeSvg(shape); // drawn read-only from its type, fill, line and position
+        const drawn = drawShape(shape, cp); // drawn read-only from its type, fill, line and position
         runHtml += `<span class="doc-shape" data-doc-shape="${bytesToBase64(shape)}" contenteditable="false">${drawn ?? ""}</span>`;
         if (drawn) paraHasFloat = true;
         continue;

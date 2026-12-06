@@ -51,3 +51,30 @@ export const DRAWN_SHAPES_DOC_GZ_B64 =
   "n3cmtT1O5nsGay/Vm/Csu1Z7VlZkI9//sZ2T3yGk6iMfbLdb+xxBuQ83SZ00QGPp7w/Bq9Z+ejyN92pj1/dZOmXOkql4MDqPq6cx" +
   "vpaw01BNPcicBjLWIVeNn877P9b1HfWPHU7qptOwP++Esu+PIQqGr78xsXZT15YKjM97MlvSuH7eg3pf1fvkWEPUgnJQahKScWhX" +
   "ijG+i1begdrpswtY+05m1JkZbJecC+Npxr+4qfevzlVXnp4/6jLw/2O0siP2N3/w1JMAJAAA";
+
+// A LibreOffice-built .doc with a group (a green rectangle and a red ellipse, "Group here.") and a
+// rectangle placed 12cm / 20cm from the page edges ("Page shape.").
+export const GROUP_SHAPES_DOC_GZ_B64 =
+  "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";
