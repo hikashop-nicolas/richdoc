@@ -5,6 +5,8 @@ import { B64, b64 } from "./templates";
 import type { Note, PageGeometry } from "../../core/types";
 import { blocksFromBody } from "../docx/shapes";
 import { buildShapeRaw } from "./shape-records";
+import { splitRaw } from "./shape-html";
+import { readShape } from "./shapes";
 import { defaultLevel, isStyledTree, nfcOf, treeLevels, type LevelSpec } from "../../core/liststyle";
 
 // A comment reduced to what the binary stores: an author name plus plain-text body.
@@ -257,11 +259,16 @@ const writeCtx: { ole: (id: number) => CfbStorage | null; used: Set<number>; hea
 // story with it. Untouched, it keeps its source bytes; edited or new, its records are rebuilt.
 function shapeRuns(el: HTMLElement, f: Fmt): Run[] {
   const body = el.querySelector<HTMLElement>(":scope > .docx-shape-box > .docx-shape-body");
-  const hasText = !!body && writeCtx.storyDepth === 0;
   const dirty = el.getAttribute("data-shape-dirty") ?? "";
   const src = el.getAttribute("data-doc-shape");
-  const keep = !!src && !el.hasAttribute("data-shape-new") && !/\b(look|pos|wrap|adj)\b/.test(dirty);
-  const shape = keep ? b64Bytes(src!) : buildShapeRaw(el, { colW: writeCtx.colW }, hasText);
+  const srcRaw = src ? b64Bytes(src) : undefined;
+  const parts = srcRaw ? splitRaw(srcRaw) : null;
+  const srcText = !!parts && !!readShape(parts.c)?.props.has(0x0080);
+  // An empty body on a shape that had no text (or a new drawn shape) stores no text box.
+  const empty = !!body && !(body.textContent ?? "").trim() && !body.querySelector("img");
+  const hasText = !!body && writeCtx.storyDepth === 0 && !(empty && (src ? !srcText : el.hasAttribute("data-shape-prst")));
+  const keep = !!src && !el.hasAttribute("data-shape-new") && !/\b(look|pos|wrap|adj)\b/.test(dirty) && (!parts || hasText === srcText);
+  const shape = keep ? srcRaw! : buildShapeRaw(el, { colW: writeCtx.colW }, hasText);
   if (!shape) return [];
   if (/\bz\b/.test(dirty)) writeCtx.reorder = true;
   let txbx: Para[][] | undefined;

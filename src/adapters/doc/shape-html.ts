@@ -99,14 +99,15 @@ export function docShapeHtml(raw: Uint8Array, o: DocShapeOpts): string | null {
   if (rot) css.push(`transform:rotate(${r2(rot)}deg)`);
 
   let body = "";
-  if (o.text !== undefined) {
+  // A shape read without text still gets an (empty) body, so text can be typed into it.
+  if (o.text !== undefined || !isLine) {
     // Insets (EMU; Word's defaults 0.1" across, 0.05" down) and the text's vertical anchor.
     const ins = (id: number, d: number) => r2((s.props.get(id) ?? d) / 9525);
     const bcss = [`padding:${ins(0x82, 45720)}px ${ins(0x83, 91440)}px ${ins(0x84, 45720)}px ${ins(0x81, 91440)}px`];
     const anchor = s.props.get(0x87) ?? 0;
     if (anchor === 1 || anchor === 4 || anchor === 6 || anchor === 8) bcss.push("justify-content:center");
     else if (anchor === 2 || anchor === 5 || anchor === 7 || anchor === 9) bcss.push("justify-content:flex-end");
-    body = `<span class="docx-shape-body" contenteditable="true" style="${bcss.join(";")}">${inlineBlocks(o.text) || '<span class="docx-tb-p"><br></span>'}</span>`;
+    body = `<span class="docx-shape-body" contenteditable="true" style="${bcss.join(";")}">${inlineBlocks(o.text ?? "") || `<span class="docx-tb-p"${isBox ? "" : ' style="text-align:center"'}><br></span>`}</span>`;
   }
 
   const attrs: string[] = [`data-doc-shape="${bytesToBase64(raw)}"`];

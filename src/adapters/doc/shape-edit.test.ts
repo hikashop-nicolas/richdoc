@@ -233,3 +233,25 @@ describe("doc shape client records", () => {
     expect(recTypes(shapesOf(d)[0]!)).toEqual(expect.arrayContaining([0xf010, 0xf00d]));
   });
 });
+
+describe("doc shape text", () => {
+  it("gives a read shape without text an empty body that saves no text box while it stays empty", () => {
+    const { before, after } = edit(bytes, () => {});
+    const rect = shapesOf(before)[0]!;
+    expect(rect.querySelector(".docx-shape-body")?.textContent).toBe("");
+    expect(noIds(rawOf(shapesOf(after)[0]!))).toBe(noIds(rawOf(rect)));
+    expect(shapesOf(before)[1]!.querySelector(".docx-shape-body")).toBeNull(); // a line takes no text
+  });
+
+  it("writes text typed into a shape that had none, keeping its type", () => {
+    const { after } = edit(bytes, (d) => {
+      const rect = shapesOf(d)[0]!;
+      rect.querySelector(".docx-tb-p")!.textContent = "Typed in";
+      rect.setAttribute("data-shape-dirty", "text");
+    });
+    const rect = shapesOf(after)[0]!;
+    expect(rect.getAttribute("data-shape-prst")).toBe("rect");
+    expect(rect.querySelector(".docx-shape-body")!.textContent).toBe("Typed in");
+    expect(after.textContent).toContain("Rectangle here.");
+  });
+});

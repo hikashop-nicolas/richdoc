@@ -170,7 +170,7 @@ describe("doc grouped and page-placed shapes", () => {
 
   it("takes a wrapped page-relative shape's alignment from its place in the text column", () => {
     const body = docToParts(bytes).body;
-    expect(body).toMatch(/<span class="docx-shape"[^>]*data-shape-wrap="topbottom" data-shape-align="center"[^>]*><span class="docx-shape-box" style="width:75\.53px;height:37\.73px;background-color:#ffcc00[^"]*"><\/span><\/span>Page shape\./);
+    expect(body).toMatch(/<span class="docx-shape"[^>]*data-shape-wrap="topbottom" data-shape-align="center"[^>]*><span class="docx-shape-box" style="width:75\.53px;height:37\.73px;background-color:#ffcc00[^"]*"><span class="docx-shape-body"[^>]*><span class="docx-tb-p"[^>]*><br><\/span><\/span><\/span><\/span>Page shape\./);
   });
 });
 
