@@ -279,6 +279,8 @@ const dict: Dict = {
   shapeWidthCm: "너비(cm)",
   shapeHeightCm: "높이(cm)",
   shapeDelete: "도형 삭제",
+  shapeResize: "도형 크기 조정",
+  shapeType: "도형 종류",
   shapeMove: "끌어서 도형 이동",
   shapeGroupLines: "선",
   shapeGroupBasic: "기본 도형",

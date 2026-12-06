@@ -431,7 +431,106 @@ export function setupShapeEdit(deps: ShapeEditDeps) {
       h.style.top = `${fr!.top - wr.top + p.y * z}px`;
     });
     for (let i = pts.length; i < handleEls.length; i++) handleEls[i]!.hidden = true;
+    showResize();
   };
+
+  // Resize handles: the selected shape's corners and sides, dragged (or focused and moved with
+  // the arrow keys) to size it. A shape in the text flow grows right and down only.
+  const DIRS = ["nw", "n", "ne", "e", "se", "s", "sw", "w"] as const;
+  type Dir = (typeof DIRS)[number];
+  let rdrag: { dir: Dir; id: number; x0: number; y0: number; w0: number; h0: number; pos?: { left: number; top: number }; moved: boolean } | null = null;
+  const turned = (s: HTMLElement) => /rotate\(\s*-?[1-9]/.test(boxOf(s)?.style.transform ?? "");
+  // Its size: as laid out, else as styled (before layout).
+  const sizeOf = (s: HTMLElement) => {
+    const lk = modelOf(s).get(s), b = boxOf(s);
+    return lk ? { w: lk.w || parseFloat(b?.style.width ?? "") || 0, h: lk.h || parseFloat(b?.style.height ?? "") || 0, fixed: !!lk.fixedSize } : undefined;
+  };
+  const dirsFor = (s: HTMLElement): Dir[] => {
+    const sz = sizeOf(s);
+    if (!sz || sz.fixed || turned(s)) return [];
+    const all: Dir[] = floating(s) ? [...DIRS] : ["e", "se", "s"];
+    return sz.h < 1 ? all.filter((d) => d === "e" || d === "w") : all; // a flat line: its ends only
+  };
+  /** Size the shape from a pull of (dx, dy) on a handle, from its size (and place) at the start. */
+  const resizeBy = (s: HTMLElement, dir: Dir, dx: number, dy: number, w0: number, h0: number, pos: { left: number; top: number } | undefined, ratio: boolean) => {
+    const sx = dir.includes("e") ? 1 : dir.includes("w") ? -1 : 0, sy = dir.includes("s") ? 1 : dir.includes("n") ? -1 : 0;
+    let w = sx ? Math.max(8, w0 + sx * dx) : w0, h = sy ? Math.max(h0 < 1 ? 0 : 8, h0 + sy * dy) : h0;
+    if (ratio && sx && sy && w0 > 0 && h0 > 0) { const k = Math.max(w / w0, h / h0); w = w0 * k; h = h0 * k; }
+    const m = modelOf(s);
+    m.set(s, { ...(sx ? { w } : {}), ...(sy && h ? { h } : {}) });
+    const el = m.posEl(s);
+    if (pos && el && (sx < 0 || sy < 0)) { setShapePos(el, Math.round(pos.left + (sx < 0 ? w0 - w : 0)), Math.round(pos.top + (sy < 0 ? h0 - h : 0))); m.moved(s); }
+    layout();
+    place();
+  };
+  const resized = (s: HTMLElement, dir: Dir) => {
+    markShapeDirty(s, "look");
+    if (floating(s) && (dir.includes("n") || dir.includes("w"))) markShapeDirty(s, "pos");
+    mark();
+    sync();
+  };
+  const resizeEls = new Map<Dir, HTMLElement>();
+  const startOf = (s: HTMLElement) => {
+    const sz = sizeOf(s) ?? { w: 0, h: 0 };
+    const el = floating(s) ? modelOf(s).posEl(s) : null;
+    return { w0: sz.w, h0: sz.h, pos: el ? shapePos(el) : undefined };
+  };
+  for (const dir of DIRS) {
+    const h = document.createElement("div");
+    h.className = `rdoc-shape-resize rdoc-shape-resize-${dir}`;
+    h.hidden = true;
+    h.tabIndex = 0;
+    h.setAttribute("role", "button");
+    h.title = t("shapeResize");
+    h.setAttribute("aria-label", t("shapeResize"));
+    h.addEventListener("keydown", (e) => {
+      if (!shape || !/^Arrow(Left|Right|Up|Down)$/.test(e.key)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const k = e.shiftKey ? 10 : 1;
+      const { w0, h0, pos } = startOf(shape);
+      resizeBy(shape, dir, e.key === "ArrowLeft" ? -k : e.key === "ArrowRight" ? k : 0, e.key === "ArrowUp" ? -k : e.key === "ArrowDown" ? k : 0, w0, h0, pos, false);
+      resized(shape, dir);
+    });
+    h.addEventListener("pointerdown", (e) => {
+      if (!shape || e.button !== 0) return;
+      e.preventDefault();
+      e.stopPropagation();
+      rdrag = { dir, id: e.pointerId, x0: e.clientX, y0: e.clientY, ...startOf(shape), moved: false };
+      try { h.setPointerCapture(e.pointerId); } catch { /* no pointer */ }
+    });
+    h.addEventListener("pointermove", (e) => {
+      if (!shape || !rdrag || rdrag.id !== e.pointerId) return;
+      const z = zoom();
+      rdrag.moved = true;
+      // Shift, or the size panel's lock, keeps the proportions on a corner.
+      resizeBy(shape, rdrag.dir, (e.clientX - rdrag.x0) / z, (e.clientY - rdrag.y0) / z, rdrag.w0, rdrag.h0, rdrag.pos, e.shiftKey || lock.getAttribute("aria-pressed") === "true");
+    });
+    const end = (e: PointerEvent) => {
+      if (!rdrag || rdrag.id !== e.pointerId) return;
+      const d = rdrag;
+      rdrag = null;
+      try { h.releasePointerCapture(e.pointerId); } catch { /* not captured */ }
+      if (d.moved && shape) resized(shape, d.dir);
+    };
+    h.addEventListener("pointerup", end);
+    h.addEventListener("pointercancel", end);
+    wrap.appendChild(h);
+    resizeEls.set(dir, h);
+  }
+  function showResize() {
+    const dirs = new Set(shape ? dirsFor(shape) : []);
+    const box = shape ? (shape.querySelector<HTMLElement>(":scope > .odt-shape-box, :scope > .docx-shape-box") ?? shape) : null;
+    const r = box?.getBoundingClientRect(), wr = wrap.getBoundingClientRect();
+    for (const [dir, h] of resizeEls) {
+      h.hidden = !dirs.has(dir) || !r;
+      if (h.hidden || !r) continue;
+      const x = dir.includes("w") ? r.left : dir.includes("e") ? r.right : (r.left + r.right) / 2;
+      const y = dir.includes("n") ? r.top : dir.includes("s") ? r.bottom : (r.top + r.bottom) / 2;
+      h.style.left = `${x - wr.left}px`;
+      h.style.top = `${y - wr.top}px`;
+    }
+  }
 
   const place = () => {
     showHandles();
@@ -658,7 +757,7 @@ export function setupShapeEdit(deps: ShapeEditDeps) {
   // Clicking in a shape selects it (the bar shows while its text is edited); elsewhere deselects.
   const onDown = (e: MouseEvent) => {
     const el = e.target as HTMLElement;
-    if (bar.contains(el) || pops.contains(el) || el.closest?.(".rdoc-shape-handle")) return;
+    if (bar.contains(el) || pops.contains(el) || el.closest?.(".rdoc-shape-handle, .rdoc-shape-resize")) return;
     // A click on a shape (its frame or its text) selects it; the text keeps the caret.
     const s = el.closest?.(SEL) as HTMLElement | null;
     select(s && inRegion(s) ? s : null);
@@ -717,6 +816,7 @@ export function setupShapeEdit(deps: ShapeEditDeps) {
     drag = null;
     bar.remove();
     for (const h of handleEls) h.remove();
+    for (const h of resizeEls.values()) h.remove();
     pops.teardown();
   };
   return { insert, select, layout, teardown };
