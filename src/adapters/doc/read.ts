@@ -666,6 +666,7 @@ function renderNoteBody(
   let skipLeadField = false; // drop a framed page-number field that leads the story (out of flow)
   let swallowTab = false; // drop the tab right after that framed field
   let fieldClose = ""; // close tag for an open info-field span (DATE/TIME/AUTHOR/FILENAME)
+  let pendingOle: PendingOle | null = null; // an embedded object field being read
   for (let cp = start; cp < end && cp < full.length; cp++) {
     const c = full.charCodeAt(cp);
     if (!leadStripped) {
@@ -687,7 +688,12 @@ function renderNoteBody(
     if (c === 0x14) {
       inFieldInstr = false;
       const k = fieldKind(instr);
-      if (skipLeadField) suppressResult = true; // the framed lead field: drop its result outright
+      const sep = lookup(charSpans, cpToFc(cp));
+      if (sep?.ole && sep.picOffset !== undefined && /^\s*EMBED\b/i.test(instr) && !skipLeadField) {
+        flushRun();
+        pendingOle = { instr, id: sep.picOffset >>> 0, pics: [] };
+        suppressResult = true;
+      } else if (skipLeadField) suppressResult = true; // the framed lead field: drop its result outright
       else if (k === "PAGE" || k === "NUMPAGES") { flushRun(); runHtml += `<span class="docx-field" data-field="${k}" contenteditable="false"></span>`; suppressResult = true; }
       else if (isInfoField(k)) {
         flushRun();
@@ -700,8 +706,16 @@ function renderNoteBody(
       } // keep the cached snapshot inside the span
       continue;
     }
+    if (c === 0x15 && pendingOle) { runHtml += oleHtml(pendingOle, oleCtx.math); pendingOle = null; suppressResult = false; continue; }
     if (c === 0x15) { flushRun(); runHtml += fieldClose; fieldClose = ""; suppressResult = false; if (skipLeadField) { skipLeadField = false; swallowTab = true; } continue; }
     if (inFieldInstr) { instr += full[cp]; continue; }
+    if (pendingOle && (c === PARA || c === 0x07)) { runHtml += oleHtml(pendingOle, oleCtx.math); pendingOle = null; suppressResult = false; }
+    if (pendingOle && c === 0x01) {
+      const off = lookup(charSpans, cpToFc(cp))?.picOffset;
+      const info = off !== undefined ? readPicf(oleCtx.data, off) : null;
+      if (info) pendingOle.pics.push(info);
+      continue;
+    }
     if (suppressResult) continue;
     if (c === 0x01) {
       // A picture char (e.g. an embedded Word.Picture in this story): render its raster blip.
@@ -1262,7 +1276,34 @@ export function docListSource(bytes: Uint8Array): ListSource | undefined {
   }
 }
 
+// An embedded OLE object (an EMBED field whose separator is marked fOle2) being read: its
+// instruction, ObjectPool id and preview PICFs.
+interface PendingOle { instr: string; id: number; pics: PicInfo[] }
+
+// An embedded object as a doc-ole span: an equation shows its MathML, anything else a labelled box.
+function oleHtml(o: PendingOle, oleMath: (id: number) => string | null): string {
+  const pic = o.pics[0];
+  const prog = o.instr.trim().split(/\s+/)[1] ?? "";
+  const attrs = `class="doc-ole" data-doc-ole="${o.id}" data-doc-ole-instr="${esc(o.instr).replace(/"/g, "&quot;")}"${pic ? ` data-doc-pic="${bytesToBase64(pic.raw)}"` : ""} contenteditable="false"`;
+  const math = oleMath(o.id);
+  if (math) return `<span ${attrs} data-doc-ole-eq="1" title="${esc(prog)}"><span class="docx-eq" data-rdoc-eq contenteditable="false">${math}</span></span>`;
+  const w = pic?.w ?? 96, h = pic?.h ?? 32;
+  return `<span ${attrs} data-label="${esc(prog)}" title="${esc(prog)}" style="width:${w}px;height:${h}px"></span>`;
+}
+
+// The file being read, for the stories (notes, headers, text boxes) that meet an embedded object.
+const oleCtx: { data?: Uint8Array; math: (id: number) => string | null } = { math: () => null };
+
 export function docToParts(bytes: Uint8Array): DocParts {
+  try {
+    return readParts(bytes);
+  } finally {
+    oleCtx.data = undefined;
+    oleCtx.math = () => null;
+  }
+}
+
+function readParts(bytes: Uint8Array): DocParts {
   const cfb = readCfb(bytes);
   const wd = cfb.get("WordDocument");
   if (!wd) throw new Error("no WordDocument stream");
@@ -1315,6 +1356,14 @@ export function docToParts(bytes: Uint8Array): DocParts {
   const cpToFc = makeCpToFc(pieces);
   const dataStream = cfb.get("Data");
   const imageAt = (offset: number) => extractImageHtml(dataStream, offset);
+  // An embedded object's own equation (MTEF in its ObjectPool storage), as MathML.
+  const oleMath = (id: number): string | null => {
+    const st = cfb.has("Equation Native") ? readCfbStorage(bytes, ["ObjectPool", `_${id}`]) : null;
+    const eq = st?.children.find((c): c is CfbInput => !("children" in c) && c.name === "Equation Native");
+    return eq ? mtefToMathml(eq.data) : null;
+  };
+  oleCtx.data = dataStream;
+  oleCtx.math = oleMath;
   // A paragraph's named-style character formatting as a DELTA from the document default, by CP.
   // Header/footer and note bodies use it so their text picks up the style's own font/size/weight
   // (e.g. the Footer style's bold Arial) while a plain Normal paragraph stays unstyled. Same delta
@@ -1373,12 +1422,6 @@ export function docToParts(bytes: Uint8Array): DocParts {
   const drawShape = (raw: Uint8Array, cp: number): string | null => {
     const g = (sections.find((sec) => cp < sec.endCp) ?? sections[sections.length - 1])?.geom ?? page;
     return docShapeSvg(raw, { marginLeft: g?.margin.left ?? 0, marginTop: g?.margin.top ?? 0 });
-  };
-  // An embedded object's own equation (MTEF in its ObjectPool storage), as MathML.
-  const oleMath = (id: number): string | null => {
-    const st = cfb.has("Equation Native") ? readCfbStorage(bytes, ["ObjectPool", `_${id}`]) : null;
-    const eq = st?.children.find((c): c is CfbInput => !("children" in c) && c.name === "Equation Native");
-    return eq ? mtefToMathml(eq.data) : null;
   };
   return {
     body: buildHtml(text, cpToFc, charSpans, paraSpans, refMap, cmtRefMap, imageAt, rmAuthors, sectionBreaks, textboxes, { mathml: equationMathml, present: !!eqNative }, floats, docLists, bookmarks, cmtRanges, dataStream, shapes, oleMath, drawShape),
@@ -1476,16 +1519,8 @@ function buildHtml(
   let inShapeResult = false; // in a SHAPE field's result: its 0x01 fallback picture shows the drawing
   const blocks: Block[] = [];
   // An embedded OLE object (EMBED field whose separator is marked fOle2): its preview PICFs.
-  let pendingOle: { instr: string; id: number; pics: PicInfo[] } | null = null;
-  const emitOle = (o: { instr: string; id: number; pics: PicInfo[] }): string => {
-    const pic = o.pics[0];
-    const prog = o.instr.trim().split(/\s+/)[1] ?? "";
-    const attrs = `class="doc-ole" data-doc-ole="${o.id}" data-doc-ole-instr="${esc(o.instr).replace(/"/g, "&quot;")}"${pic ? ` data-doc-pic="${bytesToBase64(pic.raw)}"` : ""} contenteditable="false"`;
-    const math = oleMath(o.id);
-    if (math) return `<span ${attrs} data-doc-ole-eq="1" title="${esc(prog)}"><span class="docx-eq" data-rdoc-eq contenteditable="false">${math}</span></span>`;
-    const w = pic?.w ?? 96, h = pic?.h ?? 32;
-    return `<span ${attrs} data-label="${esc(prog)}" title="${esc(prog)}" style="width:${w}px;height:${h}px"></span>`;
-  };
+  let pendingOle: PendingOle | null = null;
+  const emitOle = (o: PendingOle): string => oleHtml(o, oleMath);
   const numberer = docLists ? new ListNumberer(docLists) : null;
   // Floating drawings by their anchor CP; the first image already shown inline (a shape that is also
   // an inline/textbox picture) is skipped so it does not appear twice.

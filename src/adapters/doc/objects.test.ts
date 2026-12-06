@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { readCfb, readCfbStorage, writeCfb } from "./cfb";
 import { docToParts, extractImageHtml } from "./read";
 import { htmlToDoc } from "./write";
-import { DRAWN_SHAPES_DOC_GZ_B64, GROUP_SHAPES_DOC_GZ_B64, PICTURES_DOC_GZ_B64 } from "./objects.fixture";
+import { DRAWN_SHAPES_DOC_GZ_B64, GROUP_SHAPES_DOC_GZ_B64, PICTURES_DOC_GZ_B64, STORY_OBJECTS_DOC_GZ_B64 } from "./objects.fixture";
 import { EQUATION_DOC_GZ_B64 } from "./textbox.fixture";
 
 const gunzip = (b64: string) => gunzipSync(Uint8Array.from(atob(b64), (c) => c.charCodeAt(0)));
@@ -108,6 +108,25 @@ describe("doc embedded objects", () => {
     const out = save(bytes, body);
     expect(readCfbStorage(out, ["ObjectPool"])).toBeNull();
     expect(docToParts(out).body).toContain("x2+1");
+  });
+});
+
+describe("doc embedded objects in notes and headers", () => {
+  it("keeps the whole object, not only its preview, in a footnote and in the header", () => {
+    const bytes = gunzip(STORY_OBJECTS_DOC_GZ_B64);
+    const p = docToParts(bytes);
+    const note = p.notes![0]!.html, header = p.header!;
+    const idOf = (h: string) => /data-doc-ole="(\d+)"/.exec(h)?.[1];
+    expect(note).toContain("<msup><mi>a</mi><mn>3</mn></msup>");
+    expect(header).toContain("<msup><mi>b</mi><mn>4</mn></msup>");
+    const ids = [idOf(note), idOf(header)];
+    expect(ids.every(Boolean)).toBe(true);
+    const out = save(bytes, p.body);
+    for (const id of ids) expect(readCfbStorage(out, ["ObjectPool", `_${id}`])?.children.some((c) => c.name === "Equation Native")).toBe(true);
+    const back = docToParts(out);
+    expect(idOf(back.notes![0]!.html)).toBe(ids[0]);
+    expect(back.notes![0]!.html).toContain("<mi>a</mi>");
+    expect(idOf(back.header!)).toBe(ids[1]);
   });
 });
 
