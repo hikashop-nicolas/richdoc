@@ -526,6 +526,22 @@ describe("doc write -> read round trip", () => {
     expect(rect(shapeOf(again)!)).toBe(rect(raw!));
   });
 
+  it("leaves a drawing to its picture when a SHAPE field result holds both", () => {
+    const bytes = gunzipSync(Uint8Array.from(atob(SHAPE_DOC_GZ_B64), (c) => c.charCodeAt(0)));
+    const span = /<span class="doc-shape"[^>]*><\/span>/.exec(docToParts(bytes).body)![0];
+    const s = readCfb(htmlToDoc(`<p>xxxxxxxxxxxx${span}yy</p>`));
+    // Rewrite the text around the anchor into a SHAPE field whose result is the drawing then a picture.
+    const wd = s.get("WordDocument")!.slice();
+    const text = new TextDecoder("utf-16le").decode(wd);
+    const put = (at: number, str: string) => { for (let i = 0; i < str.length; i++) { wd[(at + i) * 2] = str.charCodeAt(i); wd[(at + i) * 2 + 1] = 0; } };
+    put(text.indexOf("xxxxxxxxxxxx"), "\x13 SHAPE    \x14");
+    put(text.indexOf("yy"), "\x01\x15");
+    const body = docToParts(writeCfb([...s].map(([name, data]) => ({ name, data: name === "WordDocument" ? wd : data })))).body;
+    expect(body).not.toContain("doc-shape");
+    // Outside such a field the drawing is still kept.
+    expect(docToParts(htmlToDoc(`<p>xxxxxxxxxxxx${span}yy</p>`)).body).toContain("doc-shape");
+  });
+
   it("keeps a table nested inside a cell", () => {
     const html = docToHtml(htmlToDoc('<table><tr><td>A</td><td><p>before</p><table><tr><td>N1</td><td>N2</td></tr><tr><td>N3</td><td>N4</td></tr></table></td></tr><tr><td>C</td><td>D</td></tr></table><p>after</p>'));
     const plain = html.replace(/ style="[^"]*"/g, "");

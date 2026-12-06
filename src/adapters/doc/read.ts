@@ -1471,6 +1471,12 @@ function buildHtml(
     const open = text.lastIndexOf("\x13", cp - 1);
     return open >= 0 && /^\s*SHAPE\b/i.test(text.slice(open + 1, cp - 1));
   };
+  // A SHAPE field whose result also holds a picture: that picture stands in for the drawing.
+  const hasFallbackPic = (cp: number): boolean => {
+    if (!inShapeField(cp)) return false;
+    const end = text.indexOf("\x15", cp);
+    return end > cp && text.slice(cp + 1, end).includes("\x01");
+  };
   let runHtml = ""; // accumulated inline HTML of the current paragraph
   let curStyle: string | null = null;
   let curText = "";
@@ -1853,7 +1859,7 @@ function buildHtml(
       }
       // A plain drawn shape: kept as an invisible marker that carries it back on save.
       const shape = shapes.get(cp);
-      if (shape?.raw && !shape.txids.length && !injected) {
+      if (shape?.raw && !shape.txids.length && !injected && !hasFallbackPic(cp)) {
         flushRun();
         runHtml += `<span class="doc-shape" data-doc-shape="${bytesToBase64(shape.raw)}" contenteditable="false"></span>`;
         continue;
