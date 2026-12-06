@@ -958,6 +958,21 @@ export interface ListSource {
   fonts: string[];
 }
 
+/** The source document's Dop (document properties), as stored. */
+export function docDop(bytes: Uint8Array): Uint8Array | undefined {
+  try {
+    const cfb = readCfb(bytes);
+    const wd = cfb.get("WordDocument");
+    if (!wd) return undefined;
+    const fib = parseFib(wd);
+    const { fc, lcb } = fib.fc(FC.dop);
+    const t = cfb.get(fib.tableStream);
+    return t && lcb && fc + lcb <= t.length ? t.slice(fc, fc + lcb) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export function docListSource(bytes: Uint8Array): ListSource | undefined {
   try {
     const cfb = readCfb(bytes);

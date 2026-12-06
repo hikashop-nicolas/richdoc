@@ -26,6 +26,7 @@ export const FC = {
   plfLfo: 74, // list overrides: what a paragraph's sprmPIlfo indexes
   sttbfRMark: 51, // revision (tracked-change) author names
   grpXstAtnOwners: 36, // comment author names (group of Xst), indexed by ATRD.ibst
+  dop: 31, // document properties (Dop)
   clx: 33,
   plcfspaMom: 40, // FSPA shape anchors in the main document (floating drawings)
   dggInfo: 50, // OfficeArt drawing group (blip store + per-shape records) in the table stream

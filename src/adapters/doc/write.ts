@@ -1,6 +1,6 @@
 import { writeCfb } from "./cfb";
 import { FC } from "./fib";
-import { docListSource, type ListSource } from "./read";
+import { docDop, docListSource, type ListSource } from "./read";
 import { B64, b64 } from "./templates";
 import type { Note, PageGeometry } from "../../core/types";
 
@@ -755,6 +755,20 @@ function buildPlfLfo(src: ListSource | undefined, ftc: (name: string) => number)
   }
   for (let i = 0; i < 2; i++) b.u32(0);
   return b.done();
+}
+
+// The Dop (document properties). An edited file keeps its own (note numbering, view, compat);
+// a new one gets Word's defaults: notes start at 1, endnotes numbered i, ii, iii.
+const DOP_LEN = 500; // Dop97, what this FIB's nFib expects
+function buildDop(src?: Uint8Array): Uint8Array {
+  const d = new Uint8Array(DOP_LEN);
+  if (src && src.length >= 84) { d.set(src.subarray(0, DOP_LEN)); return d; }
+  d[0] = 0x02; // fWidowControl
+  d[2] = 0x04; // nFtn = 1
+  d[10] = 0xd0; d[11] = 0x02; // dxaTab = 720
+  d[52] = 0x04; // nEdn = 1
+  d[54] = 0x80; // nfcEdnRef = lower roman
+  return d;
 }
 
 function buildFontTable(names: string[]): { bytes: Uint8Array; ftc: (name: string) => number } {
@@ -1747,6 +1761,8 @@ export function htmlToDoc(bodyHtml: string, page?: PageGeometry, notes?: Note[],
   const fcSttb = tbl.length;
   tbl.bytes(sttb);
   const lcbSttb = tbl.length - fcSttb;
+  const fcDop = tbl.length;
+  tbl.bytes(buildDop(opts.source ? docDop(opts.source) : undefined));
 
   const table = tbl.done();
 
@@ -1781,6 +1797,7 @@ export function htmlToDoc(bodyHtml: string, page?: PageGeometry, notes?: Note[],
       [FC.plcfBtePapx, fcPapxBte, lcbPapxBte],
       [FC.clx, fcClx, lcbClx],
       [FC.sttbfffn, fcSttb, lcbSttb],
+      [FC.dop, fcDop, DOP_LEN],
       [FC.grpXstAtnOwners, grpXst.fc, grpXst.lcb],
       [FC.plcfendRef, endRef.fc, endRef.lcb],
       [FC.plcfendTxt, endTxt.fc, endTxt.lcb],

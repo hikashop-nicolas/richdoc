@@ -178,6 +178,25 @@ describe("doc write -> read round trip", () => {
     expect(row).toMatch(/<p data-doc-ilfo="\d+" data-doc-ilvl="0"><span class="doc-numlabel"[^>]*>1\. <\/span>a<\/p><p [^>]*><span [^>]*>2\. <\/span>b<\/p>/);
   });
 
+  it("writes a Dop, keeping the edited file's note numbering", () => {
+    const dopOf = (b: Uint8Array) => {
+      const s = readCfb(b);
+      const fib = parseFib(s.get("WordDocument")!);
+      const { fc, lcb } = fib.fc(FC.dop);
+      return s.get(fib.tableStream)!.slice(fc, fc + lcb);
+    };
+    const fresh = dopOf(htmlToDoc("<p>x</p>"));
+    expect(fresh.length).toBe(500);
+    expect(fresh[52]).toBe(0x04); // endnotes start at 1
+    // An edited file whose footnotes are numbered with roman numerals keeps that setting.
+    const s = readCfb(htmlToDoc("<p>x</p>"));
+    const fib = parseFib(s.get("WordDocument")!);
+    const table = s.get(fib.tableStream)!.slice();
+    table[fib.fc(FC.dop).fc + 54] = 0x08; // nfcFtnRef = lower roman
+    const src = writeCfb([...s].map(([name, data]) => ({ name, data: name === fib.tableStream ? table : data })));
+    expect(dopOf(htmlToDoc("<p>y</p>", undefined, undefined, undefined, undefined, { source: src }))[54]).toBe(0x08);
+  });
+
   it("preserves table cell shading (sprmTDefTableShd)", () => {
     const html = docToHtml(htmlToDoc('<table><tr><td style="background-color:#800000">H</td><td style="background-color:#800000">I</td></tr><tr><td>a</td><td>b</td></tr></table>'));
     // header cells keep the fill; the data row stays unshaded
