@@ -17,7 +17,7 @@ import type {
   RichDoc,
   RichEditor,
 } from "../../core/types";
-import { docToParts } from "./read";
+import { docDop, docToParts } from "./read";
 import { htmlToDoc, type DocComment } from "./write";
 import { docShapeHooks } from "./shape-hooks";
 
@@ -52,13 +52,23 @@ export function createDocAdapter(bytes: Uint8Array): Adapter {
     original,
     read(): RichDoc {
       const parts = docToParts(bytes);
-      sourcePage = parts.page;
+      const x = parts.hfExtra;
+      // First-page and even-page stories, shown when the section / document asks for them.
+      const facing = ((docDop(bytes)?.[0] ?? 0) & 1) === 1;
+      sourcePage = parts.page ? { ...parts.page, titlePage: x?.titlePage || undefined, evenOdd: facing || undefined } : parts.page;
+      const story = (html: string | undefined, path: string) => (html ? { html, path } : undefined);
       return {
         body: parts.body || "<p><br></p>",
         header: parts.header ?? "",
         footer: parts.footer ?? "",
+        headerPath: parts.header ? "header" : undefined,
+        footerPath: parts.footer ? "footer" : undefined,
+        headerFirst: story(x?.firstHeader, "header:first"),
+        footerFirst: story(x?.firstFooter, "footer:first"),
+        headerEven: story(x?.evenHeader, "header:even"),
+        footerEven: story(x?.evenFooter, "footer:even"),
         comments: parts.comments ?? [],
-        page: parts.page,
+        page: sourcePage,
         notes: parts.notes,
       };
     },
@@ -68,10 +78,18 @@ export function createDocAdapter(bytes: Uint8Array): Adapter {
     write(bodyHtml: string, editedParts, edits: CommentEdits, page, _styles, notes): Uint8Array {
       const comments = rebuildComments(original, bodyHtml, edits);
       const partBy = (path: string) => editedParts.find((p) => p.path === path)?.html;
-      // Even-page and first-page stories are not edited in the engine: carried over as read.
-      const hf = { ...(docToParts(original).hfExtra ?? {}), header: partBy("header"), footer: partBy("footer") };
+      // First-page and even-page stories: as edited, else as read; dropped when switched off.
       // The engine passes a geometry only once the user changed it; keep the file's own otherwise.
-      return htmlToDoc(bodyHtml, page ?? sourcePage ?? docToParts(original).page, notes, comments, hf, { source: original });
+      const geom = page ?? sourcePage ?? docToParts(original).page;
+      const x = docToParts(original).hfExtra ?? {};
+      const first = !!geom?.titlePage, even = !!geom?.evenOdd;
+      const pick = (path: string, orig: string | undefined, on: boolean) => (on ? partBy(path) ?? orig : undefined);
+      const hf = {
+        header: partBy("header"), footer: partBy("footer"), titlePage: first,
+        firstHeader: pick("header:first", x.firstHeader, first), firstFooter: pick("footer:first", x.firstFooter, first),
+        evenHeader: pick("header:even", x.evenHeader, even), evenFooter: pick("footer:even", x.evenFooter, even),
+      };
+      return htmlToDoc(bodyHtml, geom, notes, comments, hf, { source: original, facingPages: even });
     },
     newCommentMarkers(meta: NewCommentMeta): CommentMarkers {
       const cmark = (): HTMLElement => {

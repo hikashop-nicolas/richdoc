@@ -5,7 +5,7 @@
 // table from the DOM on save (reusing the preserved tblPr/tblGrid/tcPr / cell styles).
 import { t } from "../i18n";
 import { applyCaption, captionAfter, captionText, topBlock } from "./caption";
-import { colorChooser, setupPopovers } from "./popover";
+import { colorChooser, fitX, setupPopovers } from "./popover";
 
 export interface TableEditDeps {
   wrap: HTMLElement;
@@ -836,7 +836,7 @@ export function setupTableEdit(deps: TableEditDeps) {
     const row = (barCell.closest("tr") ?? barCell).getBoundingClientRect();
     const cr = barCell.getBoundingClientRect();
     const wr = wrap.getBoundingClientRect();
-    bar.style.left = `${Math.max(4, Math.min(cr.left - wr.left, wr.width - bar.offsetWidth - 4))}px`;
+    fitX(bar, wrap, cr.left - wr.left);
     // Above the table while its top is in view, else above the caret's row, else below it.
     const vis = Math.max(4, scroll.getBoundingClientRect().top - wr.top + 4);
     const tableTop = (barCell.closest("table") ?? barCell).getBoundingClientRect().top - wr.top - bar.offsetHeight - 6;

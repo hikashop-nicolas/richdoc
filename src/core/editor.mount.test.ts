@@ -100,7 +100,7 @@ describe("shared engine mount", () => {
     sel.removeAllRanges();
     sel.addRange(r);
 
-    const open = [...host.querySelectorAll("button")].find((b) => b.title === "Insert special character") as HTMLButtonElement;
+    const open = [...host.querySelectorAll(".docxedit-insert-item")].find((b) => b.getAttribute("aria-label") === "Special character") as HTMLButtonElement;
     expect(open).toBeTruthy();
     open.click();
     expect(host.querySelector(".docxedit-symbols")).toBeTruthy();
@@ -130,7 +130,9 @@ describe("shared engine mount", () => {
   it("mounts an odt editor on the same engine, with unsupported controls gated off", () => {
     const docxHost = document.createElement("div");
     const docxEd = createDocxEditor(docxHost, DOCX);
-    const docxBtns = docxHost.querySelector(".docxedit-toolbar")!.querySelectorAll("button").length;
+    // Toolbar buttons plus the Insert menu's entries.
+    const count = (h: HTMLElement) => h.querySelector(".docxedit-toolbar")!.querySelectorAll("button").length + h.querySelectorAll(".docxedit-insert-item").length;
+    const docxBtns = count(docxHost);
 
     const odtHost = document.createElement("div");
     const odtEd = createOdtEditor(odtHost, ODT);
@@ -141,7 +143,7 @@ describe("shared engine mount", () => {
     // odt supports colour/font/alignment, but still gates off comments, images, page
     // breaks and track changes, so its toolbar is smaller than docx's.
     expect(odtTb.querySelector('input[type="color"]')).not.toBeNull();
-    expect(odtTb.querySelectorAll("button").length).toBeLessThan(docxBtns);
+    expect(count(odtHost)).toBeLessThan(docxBtns);
 
     docxEd.destroy();
     odtEd.destroy();
@@ -174,7 +176,7 @@ describe("shared engine mount", () => {
     const img = host.querySelector("img") as HTMLImageElement;
     expect(img).toBeTruthy();
     expect(img.getAttribute("data-rdoc-wrap")).toBe("square"); // read as floating
-    const bar = host.querySelector(".docxedit-imgbar") as HTMLElement;
+    const bar = host.querySelector(".docxedit-imgbar:not(.docxedit-touchbar):not(.docxedit-hfbar)") as HTMLElement;
     expect(bar.hidden).toBe(true); // hidden until an image is selected
     img.click(); // select it -> the layout toolbar appears
     expect(bar.hidden).toBe(false);
@@ -944,7 +946,7 @@ describe("shared engine mount", () => {
     sel.removeAllRanges();
     sel.addRange(r);
     // open the insert-note popup (default locale is en)
-    const btn = host.querySelector('[title="Insert note"]') as HTMLElement;
+    const btn = [...host.querySelectorAll(".docxedit-insert-item")].find((b) => b.getAttribute("aria-label") === "Footnote") as HTMLElement;
     expect(btn).toBeTruthy();
     btn.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
     btn.dispatchEvent(new MouseEvent("click", { bubbles: true }));
@@ -1136,7 +1138,7 @@ describe("shared engine mount", () => {
     const orig = window.prompt;
     window.prompt = () => "かんじ";
     try {
-      ([...host.querySelectorAll("button")].find((b) => /Furigana/.test(b.title)) as HTMLElement).click();
+      ([...host.querySelectorAll(".docxedit-insert-item")].find((b) => b.getAttribute("aria-label") === "Furigana") as HTMLElement).click();
     } finally { window.prompt = orig; }
     const ruby = host.querySelector(".docxedit-doc ruby");
     expect(ruby).toBeTruthy();

@@ -14,10 +14,12 @@ import { setupReferences } from "./references";
 import { setupEquation } from "../equation";
 import { setupSymbols } from "../symbols";
 import { setupFontPicker } from "./font-picker";
+import { setupTouchBar } from "./touch-bar";
+import { fitX } from "../popover";
 import { LIST_PRESETS, applyListPreset, labelStyledLists, shiftItemLevel, styleNewSublist, type ListPreset } from "../../liststyle";
 import {
   alignIcon, indentIcon, bulletIcon, numberIcon, linkIcon, pbIcon, imgIcon, cmtIcon,
-  supIcon, subIcon, lineSpacingIcon, tableIcon, fieldIcon, furiganaIcon, footnoteIcon, bookmarkIcon, xrefIcon, captionIcon, equationIcon, symbolIcon, borderIcon, undoIcon, redoIcon, caret, styleGroupSvg, insertGroupSvg,
+  supIcon, subIcon, lineSpacingIcon, tableIcon, fieldIcon, furiganaIcon, footnoteIcon, bookmarkIcon, xrefIcon, captionIcon, equationIcon, symbolIcon, borderIcon, undoIcon, redoIcon, caret, styleGroupSvg, insertGroupSvg, INSERT_ICONS,
 } from "./icons";
 import type { Adapter, Capabilities, CommentThread, EditorOptions, NewStyle, RichDoc } from "../../types";
 
@@ -50,13 +52,14 @@ export interface ToolbarDeps {
   shapeGallery?: () => { group: string; items: { id: string; label: string; icon: string }[] }[];
   shapeTextBox?: boolean; // whether Insert > Shape offers a text box
   insertChart?: () => void; // insert a chart and open its dialog
+  editBand?: (kind: "header" | "footer") => void; // go to (or start) the header / footer
 }
 
 export function setupToolbar(deps: ToolbarDeps) {
   const {
     toolbar, wrap, doc, regions, caps, options, parts, adapter, getActiveEl, mark, undo, redo, positionCards,
     addThreadCard, setActiveComment, allocId, freshParaId, insertImage, styleBar,
-    newStyles, newStyleCss, vertical, insertSectionBreak, insertNote, insertShape, shapeGallery, shapeTextBox = true, insertChart,
+    newStyles, newStyleCss, vertical, insertSectionBreak, insertNote, insertShape, shapeGallery, shapeTextBox = true, insertChart, editBand,
   } = deps;
 
   // An element counts as an editing host when it is inside the body/header/footer regions, or
@@ -362,7 +365,6 @@ export function setupToolbar(deps: ToolbarDeps) {
   // The link dialog is built later (it reuses the cross-reference target helpers); insertLink just opens it.
   let openLinkDialog: () => void = () => {};
   const insertLink = () => openLinkDialog();
-  const linkBtn = iconBtn(linkIcon, withSc(t("linkAria"), "K"), insertLink);
   // Furigana (ruby): wrap the selection in <ruby>base<rt>reading</rt></ruby>, or edit / remove the
   // reading when the caret is already inside a ruby.
   const insertFurigana = () => {
@@ -403,7 +405,6 @@ export function setupToolbar(deps: ToolbarDeps) {
     sel.addRange(after);
     mark();
   };
-  const furiganaBtn = iconBtn(furiganaIcon, withSc(t("furigana"), "F", { shift: true }), insertFurigana);
   // Named so their pressed state can be reflected from the caret (see syncToolbarState).
   const boldBtn = btn("B", withSc(t("bold"), "B"), () => { beginFormatChange(); exec("bold"); }, "docxedit-tb-bold");
   const italicBtn = btn("I", withSc(t("italic"), "I"), () => { beginFormatChange(); exec("italic"); }, "docxedit-tb-italic");
@@ -851,7 +852,8 @@ export function setupToolbar(deps: ToolbarDeps) {
     restoreSel();
     insertShape?.(kind);
   };
-  const basics = shapeGallery ? (shapeTextBox ? ([["textbox", t("shapeTextBox")]] as const) : []) : ([["textbox", t("shapeTextBox")], ["rect", t("shapeRect")], ["roundRect", t("shapeRoundRect")], ["ellipse", t("shapeEllipse")]] as const);
+  // The text box has its own Insert entry, so the shape panel leaves it out.
+  const basics = shapeGallery ? [] : ([["rect", t("shapeRect")], ["roundRect", t("shapeRoundRect")], ["ellipse", t("shapeEllipse")]] as const);
   for (const [kind, label] of basics) {
     const b = document.createElement("button");
     b.type = "button";
@@ -1139,10 +1141,10 @@ export function setupToolbar(deps: ToolbarDeps) {
   wrap.appendChild(noteOverlay);
   makeDialogAccessible(noteOverlay);
   const closeNote = () => { noteOverlay.hidden = true; };
-  const openNoteDialog = () => {
+  const openNoteDialog = (kind: "footnote" | "endnote" = "footnote") => {
     captureSel();
     noteText.value = "";
-    fnOpt.input.checked = true;
+    (kind === "endnote" ? enOpt : fnOpt).input.checked = true;
     noteOverlay.hidden = false;
     setTimeout(() => noteText.focus(), 0);
   };
@@ -1166,12 +1168,152 @@ export function setupToolbar(deps: ToolbarDeps) {
   // Special characters insert as plain text, so the picker works on both formats without gating.
   const symbols = setupSymbols({ doc, wrap, mark, getActiveEl, captureSel, restoreSel });
 
+  // --- Insert menu: labelled entries in sections, at every width ------------------------------
+  // A horizontal line: a paragraph with a bottom border after the caret's block (all formats),
+  // then an empty paragraph for the caret.
+  const insertHr = () => {
+    const host = getActiveEl();
+    host.focus();
+    const sel = window.getSelection();
+    let block: Element | null = sel && sel.rangeCount ? ((n) => (n.nodeType === 3 ? n.parentElement : (n as Element)))(sel.getRangeAt(0).startContainer) : null;
+    while (block && block.parentElement !== host) block = block.parentElement;
+    const hr = document.createElement("p");
+    hr.style.borderBottom = "1px solid #000000";
+    hr.setAttribute("data-rdoc-hr", "1");
+    hr.innerHTML = "<br>";
+    const next = document.createElement("p");
+    next.innerHTML = "<br>";
+    if (block) block.after(hr, next); else host.append(hr, next);
+    const r = document.createRange();
+    r.setStart(next, 0);
+    r.collapse(true);
+    sel?.removeAllRanges();
+    sel?.addRange(r);
+    host.dispatchEvent(new Event("input", { bubbles: true }));
+  };
+  function buildInsertMenu() {
+    const I = INSERT_ICONS;
+    const btn = iconBtn(insertGroupSvg + caret, t("insertMenu"), () => {});
+    btn.classList.add("docxedit-tb-insert");
+    btn.setAttribute("aria-haspopup", "dialog");
+    btn.setAttribute("aria-expanded", "false");
+    const menu = document.createElement("div");
+    menu.className = "docxedit-menu docxedit-insert-menu";
+    menu.setAttribute("role", "dialog");
+    menu.setAttribute("aria-label", t("insertMenu"));
+    menu.hidden = true;
+    const close = (focusBtn = false) => {
+      menu.hidden = true;
+      btn.setAttribute("aria-expanded", "false");
+      if (focusBtn) btn.focus();
+    };
+    // A panel opened from an entry (table grid, shape gallery) drops below the Insert button.
+    const openBelow = (el: HTMLElement) => {
+      const r = btn.getBoundingClientRect(), wr = wrap.getBoundingClientRect();
+      el.hidden = false;
+      el.style.right = "auto";
+      el.style.top = `${r.bottom - wr.top + 2}px`;
+      fitX(el, wrap, r.left - wr.left);
+    };
+    type Entry = [icon: string, label: string, fn: () => void] | null | false | undefined;
+    const sections: [string, Entry[]][] = [
+      [t("insText"), [
+        [linkIcon, t("insLink"), insertLink],
+        caps.comments && [cmtIcon, t("insComment"), addComment],
+        [footnoteIcon, t("insFootnote"), () => openNoteDialog("footnote")],
+        [I.endnote, t("insEndnote"), () => openNoteDialog("endnote")],
+        [symbolIcon, t("insSymbol"), () => symbols.openDialog()],
+        [bookmarkIcon, t("insBookmark"), insertBookmark],
+        caps.verticalText && [furiganaIcon, t("insFurigana"), insertFurigana],
+      ]],
+      [t("insMedia"), [
+        caps.images && [imgIcon, t("insPicture"), insertImage],
+        caps.tables && [tableIcon, t("insTable"), () => { openBelow(tablePicker); highlight(-1, -1); }],
+        insertChart && [I.chart, t("insChart"), () => { restoreSel(); insertChart(); }],
+        equation && [equationIcon, t("insEquation"), () => equation.openDialog()],
+        insertShape && shapeTextBox && [I.textbox, t("insTextBox"), () => insertShape("textbox")],
+        insertShape && [I.shape, t("insShape"), () => { buildGallery(); openBelow(shapesMenu); }],
+        [I.hr, t("insHr"), insertHr],
+      ]],
+      [t("insStructure"), [
+        caps.pageBreak && [pbIcon, t("insPageBreak"), insertPageBreak],
+        insertSectionBreak && [I.section, t("insSectionBreak"), insertSectionBreak],
+        editBand && [I.header, t("insHeader"), () => editBand("header")],
+        editBand && [I.footer, t("insFooter"), () => editBand("footer")],
+        caps.fields && [I.toc, t("fieldToc"), insertTOC],
+        [captionIcon, t("insCaption"), openCaptionDialog],
+        [xrefIcon, t("insXref"), openXrefDialog],
+      ]],
+      [t("insFields"), caps.fields ? [
+        [fieldIcon, t("fieldPageNumber"), () => insertField("PAGE")],
+        [fieldIcon, t("fieldPageCount"), () => insertField("NUMPAGES")],
+        [fieldIcon, t("fieldPageXofY"), insertPageXofY],
+        [fieldIcon, t("fieldDate"), () => insertInfoField("DATE", fieldNow().toLocaleDateString())],
+        [fieldIcon, t("fieldTime"), () => insertInfoField("TIME", fieldNow().toLocaleTimeString())],
+        [fieldIcon, t("fieldAuthor"), () => insertInfoField("AUTHOR", options.author || t("fieldAuthor"))],
+        [fieldIcon, t("fieldFileName"), () => insertInfoField("FILENAME", options.fileName || t("fieldFileName"))],
+      ] : []],
+    ];
+    for (const [title, entries] of sections) {
+      const list = entries.filter((e): e is [string, string, () => void] => !!e);
+      if (!list.length) continue;
+      const head = document.createElement("div");
+      head.className = "docxedit-list-head";
+      head.textContent = title;
+      const group = document.createElement("div");
+      group.className = "docxedit-insert-group";
+      group.setAttribute("role", "group");
+      group.setAttribute("aria-label", title);
+      for (const [icon, label, fn] of list) {
+        const b = document.createElement("button");
+        b.type = "button";
+        b.className = "docxedit-menu-item docxedit-insert-item";
+        b.innerHTML = `<span class="docxedit-insert-icon" aria-hidden="true">${icon}</span><span class="docxedit-insert-label"></span>`;
+        b.lastElementChild!.textContent = label;
+        b.setAttribute("aria-label", label);
+        b.addEventListener("mousedown", (e) => e.preventDefault());
+        b.addEventListener("click", (e) => {
+          e.stopPropagation(); // the document click would close a panel this opens
+          close();
+          restoreSel();
+          fn();
+          // Done with the "..." panel too, unless the entry opened a panel below the button.
+          const ov = btn.closest<HTMLElement>(".docxedit-tb-overflow");
+          if (ov && tablePicker.hidden && shapesMenu.hidden) ov.hidden = true;
+        });
+        group.appendChild(b);
+      }
+      menu.append(head, group);
+    }
+    btn.addEventListener("mousedown", captureSel);
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      if (!menu.hidden) return close();
+      tablePicker.hidden = true;
+      shapesMenu.hidden = true;
+      menu.hidden = false;
+      btn.setAttribute("aria-expanded", "true");
+      const r = btn.getBoundingClientRect(), wr = wrap.getBoundingClientRect();
+      menu.style.top = `${r.bottom - wr.top + 2}px`;
+      fitX(menu, wrap, r.left - wr.left);
+      if (e.detail === 0) menu.querySelector<HTMLElement>("button")?.focus(); // keyboard: into the menu
+    });
+    menu.addEventListener("keydown", (e) => {
+      const items = Array.from(menu.querySelectorAll<HTMLButtonElement>("button"));
+      const i = items.indexOf(document.activeElement as HTMLButtonElement);
+      if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); close(true); }
+      else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+        e.preventDefault();
+        items[(i + (e.key === "ArrowDown" ? 1 : items.length - 1)) % items.length]?.focus();
+      }
+    });
+    return { btn, menu, close };
+  }
+
   // Two clusters collapse into a single dropdown button when the toolbar runs out of room:
   // the character-formatting controls ("style"), and the insert controls.
   const styleSrc: (HTMLElement | null)[] = [boldBtn, italicBtn, underlineBtn, strikeBtn, supBtn, subBtn, caps.textColor ? colorInput : null, caps.textColor ? bgWrap : null, caps.fontControls ? fontSel : null, caps.fontControls ? sizeSel : null];
-  const insertSrc: (HTMLElement | null)[] = [caps.images ? iconBtn(imgIcon, t("insertImage"), insertImage) : null, shapesBtn, chartBtn, caps.tables ? tableBtn : null, caps.fields ? fieldsBtn : null, caps.comments ? iconBtn(cmtIcon, t("addComment"), addComment) : null, caps.pageBreak ? iconBtn(pbIcon, t("insertPageBreak"), insertPageBreak) : null, linkBtn, iconBtn(footnoteIcon, t("insertNote"), openNoteDialog), iconBtn(captionIcon, t("insertCaption"), openCaptionDialog), iconBtn(bookmarkIcon, t("insertBookmark"), insertBookmark), iconBtn(xrefIcon, t("insertCrossRef"), openXrefDialog), equation ? iconBtn(equationIcon, t("insertEquation"), equation.openDialog) : null, iconBtn(symbolIcon, t("insertSymbol"), symbols.openDialog), caps.verticalText ? furiganaBtn : null];
   const styleControls = styleSrc.filter((n): n is HTMLElement => n != null);
-  const insertControls = insertSrc.filter((n): n is HTMLElement => n != null);
   // A collapsible cluster: a slot that holds the controls inline or a group button + a popover.
   const makeGroup = (controls: HTMLElement[], svg: string, title: string) => {
     const slot = document.createElement("span");
@@ -1208,7 +1350,7 @@ export function setupToolbar(deps: ToolbarDeps) {
     return { slot, btn, menu, expand, collapse, has: controls.length > 0 };
   };
   const styleGroup = makeGroup(styleControls, styleGroupSvg, t("formatting"));
-  const insertGroup = makeGroup(insertControls, insertGroupSvg, t("insertMenu"));
+  const insert = buildInsertMenu();
 
   const items: (Node | null)[] = [
     iconBtn(undoIcon, withSc(t("undo"), "Z"), undo),
@@ -1229,8 +1371,8 @@ export function setupToolbar(deps: ToolbarDeps) {
     lineSpacingBtn,
     borderBtn,
     paraShadeWrap,
-    insertGroup.has ? sep() : null,
-    insertGroup.has ? insertGroup.slot : null,
+    sep(),
+    insert.btn,
     caps.trackChanges ? sep() : null,
     caps.trackChanges ? suggestBtn : null,
     caps.trackChanges ? acceptAllBtn : null,
@@ -1257,7 +1399,7 @@ export function setupToolbar(deps: ToolbarDeps) {
   const closeOverflow = (e: MouseEvent) => {
     if (!overflow.hidden && !overflow.contains(e.target as Node) && e.target !== moreBtn) overflow.hidden = true;
     if (!styleGroup.menu.hidden && !styleGroup.menu.contains(e.target as Node) && !styleGroup.btn.contains(e.target as Node)) styleGroup.menu.hidden = true;
-    if (!insertGroup.menu.hidden && !insertGroup.menu.contains(e.target as Node) && !insertGroup.btn.contains(e.target as Node)) insertGroup.menu.hidden = true;
+    if (!insert.menu.hidden && !insert.menu.contains(e.target as Node) && !insert.btn.contains(e.target as Node)) insert.close();
     if (!tablePicker.hidden && !tablePicker.contains(e.target as Node) && !tableBtn.contains(e.target as Node)) tablePicker.hidden = true;
     if (!lineSpacingMenu.hidden && !lineSpacingMenu.contains(e.target as Node) && !lineSpacingBtn.contains(e.target as Node)) lineSpacingMenu.hidden = true;
     if (!fieldsMenu.hidden && !fieldsMenu.contains(e.target as Node) && !fieldsBtn.contains(e.target as Node)) fieldsMenu.hidden = true;
@@ -1267,7 +1409,7 @@ export function setupToolbar(deps: ToolbarDeps) {
   };
   document.addEventListener("click", closeOverflow);
   toolbar.append(...toolbarItems, moreBtn);
-  wrap.append(overflow, styleGroup.menu, insertGroup.menu, tablePicker, lineSpacingMenu, fieldsMenu, shapesMenu, listMenu, borderMenu);
+  wrap.append(overflow, styleGroup.menu, insert.menu, tablePicker, lineSpacingMenu, fieldsMenu, shapesMenu, listMenu, borderMenu);
 
   const fits = () => toolbar.scrollWidth <= toolbar.clientWidth + 1;
   // The editor's own print button. A host usually has one of its own, and on a phone the second
@@ -1281,14 +1423,11 @@ export function setupToolbar(deps: ToolbarDeps) {
     if (print && print.parentElement !== toolbar) toolbar.prepend(print); // back to its place, leftmost
     for (const it of toolbarItems) toolbar.insertBefore(it, moreBtn); // pull everything back in
     moreBtn.style.display = "none";
-    insertGroup.expand();
     styleGroup.expand();
     if (print && narrow?.matches) {
       overflow.appendChild(print);
       moreBtn.style.display = "";
     }
-    if (fits()) return;
-    insertGroup.collapse(); // first collapse the insert cluster
     if (fits()) return;
     styleGroup.collapse(); // then the formatting cluster
     if (fits()) return;
@@ -1309,6 +1448,12 @@ export function setupToolbar(deps: ToolbarDeps) {
 
   // The floating formatting bar and the keyboard shortcuts each live in a sibling module.
   const floatBar = setupFloatBar({ wrap, regions, inEditingHost, getActiveEl, beginFormatChange, exec, queryState, withSc, vertical });
+  // On touch, the selection gets its own bar; "more" opens the formatting controls.
+  const touchBar = setupTouchBar({ wrap, inEditingHost, getActiveEl, beginFormatChange, exec, queryState, insertLink, openMore: () => {
+    if (styleGroup.slot.contains(styleGroup.btn)) { if (styleGroup.menu.hidden) styleGroup.btn.click(); styleGroup.menu.querySelector<HTMLElement>("button")?.focus(); }
+    else if (overflow.contains(boldBtn)) { overflow.hidden = false; boldBtn.focus(); }
+    else boldBtn.focus();
+  } });
   const shortcuts = setupShortcuts({ wrap, inEditingHost, caps, getActiveEl, exec, beginFormatChange, styleSel, selectedBlocks, mark, syncToolbarState, insertLink, insertFurigana, insertSectionBreak, listIndent: (li, dir) => {
     const sel = window.getSelection();
     const r = sel && sel.rangeCount ? sel.getRangeAt(0).cloneRange() : null;
@@ -1323,6 +1468,7 @@ export function setupToolbar(deps: ToolbarDeps) {
     document.removeEventListener("click", closeOverflow);
     document.removeEventListener("selectionchange", scheduleSync);
     floatBar.teardown();
+    touchBar.teardown();
     shortcuts.teardown();
     equation?.teardown();
     symbols.teardown();

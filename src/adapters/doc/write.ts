@@ -3,6 +3,7 @@ import { FC } from "./fib";
 import { docDop, docHeadingStyles, docListSource, type ListSource } from "./read";
 import { B64, b64 } from "./templates";
 import type { Note, PageGeometry } from "../../core/types";
+import { blockBorders, type BlockBorderSide } from "../../core/util";
 import { blocksFromBody } from "../docx/shapes";
 import { buildShapeRaw, placeArtRaw } from "./shape-records";
 import { frameBytes } from "./frames";
@@ -73,6 +74,7 @@ interface Para {
   list?: { ordered: boolean; ilvl: number; ilfo?: number; def?: number; viaStyle?: boolean; hstyle?: number }; // sprmPIlfo / sprmPIlvl; ilfo set = the source's list; viaStyle = through the paragraph style
   indentTwips?: number; // left indent in twips
   spaceBeforeTw?: number; // space above the paragraph (twips) -> sprmPDyaBefore
+  borders?: BlockBorderSide[]; // paragraph borders -> sprmPBrcTop80.. and sprmPBrcTop..
   spaceAfterTw?: number; // space below the paragraph (twips) -> sprmPDyaAfter
   endChar?: number; // paragraph terminator (0x0D normally, 0x07 for table cells/rows)
   // depth: nesting level (1 = top table); a nested cell/row ends on 0x0D with the inner flags.
@@ -713,7 +715,7 @@ function parseHtml(bodyHtml: string, txbx = false): Para[] {
         const st = (child as HTMLElement).style;
         const fr = child.getAttribute("data-doc-frame");
         const frame = fr ? Uint8Array.from(atob(fr), (ch) => ch.charCodeAt(0)) : undefined;
-        paras.push({ align: blockAlign(child), runs, istd: level, list: listInfo, indentTwips: indent, spaceBeforeTw: px2tw(st.marginTop), spaceAfterTw: px2tw(st.marginBottom), secBreak, endChar: secBreak ? 0x0c : undefined, frame });
+        paras.push({ align: blockAlign(child), runs, istd: level, list: listInfo, indentTwips: indent, spaceBeforeTw: px2tw(st.marginTop), spaceAfterTw: px2tw(st.marginBottom), secBreak, endChar: secBreak ? 0x0c : undefined, frame, borders: blockBorders(child as HTMLElement) });
         for (const sub of subs) walk(sub, { ordered: sub.tagName === "OL", depth: (list?.depth ?? -1) + 1, def: list?.def });
       }
     }
@@ -837,6 +839,19 @@ function chpxGrpprl(r: Run, fontFtc: (name: string) => number, rmIbst: (author: 
   return b.done();
 }
 
+// Border sides in sprm order (top, left, bottom, right) and CSS styles as brcType.
+const BRC_SIDES = ["top", "left", "bottom", "right"] as const;
+const BRC_TYPES: Record<string, number> = { solid: 1, double: 3, dotted: 6, dashed: 7 };
+/** Word's 16-colour palette (ico 1..16), for the Word 97 border form. */
+export const ICO_COLORS = ["000000", "0000ff", "00ffff", "00ff00", "ff00ff", "ff0000", "ffff00", "ffffff", "000080", "008080", "008000", "800080", "800000", "808000", "808080", "c0c0c0"];
+function nearestIco(hex: string): number {
+  const rgb = (h: string) => [0, 2, 4].map((i) => parseInt(h.slice(i, i + 2), 16));
+  const [r, g, b] = rgb(hex.toLowerCase());
+  let best = 1, bestD = Infinity;
+  ICO_COLORS.forEach((c, i) => { const [cr, cg, cb] = rgb(c); const d = (cr! - r!) ** 2 + (cg! - g!) ** 2 + (cb! - b!) ** 2; if (d < bestD) { bestD = d; best = i + 1; } });
+  return best;
+}
+
 // Paragraph sprms. A grpprl lists its sprms in ascending opcode order, which is how Word
 // and LibreOffice write them and what a reader applying them in order expects, so each one
 // is collected with its opcode and the group is sorted before it is written out.
@@ -852,6 +867,14 @@ function papxGrpprl(p: Para, textTw = 8640): Uint8Array {
   if (p.indentTwips) add(0x840f, (b) => b.u16(p.indentTwips!)); // sprmPDxaLeft
   if (p.spaceBeforeTw) add(0xa413, (b) => b.u16(p.spaceBeforeTw!)); // sprmPDyaBefore
   if (p.spaceAfterTw) add(0xa414, (b) => b.u16(p.spaceAfterTw!)); // sprmPDyaAfter
+  // Paragraph borders: the Word 97 form (palette colour) for every reader, then the full colour.
+  for (const bd of p.borders ?? []) {
+    const k = BRC_SIDES.indexOf(bd.side);
+    const w = Math.max(2, Math.min(255, Math.round(bd.px * 6))); // eighths of a point
+    const type = BRC_TYPES[bd.style] ?? 1;
+    add(0x6424 + k, (b) => { b.u8(w); b.u8(type); b.u8(nearestIco(bd.hex)); b.u8(1); });
+    add(0xc64e + k, (b) => { b.u8(8); b.u8(parseInt(bd.hex.slice(0, 2), 16)); b.u8(parseInt(bd.hex.slice(2, 4), 16)); b.u8(parseInt(bd.hex.slice(4, 6), 16)); b.u8(0); b.u8(w); b.u8(type); b.u16(1); });
+  }
   // sprmPChgTabsPapx: no deletions, one right-aligned tab (jc 2) with a dot leader (tlc 1)
   if (p.tocTab) add(0xc60d, (b) => { b.u8(5); b.u8(0); b.u8(1); b.u16(textTw); b.u8(2 | (1 << 3)); });
   const depth = p.table?.depth ?? 1;
@@ -1803,6 +1826,8 @@ export interface HeaderFooter {
 export interface DocWriteOptions {
   /** The file being edited: its list definitions and embedded objects are carried over where used. */
   source?: Uint8Array;
+  /** Odd and even pages get their own header and footer (Dop fFacingPages). */
+  facingPages?: boolean;
 }
 
 export function htmlToDoc(bodyHtml: string, page?: PageGeometry, notes?: Note[], comments?: DocComment[], hf?: HeaderFooter, opts: DocWriteOptions = {}): Uint8Array {
@@ -2368,7 +2393,9 @@ function writeDoc(bodyHtml: string, page?: PageGeometry, notes?: Note[], comment
   tbl.bytes(sttb);
   const lcbSttb = tbl.length - fcSttb;
   const fcDop = tbl.length;
-  tbl.bytes(buildDop(opts.source ? docDop(opts.source) : undefined));
+  const dop = buildDop(opts.source ? docDop(opts.source) : undefined);
+  if (opts.facingPages !== undefined) dop[0] = (dop[0]! & ~1) | (opts.facingPages ? 1 : 0); // fFacingPages
+  tbl.bytes(dop);
 
   const table = tbl.done();
 
