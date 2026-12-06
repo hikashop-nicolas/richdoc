@@ -63,7 +63,8 @@ interface Para {
   spaceBeforeTw?: number; // space above the paragraph (twips) -> sprmPDyaBefore
   spaceAfterTw?: number; // space below the paragraph (twips) -> sprmPDyaAfter
   endChar?: number; // paragraph terminator (0x0D normally, 0x07 for table cells/rows)
-  table?: { cell?: boolean; ttp?: boolean; cols?: number; shd?: (number | null)[]; header?: boolean };
+  // depth: nesting level (1 = top table); a nested cell/row ends on 0x0D with the inner flags.
+  table?: { cell?: boolean; ttp?: boolean; cols?: number; shd?: (number | null)[]; header?: boolean; depth?: number; width?: number };
   noteBoundary?: SubKind; // first para of a note/comment (or its subdoc's trailing mark)
   hddStory?: number; // first paragraph of header/footer story slot 0..5 (even/odd/first)
   secBreak?: PageGeometry; // this paragraph ends a section with this geometry
@@ -390,9 +391,10 @@ function emitToc(el: HTMLElement, paras: Para[]): void {
 }
 
 const CELL_BLOCKS = new Set(["p", "div", "h1", "h2", "h3", "h4", "h5", "h6", "li", "blockquote", "pre"]);
-/** A cell's paragraphs: one per block it holds, the last ending in the cell mark (0x07). */
-function cellParas(td: Element): Para[] {
+/** A cell's paragraphs: one per block it holds, the last ending in the cell mark. */
+function cellParas(td: Element, depth = 1, width = 8640): Para[] {
   const F: Fmt = { b: false, i: false, u: false, strike: false };
+  const end = depth > 1 ? undefined : 0x07; // a nested cell ends on a paragraph mark
   const blocks: Element[] = [];
   const flat = (el: Element): boolean => {
     for (const n of Array.from(el.childNodes)) {
@@ -400,7 +402,7 @@ function cellParas(td: Element): Para[] {
       if (n.nodeType !== 1) continue;
       const t = (n as Element).tagName.toLowerCase();
       if (t === "ul" || t === "ol") { if (!flat(n as Element)) return false; }
-      else if (CELL_BLOCKS.has(t)) blocks.push(n as Element);
+      else if (CELL_BLOCKS.has(t) || t === "table") blocks.push(n as Element);
       else return false;
     }
     return true;
@@ -408,16 +410,42 @@ function cellParas(td: Element): Para[] {
   if (!flat(td) || !blocks.length) {
     const cr: Run[] = [];
     collectRuns(td, F, cr);
-    return [{ align: 0, runs: cr, istd: 0, endChar: 0x07, table: { cell: true } }];
+    return [{ align: 0, runs: cr, istd: 0, endChar: end, table: { cell: true, depth } }];
   }
-  return blocks.map((b, i) => {
+  const out: Para[] = [];
+  for (const b of blocks) {
+    if (b.tagName === "TABLE") {
+      for (const tr of Array.from(b.querySelectorAll(":scope > tr, :scope > tbody > tr, :scope > thead > tr"))) out.push(...rowParas(tr, depth + 1, false, width - 216));
+      continue;
+    }
     const runs: Run[] = [];
     collectRuns(b, F, runs);
     const ilfo = Number(b.getAttribute("data-doc-ilfo")) || 0;
     const list = ilfo > 0 ? { ordered: true, ilvl: Math.min(8, Number(b.getAttribute("data-doc-ilvl")) || 0), ilfo }
       : b.tagName === "LI" ? { ordered: b.parentElement?.tagName === "OL", ilvl: 0 } : undefined;
-    return { align: blockAlign(b), runs, istd: 0, list, endChar: i === blocks.length - 1 ? 0x07 : undefined, table: { cell: true } };
-  });
+    out.push({ align: blockAlign(b), runs, istd: 0, list, table: { depth } });
+  }
+  // The cell mark goes on the last paragraph; a cell ending in a nested table needs its own.
+  const last = out[out.length - 1];
+  if (!last || last.table?.depth !== depth) out.push({ align: 0, runs: [], istd: 0, table: { depth } });
+  const fin = out[out.length - 1];
+  fin.endChar = end;
+  fin.table!.cell = true;
+  return out;
+}
+
+/** A row's paragraphs: each cell's, then the row-end mark carrying the row's geometry. */
+function rowParas(tr: Element, depth: number, header?: boolean, width = 8640): Para[] {
+  const cells = Array.from(tr.children).filter((c) => /^t[dh]$/.test(c.tagName.toLowerCase()));
+  const shd: (number | null)[] = [];
+  const out: Para[] = [];
+  for (const td of cells) {
+    out.push(...cellParas(td, depth, Math.round(width / cells.length)));
+    const bg = (td as HTMLElement).style.backgroundColor || (td.getAttribute("style")?.match(/background(?:-color)?:\s*([^;]+)/i)?.[1] ?? "");
+    shd.push(bg ? (parseColor(bg) ?? null) : null);
+  }
+  out.push({ align: 0, runs: [], istd: 0, endChar: depth > 1 ? undefined : 0x07, table: { ttp: true, cols: cells.length, shd: shd.some((c) => c != null) ? shd : undefined, header: header || undefined, depth, width } });
+  return out;
 }
 
 function parseHtml(bodyHtml: string): Para[] {
@@ -432,16 +460,7 @@ function parseHtml(bodyHtml: string): Para[] {
       else if (tag === "ol") walk(child, { ordered: true, depth: list ? list.depth + 1 : 0 });
       else if (tag === "table" || tag === "tbody") walk(child, list);
       else if (tag === "thead") walk(child, list, true);
-      else if (tag === "tr") {
-        const cells = Array.from(child.children).filter((c) => /^t[dh]$/.test(c.tagName.toLowerCase()));
-        const shd: (number | null)[] = [];
-        for (const td of cells) {
-          for (const cp of cellParas(td)) paras.push(cp);
-          const bg = (td as HTMLElement).style.backgroundColor || (td.getAttribute("style")?.match(/background(?:-color)?:\s*([^;]+)/i)?.[1] ?? "");
-          shd.push(bg ? (parseColor(bg) ?? null) : null);
-        }
-        paras.push({ align: 0, runs: [], istd: 0, endChar: 0x07, table: { ttp: true, cols: cells.length, shd: shd.some((c) => c != null) ? shd : undefined, header: inHead || undefined } });
-      }
+      else if (tag === "tr") paras.push(...rowParas(child, 1, inHead));
       else if ((tag === "div" || tag === "blockquote") && Array.from(child.children).some((c) => blockTags.has(c.tagName.toLowerCase()) || /^(table|ul|ol)$/i.test(c.tagName))) {
         walk(child, list); // a container of paragraphs (e.g. a text box): keep them apart
       }
@@ -596,11 +615,17 @@ function papxGrpprl(p: Para): Uint8Array {
   if (p.indentTwips) add(0x840f, (b) => b.u16(p.indentTwips!)); // sprmPDxaLeft
   if (p.spaceBeforeTw) add(0xa413, (b) => b.u16(p.spaceBeforeTw!)); // sprmPDyaBefore
   if (p.spaceAfterTw) add(0xa414, (b) => b.u16(p.spaceAfterTw!)); // sprmPDyaAfter
-  if (p.table?.cell || p.table?.ttp) add(0x2416, (b) => b.u8(1)); // sprmPFInTable
+  const depth = p.table?.depth ?? 1;
+  if (p.table) add(0x2416, (b) => b.u8(1)); // sprmPFInTable
+  if (p.table) add(0x6649, (b) => b.u32(depth)); // sprmPItap: nesting depth
+  if (p.table && depth > 1) {
+    if (p.table.cell || p.table.ttp) add(0x244b, (b) => b.u8(1)); // sprmPFInnerTableCell
+    if (p.table.ttp) add(0x244c, (b) => b.u8(1)); // sprmPFInnerTtp
+  }
   if (p.table?.ttp) {
-    add(0x2417, (b) => b.u8(1)); // sprmPFTtp
+    if (depth === 1) add(0x2417, (b) => b.u8(1)); // sprmPFTtp
     if (p.table.header) add(0x3404, (b) => b.u8(1)); // sprmTFTableHeader: repeats each page
-    const operand = buildTDef(p.table.cols || 1);
+    const operand = buildTDef(p.table.cols || 1, p.table.width);
     add(0xd608, (b) => { // sprmTDefTable (2-byte length prefix)
       b.u16(operand.length + 1); // Word counts one more than the operand it writes
       b.bytes(operand);
@@ -635,11 +660,10 @@ function buildTableShd(shd: (number | null)[], cols: number): Uint8Array {
 }
 
 // sprmTDefTable operand: itcMac + rgdxaCenter (column boundaries, twips) + a TC80 per
-// column (single-line borders), spanning a 6" (8640-twip) table width.
-function buildTDef(cols: number): Uint8Array {
+// column (single-line borders), spanning a 6" (8640-twip) table width, or a nested table's cell.
+function buildTDef(cols: number, total = 8640): Uint8Array {
   const b = new Buf();
   b.u8(cols); // itcMac
-  const total = 8640;
   for (let i = 0; i <= cols; i++) b.u16(Math.round((i * total) / cols)); // rgdxaCenter
   for (let i = 0; i < cols; i++) {
     b.u16(0x0680); // TC80 grfcotc

@@ -454,6 +454,13 @@ describe("doc write -> read round trip", () => {
     expect(parts.body).toMatch(/data-rdoc-secbreak="[^"]*&quot;w&quot;:794/); // first section = portrait
   });
 
+  it("keeps a table nested inside a cell", () => {
+    const html = docToHtml(htmlToDoc('<table><tr><td>A</td><td><p>before</p><table><tr><td>N1</td><td>N2</td></tr><tr><td>N3</td><td>N4</td></tr></table></td></tr><tr><td>C</td><td>D</td></tr></table><p>after</p>'));
+    const plain = html.replace(/ style="[^"]*"/g, "");
+    expect(plain).toContain("<td><p>before</p><table><tr><td>N1</td><td>N2</td></tr><tr><td>N3</td><td>N4</td></tr></table><p><br></p></td>");
+    expect(plain).toContain("<tr><td>C</td><td>D</td></tr></table><p>after</p>");
+  });
+
   it("reads a text box anchored in the header and keeps it on save", () => {
     const bytes = gunzipSync(Uint8Array.from(atob(HEADER_TEXTBOX_DOC_GZ_B64), (c) => c.charCodeAt(0)));
     const parts = docToParts(bytes);

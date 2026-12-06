@@ -202,6 +202,9 @@ interface ParaProps {
   styleChp?: CharProps; // character formatting inherited from the paragraph's named style
   inTable?: boolean; // sprmPFInTable
   ttp?: boolean; // sprmPFTtp (table-terminating / row-end paragraph)
+  itap?: number; // sprmPItap: table nesting depth (2+ = a table inside a cell)
+  innerCell?: boolean; // sprmPFInnerTableCell: ends a cell of a nested table
+  innerTtp?: boolean; // sprmPFInnerTtp: ends a row of a nested table
   tableHeader?: boolean; // sprmTFTableHeader: this row repeats as a header on each page
   ilfo?: number; // sprmPIlfo: list-format index (>0 = a list item)
   ilvl?: number; // sprmPIlvl: list nesting level (0-based)
@@ -327,6 +330,9 @@ function decodeParaSprms(g: Uint8Array): ParaProps {
     else if (op === 0x840f) p.indentTwips = dv.getInt16(i - len, true);
     else if (op === 0x2416) p.inTable = v[0] !== 0;
     else if (op === 0x2417) p.ttp = v[0] !== 0;
+    else if (op === 0x6649) { p.itap = dv.getInt32(i - len, true); if (p.itap > 0) p.inTable = true; }
+    else if (op === 0x244b) p.innerCell = v[0] !== 0;
+    else if (op === 0x244c) p.innerTtp = v[0] !== 0;
     else if (op === 0x3404) p.tableHeader = v[0] !== 0; // sprmTFTableHeader: repeats on each page
     else if (op === 0x460b) p.ilfo = dv.getInt16(i - len, true); // sprmPIlfo: list index
     else if (op === 0x260a) p.ilvl = v[0]; // sprmPIlvl: list level
@@ -1331,6 +1337,18 @@ function buildHtml(
   let tableRowShd: (string | null)[][] = []; // per-row, per-cell background colour (parallel to tableRows)
   let rowCells: string[] = [];
   let cellParas: string[] = []; // finished paragraphs of the current cell
+  // Tables nested in a cell: nest[k] is the open table at depth k + 2.
+  const nest: { rows: string[][]; cells: string[]; paras: string[] }[] = [];
+  const closeNested = (depth: number): void => {
+    while (nest.length > depth - 1) {
+      const n = nest.pop()!;
+      if (n.paras.length) n.cells.push(n.paras.join(""));
+      if (n.cells.length) n.rows.push(n.cells);
+      const td = (c: string) => `<td style="border:1px solid #999;padding:2px 6px">${c || "<br>"}</td>`;
+      const html = `<table style="border-collapse:collapse">${n.rows.map((r) => `<tr>${r.map(td).join("")}</tr>`).join("")}</table>`;
+      (nest.length ? nest[nest.length - 1].paras : cellParas).push(html);
+    }
+  };
   const flushTable = (): void => {
     if (!tableRows.length) return;
     const row = (cells: string[], r: number): string => `<tr>${cells.map((c, i) => {
@@ -1379,6 +1397,26 @@ function buildHtml(
       if (cellLabel) {
         pAttr += ` data-doc-ilfo="${pp.ilfo}" data-doc-ilvl="${pp.ilvl ?? 0}"`;
         runHtml = `<span class="doc-numlabel" contenteditable="false">${esc(cellLabel.text)}${cellLabel.follow === 2 ? "" : " "}</span>${runHtml}`;
+      }
+      const depth = Math.max(1, pp.itap ?? 1);
+      closeNested(depth);
+      if (depth > 1) {
+        while (nest.length < depth - 1) nest.push({ rows: [], cells: [], paras: [] });
+        const n = nest[depth - 2];
+        const pHtml = `<p${pAttr}>${runHtml || "<br>"}</p>`;
+        if (pp.innerTtp) {
+          if (runHtml || n.paras.length) n.cells.push(n.paras.join("") + (runHtml ? pHtml : ""));
+          n.rows.push(n.cells);
+          n.cells = [];
+          n.paras = [];
+        } else if (pp.innerCell) {
+          n.cells.push(n.paras.length || pAttr ? n.paras.join("") + pHtml : runHtml);
+          n.paras = [];
+        } else n.paras.push(pHtml);
+        runHtml = "";
+        curStyle = null;
+        curHeading = headingAt(cp + 1);
+        return;
       }
       // A cell of several paragraphs (or a list one) holds a <p> per paragraph; a plain one stays inline.
       const cellHtml = (): string => {
