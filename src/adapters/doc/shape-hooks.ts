@@ -29,7 +29,9 @@ export const docShapeHooks: ShapeHooks = {
       .filter((g) => g.items.length);
   },
   // In line with the text only as read (a SHAPE field); a .doc stores no other inline shape.
-  wraps: (shape) => (shape.getAttribute("data-doc-inline") === "1" ? ALL : ALL.slice(1)),
+  // A frame is never in line nor behind the text (its wrap has no such value).
+  wraps: (shape) => (shape.hasAttribute("data-doc-frame") ? ALL.filter((w) => w !== "inline" && w !== "behind")
+    : shape.getAttribute("data-doc-inline") === "1" ? ALL : ALL.slice(1)),
   retype(shape, id) {
     const fresh = create(id);
     if (!fresh) return;

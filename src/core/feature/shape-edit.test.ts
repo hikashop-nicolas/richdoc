@@ -101,4 +101,12 @@ describe("shape type", () => {
     first.click();
     expect(typed.at(-1)).toBe("textbox");
   });
+
+  it("offers neither type nor look for a plain box (a frame), only its size and place", async () => {
+    const box = FLOAT.replace("data-shape-wrap", 'data-shape-plain="1" data-shape-wrap').replace("></span></span>", '><span class="docx-shape-body" contenteditable="true"><span class="docx-tb-p">Hi</span></span></span></span>');
+    const { wrap } = await mount(box, { ...hooks, textBox: true });
+    expect(typeBtn(wrap).hidden).toBe(true);
+    const fill = [...wrap.querySelectorAll<HTMLButtonElement>(".docxedit-shapebar button")].find((b) => b.title === "Fill");
+    expect(fill?.disabled).toBe(true);
+  });
 });

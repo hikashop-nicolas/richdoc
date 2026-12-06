@@ -5,6 +5,7 @@ import { B64, b64 } from "./templates";
 import type { Note, PageGeometry } from "../../core/types";
 import { blocksFromBody } from "../docx/shapes";
 import { buildShapeRaw, placeArtRaw } from "./shape-records";
+import { frameBytes } from "./frames";
 import { splitRaw } from "./shape-html";
 import { readShape } from "./shapes";
 import { defaultLevel, isStyledTree, nfcOf, treeLevels, type LevelSpec } from "../../core/liststyle";
@@ -624,6 +625,9 @@ function colgroupEdges(table: Element, cols: number): number[] | null {
   return edges;
 }
 
+const frameShape = (el: Element): HTMLElement | null =>
+  /^(P|H[1-6])$/.test(el.tagName) ? el.querySelector<HTMLElement>(":scope > .docx-shape[data-doc-frame]") : null;
+
 function parseHtml(bodyHtml: string, txbx = false): Para[] {
   const doc = new DOMParser().parseFromString(`<body>${bodyHtml}</body>`, "text/html");
   const paras: Para[] = [];
@@ -655,6 +659,21 @@ function parseHtml(bodyHtml: string, txbx = false): Para[] {
         }
       }
       else if (tag === "table") paras.push(...tableParas(child, 1));
+      else if (frameShape(child)) {
+        // A frame shape: its paragraphs go back to the body, each carrying the frame.
+        const sh = frameShape(child)!;
+        const body = sh.querySelector(":scope > .docx-shape-box > .docx-shape-body");
+        const from = paras.length;
+        const div = child.ownerDocument.createElement("div");
+        if (body) div.appendChild(blocksFromBody(body));
+        walk(div, null);
+        const frame = frameBytes(sh, writeCtx.colW);
+        for (let k = from; k < paras.length; k++) paras[k]!.frame = frame;
+        // Text typed beside the frame, in its anchor paragraph, stays a paragraph of its own.
+        const rest = child.cloneNode(true) as Element;
+        rest.querySelector(":scope > .docx-shape[data-doc-frame]")?.remove();
+        if ((rest.textContent ?? "").trim() || rest.querySelector("img")) { div.replaceChildren(rest); walk(div, list); }
+      }
       else if (txbx && groupTaken.has(child)) continue;
       else if (txbx && tag === "div" && child.classList.contains("docx-textbox") && child.getAttribute("data-doc-shape") && txbxStories(child)) {
         // A text box read with its shape: anchored at the end of the paragraph before it, its

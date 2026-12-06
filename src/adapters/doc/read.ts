@@ -7,6 +7,7 @@ import { docShapeSvg } from "./shapes";
 import { bytesToBase64 } from "../../core/util";
 import { metafileBlipUrl } from "./metafile";
 import { docArtHtml, docShapeHtml } from "./shape-html";
+import { boxedFrame, frameHtml } from "./frames";
 import type { CommentThread, Note, PageGeometry } from "../../core/types";
 
 // A floating drawing anchored in the main text: a positioned image (logo, banner, page watermark).
@@ -1709,8 +1710,14 @@ function readParts(bytes: Uint8Array): DocParts {
     const opts = { ...o, z: shapes.get(cp)?.z ?? 1, colW, marginL: g?.margin.left };
     return o.art ? docArtHtml(raw, o.art, opts) : docShapeHtml(raw, opts);
   };
+  const placeFrame = (bytes: Uint8Array, inner: string): string | null => {
+    const f = boxedFrame(bytes);
+    if (!f) return null;
+    const g = geomAt(0);
+    return frameHtml(bytes, inner, f, { colW: g ? g.widthPx - g.margin.left - g.margin.right : 624, z: 1 });
+  };
   return {
-    body: buildHtml(text, cpToFc, charSpans, paraSpans, refMap, cmtRefMap, imageAt, rmAuthors, sectionBreaks, textboxes, { mathml: equationMathml, present: !!eqNative }, floats, docLists, bookmarks, cmtRanges, dataStream, shapes, oleMath, drawShape, editShape),
+    body: buildHtml(text, cpToFc, charSpans, paraSpans, refMap, cmtRefMap, imageAt, rmAuthors, sectionBreaks, textboxes, { mathml: equationMathml, present: !!eqNative }, floats, docLists, bookmarks, cmtRanges, dataStream, shapes, oleMath, drawShape, editShape, placeFrame),
     page,
     notes: notes.length ? notes : undefined,
     comments: comments.length ? comments : undefined,
@@ -1802,6 +1809,7 @@ function buildHtml(
   oleMath: (id: number) => string | null = () => null,
   drawShape: (raw: Uint8Array, cp: number) => string | null = (raw) => docShapeSvg(raw),
   editShape: (raw: Uint8Array, cp: number, o?: { text?: string; inline?: boolean; art?: string }) => string | null = () => null,
+  placeFrame: (bytes: Uint8Array, inner: string) => string | null = () => null,
 ): string {
   let inShapeResult = false; // in a SHAPE field's result: its 0x01 fallback picture shows the drawing
   let shapeBoxShown = false; // ...unless the drawing was a text box, kept as one
@@ -2321,7 +2329,7 @@ function buildHtml(
   // appended so its content is never silently dropped.
   for (; textboxIdx < textboxes.length; textboxIdx++)
     if (!usedBoxes.has(textboxIdx)) blocks.push({ tag: "", attr: "", inner: boxDiv(textboxIdx) });
-  return blocksToHtml(blocks) || "<p><br></p>";
+  return blocksToHtml(boxFrames(blocks, placeFrame)) || "<p><br></p>";
 }
 
 // Detect the leading list marker textutil/our writer emits ("\t•\t" or "\tN.\t"),
@@ -2352,6 +2360,22 @@ interface Block {
 
 // The marker as a CSS string, so the editor shows "2.3.1" or "a)" without it entering the text.
 const cssLabel = (s: string): string => `'${s.replace(/\\/g, "\\\\").replace(/'/g, "\\'").replace(/\t/g, " ").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/"/g, "&quot;")}'`;
+
+// Consecutive paragraphs in the same fixed-width frame become one frame shape.
+const FRAME_RE = / data-doc-frame="([^"]+)"/;
+function boxFrames(blocks: Block[], place: (bytes: Uint8Array, inner: string) => string | null): Block[] {
+  const out: Block[] = [];
+  const frameOf = (b: Block) => (/^(p|h[1-6])$/.test(b.tag) && !b.list ? FRAME_RE.exec(b.attr)?.[1] : undefined);
+  for (let i = 0; i < blocks.length;) {
+    const fr = frameOf(blocks[i]);
+    let j = i + 1;
+    if (fr) while (j < blocks.length && frameOf(blocks[j]) === fr) j++;
+    const html = fr ? place(Uint8Array.from(atob(fr), (c) => c.charCodeAt(0)), blocks.slice(i, j).map((b) => `<${b.tag}${b.attr.replace(FRAME_RE, "")}>${b.inner}</${b.tag}>`).join("")) : null;
+    if (html) { out.push({ tag: "p", attr: ' class="docx-float-anchor"', inner: html }); i = j; }
+    else out.push(blocks[i++]);
+  }
+  return out;
+}
 
 function blocksToHtml(blocks: Block[]): string {
   const out: string[] = [];

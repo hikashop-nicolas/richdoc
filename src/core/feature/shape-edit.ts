@@ -331,6 +331,8 @@ export function setupShapeEdit(deps: ShapeEditDeps) {
         const first = ms.find((m) => lookOf(m).fill) ?? ms[0];
         return { ...(first ? lookOf(first) : { fill: null, line: null, lineW: 0 }), w: b.offsetWidth, h: b.offsetHeight, group: true, groupLook: ms.length > 0 };
       }
+      // A box with no look of its own (data-shape-plain, e.g. a .doc frame): it moves, sizes and wraps.
+      if (s.hasAttribute("data-shape-plain")) return { fill: null, line: null, lineW: 0, w: b.offsetWidth, h: b.offsetHeight, group: true, groupLook: false };
       return { ...lookOf(b), w: b.offsetWidth, h: b.offsetHeight };
     },
     set(s, patch) {
@@ -612,7 +614,7 @@ export function setupShapeEdit(deps: ShapeEditDeps) {
     fillBtn.disabled = lineBtn.disabled = !!lk.group && !lk.groupLook;
     sizeBtn.disabled = !!lk.fixedSize;
     const tb = boxOf(shape);
-    typeBtn.hidden = !hooks?.retype || !hooks.gallery || !tb || isGroup(tb) || !(shape.hasAttribute("data-shape-prst") || (hooks.textBox && tb.querySelector(":scope > .docx-shape-body")));
+    typeBtn.hidden = !hooks?.retype || !hooks.gallery || !tb || isGroup(tb) || shape.hasAttribute("data-shape-plain") || !(shape.hasAttribute("data-shape-prst") || (hooks.textBox && tb.querySelector(":scope > .docx-shape-body")));
     const w = wrapOf(shape), can = new Set(m.wraps(shape));
     layoutBtn.innerHTML = WRAP_ICONS[w];
     for (const [k, b] of wrapItems) {
