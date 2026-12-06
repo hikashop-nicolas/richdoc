@@ -16,6 +16,9 @@ export const FC = {
   sttbfffn: 15,
   plcffldMom: 16, // field boundaries in the main document (CPs + FLD per field char)
   plcffldHdr: 17, // the same for the header/footer subdocument
+  plcffldFtn: 18, // ... the footnote subdocument
+  plcffldAtn: 19, // ... the comment subdocument
+  plcffldEdn: 48, // ... the endnote subdocument
   sttbfAtnBkmk: 37, // one entry per commented range
   plcfAtnBkf: 42, // where each commented range opens
   plcfAtnBkl: 43, // where each commented range closes
@@ -26,6 +29,7 @@ export const FC = {
   plfLfo: 74, // list overrides: what a paragraph's sprmPIlfo indexes
   sttbfRMark: 51, // revision (tracked-change) author names
   grpXstAtnOwners: 36, // comment author names (group of Xst), indexed by ATRD.ibst
+  dop: 31, // document properties (Dop)
   clx: 33,
   plcfspaMom: 40, // FSPA shape anchors in the main document (floating drawings)
   dggInfo: 50, // OfficeArt drawing group (blip store + per-shape records) in the table stream

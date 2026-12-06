@@ -13,6 +13,7 @@ import type {
   CommentMarkers,
   EditorOptions,
   NewCommentMeta,
+  PageGeometry,
   RichDoc,
   RichEditor,
 } from "../../core/types";
@@ -45,10 +46,12 @@ function rebuildComments(original: Uint8Array, bodyHtml: string, edits: CommentE
 /** Wrap a .doc byte array as an engine adapter: parse, serialize, capabilities. */
 export function createDocAdapter(bytes: Uint8Array): Adapter {
   const original = bytes.slice();
+  let sourcePage: PageGeometry | undefined;
   return {
     original,
     read(): RichDoc {
       const parts = docToParts(bytes);
+      sourcePage = parts.page;
       return {
         body: parts.body || "<p><br></p>",
         header: parts.header ?? "",
@@ -64,8 +67,10 @@ export function createDocAdapter(bytes: Uint8Array): Adapter {
     write(bodyHtml: string, editedParts, edits: CommentEdits, page, _styles, notes): Uint8Array {
       const comments = rebuildComments(original, bodyHtml, edits);
       const partBy = (path: string) => editedParts.find((p) => p.path === path)?.html;
-      const hf = { header: partBy("header"), footer: partBy("footer") };
-      return htmlToDoc(bodyHtml, page, notes, comments, hf);
+      // Even-page and first-page stories are not edited in the engine: carried over as read.
+      const hf = { ...(docToParts(original).hfExtra ?? {}), header: partBy("header"), footer: partBy("footer") };
+      // The engine passes a geometry only once the user changed it; keep the file's own otherwise.
+      return htmlToDoc(bodyHtml, page ?? sourcePage ?? docToParts(original).page, notes, comments, hf, { source: original });
     },
     newCommentMarkers(meta: NewCommentMeta): CommentMarkers {
       const cmark = (): HTMLElement => {

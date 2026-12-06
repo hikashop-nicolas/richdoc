@@ -6,6 +6,7 @@ import { FC, parseFib, parsePieceTable, readPieceText } from "./fib";
 import { docToHtml, docToParts, parseSepx } from "./read";
 import { EQUATION_DOC_GZ_B64, TEXTBOX_DOC_GZ_B64 } from "./textbox.fixture";
 import { htmlToDoc } from "./write";
+import { createDocAdapter } from "./index";
 
 describe("cfb", () => {
   it("round-trips stream content (padded to regular sectors)", () => {
@@ -121,8 +122,8 @@ describe("doc write -> read round trip", () => {
 
   it("preserves bullet and numbered lists", () => {
     const html = docToHtml(htmlToDoc("<ul><li>a</li><li>b</li></ul><ol><li>x</li><li>y</li></ol>"));
-    expect(html).toMatch(/<ul><li>a<\/li><li>b<\/li><\/ul>/);
-    expect(html).toMatch(/<ol><li>x<\/li><li>y<\/li><\/ol>/);
+    expect(html).toMatch(/<ul><li[^>]*>a<\/li><li[^>]*>b<\/li><\/ul>/);
+    expect(html).toMatch(/<ol><li[^>]*>x<\/li><li[^>]*>y<\/li><\/ol>/);
   });
 
   it("preserves tables", () => {
@@ -139,6 +140,87 @@ describe("doc write -> read round trip", () => {
     const fib = parseFib(wd);
     const text = readPieceText(wd, parsePieceTable(s.get(fib.tableStream)!, fib.fc(FC.clx).fc, fib.fc(FC.clx).lcb));
     expect(text).toMatch(/\x07\x07\r$/);
+  });
+
+  it("saves a table row too wide for one property page (sprmPHugePapx)", () => {
+    const cells = Array.from({ length: 30 }, (_, i) => `<td style="background-color:#00ff00">c${i}</td>`).join("");
+    const html = docToHtml(htmlToDoc(`<table><tr>${cells}</tr><tr>${cells}</tr></table><p>after</p>`));
+    const row = /<tr>(.*?)<\/tr>/.exec(html)![1]!;
+    expect(row.match(/<td/g)!.length).toBe(30);
+    expect(row).toContain("background-color:#00ff00");
+    expect(html).toContain("after");
+  });
+
+  it("keeps the page size and orientation when saving with the geometry untouched", () => {
+    const landscape = { widthPx: 1123, heightPx: 794, margin: { top: 96, right: 96, bottom: 96, left: 96 } };
+    const adapter = createDocAdapter(htmlToDoc("<p>wide</p>", landscape));
+    const doc = adapter.read();
+    const edits = { reactions: [], replies: [], done: new Map(), deletedComments: [], edited: [] };
+    const page = docToParts(adapter.write(doc.body.replace("wide", "wide!"), [], edits, undefined, undefined, doc.notes)).page!;
+    expect(page.widthPx).toBeGreaterThan(page.heightPx);
+    expect(Math.round(page.widthPx)).toBe(1123);
+  });
+
+  it("writes line breaks but not the <br> that only holds a block open", () => {
+    const s = readCfb(htmlToDoc("<p>a<br>b</p><p>c<br></p><p>d<br><br></p>"));
+    const wd = s.get("WordDocument")!;
+    const fib = parseFib(wd);
+    const text = readPieceText(wd, parsePieceTable(s.get(fib.tableStream)!, fib.fc(FC.clx).fc, fib.fc(FC.clx).lcb));
+    expect(text.slice(0, fib.ccpText)).toBe("a\x0bb\rc\rd\x0b\r");
+    expect(docToHtml(htmlToDoc("<p>d<br><br></p>"))).toContain("d<br><br>");
+  });
+
+  it("keeps a cell's paragraphs apart, and its list items", () => {
+    const html = docToHtml(htmlToDoc("<table><tr><td><p>one</p><p>two</p></td><td><ol><li>a</li><li>b</li></ol></td><td>x</td></tr></table>"));
+    const row = /<tr>(.*?)<\/tr>/.exec(html)![1]!;
+    expect(row.match(/<td/g)!.length).toBe(3);
+    expect(row).toMatch(/<td[^>]*><p>one<\/p><p>two<\/p><\/td>/);
+    expect(row).toMatch(/<p data-doc-ilfo="\d+" data-doc-ilvl="0"><span class="doc-numlabel"[^>]*>1\. <\/span>a<\/p><p [^>]*><span [^>]*>2\. <\/span>b<\/p>/);
+  });
+
+  it("writes a Dop, keeping the edited file's note numbering", () => {
+    const dopOf = (b: Uint8Array) => {
+      const s = readCfb(b);
+      const fib = parseFib(s.get("WordDocument")!);
+      const { fc, lcb } = fib.fc(FC.dop);
+      return s.get(fib.tableStream)!.slice(fc, fc + lcb);
+    };
+    const fresh = dopOf(htmlToDoc("<p>x</p>"));
+    expect(fresh.length).toBe(500);
+    expect(fresh[52]).toBe(0x04); // endnotes start at 1
+    // An edited file whose footnotes are numbered with roman numerals keeps that setting.
+    const s = readCfb(htmlToDoc("<p>x</p>"));
+    const fib = parseFib(s.get("WordDocument")!);
+    const table = s.get(fib.tableStream)!.slice();
+    table[fib.fc(FC.dop).fc + 54] = 0x08; // nfcFtnRef = lower roman
+    const src = writeCfb([...s].map(([name, data]) => ({ name, data: name === fib.tableStream ? table : data })));
+    expect(dopOf(htmlToDoc("<p>y</p>", undefined, undefined, undefined, undefined, { source: src }))[54]).toBe(0x08);
+  });
+
+  it("keeps capitals and small capitals", () => {
+    const html = docToHtml(htmlToDoc('<p><span style="text-transform:uppercase">loud</span> <span style="font-variant:small-caps">quiet</span></p>'));
+    expect(html).toMatch(/<span style="[^"]*text-transform:uppercase[^"]*">loud<\/span>/);
+    expect(html).toMatch(/<span style="[^"]*font-variant:small-caps[^"]*">quiet<\/span>/);
+  });
+
+  it("keeps the even-page and first-page headers and footers, and a footer of only a number", () => {
+    const hf = { header: "<p>odd head</p>", footer: "<p>7</p>", evenHeader: "<p>even head</p>", firstFooter: "<p>first foot</p>", titlePage: true };
+    const parts = docToParts(htmlToDoc("<p>body</p>", undefined, undefined, undefined, hf));
+    expect(parts.header).toContain("odd head");
+    expect(parts.footer).toContain("7");
+    expect(parts.hfExtra?.evenHeader).toContain("even head");
+    expect(parts.hfExtra?.firstFooter).toContain("first foot");
+    expect(parts.hfExtra?.titlePage).toBe(true);
+  });
+
+  it("keeps a table in the header", () => {
+    const parts = docToParts(htmlToDoc("<p>body</p>", undefined, undefined, undefined, { header: "<table><tr><td>Left</td><td>Right</td></tr></table>" }));
+    expect(parts.header).toMatch(/<td[^>]*>Left<\/td><td[^>]*>Right<\/td>/);
+  });
+
+  it("keeps the paragraphs of a text box apart", () => {
+    const html = docToHtml(htmlToDoc('<p>x</p><div class="docx-textbox"><p>one</p><p>two</p></div>'));
+    expect(html).toMatch(/<p>one<\/p><p>two<\/p>/);
   });
 
   it("preserves table cell shading (sprmTDefTableShd)", () => {
@@ -211,6 +293,28 @@ describe("doc write -> read round trip", () => {
     // Note bodies come back in reference order, footnotes before endnotes.
     expect(parts.notes?.map((n) => n.kind)).toEqual(["footnote", "footnote", "endnote"]);
     expect(parts.notes?.map((n) => n.html.replace(/<[^>]+>/g, ""))).toEqual(["First note.", "Second note.", "End note."]);
+  });
+
+  it("writes a field table for fields inside notes", () => {
+    const body = '<p>x<sup class="docx-fnref" data-fn-id="fn1" data-fn-kind="footnote"></sup><sup class="docx-fnref" data-fn-id="en1" data-fn-kind="endnote"></sup></p>';
+    const field = '<span class="docx-field" data-field="AUTHOR" contenteditable="false">Ann</span>';
+    const notes: Note[] = [
+      { id: "fn1", kind: "footnote", html: `<p>By ${field}</p>` },
+      { id: "en1", kind: "endnote", html: `<p>End ${field}</p>` },
+    ];
+    const s = readCfb(htmlToDoc(body, undefined, notes));
+    const fib = parseFib(s.get("WordDocument")!);
+    // begin, separator and end of one field each, plus the terminating CP: 3 * 4 + 4 + 3 * 2 bytes
+    expect(fib.fc(FC.plcffldFtn).lcb).toBe(22);
+    expect(fib.fc(FC.plcffldEdn).lcb).toBe(22);
+  });
+
+  it("numbers list items inside a footnote", () => {
+    const body = '<p>x<sup class="docx-fnref" data-fn-id="fn1" data-fn-kind="footnote"></sup></p>';
+    const notes: Note[] = [{ id: "fn1", kind: "footnote", html: '<p data-doc-ilfo="2" data-doc-ilvl="0">first</p><p data-doc-ilfo="2" data-doc-ilvl="0">second</p>' }];
+    const html = docToParts(htmlToDoc(body, undefined, notes)).notes![0]!.html;
+    expect(html).toMatch(/<span class="doc-numlabel"[^>]*>1\. <\/span>first/);
+    expect(html).toMatch(/<span class="doc-numlabel"[^>]*>2\. <\/span>second/);
   });
 
   it("keeps run formatting inside a footnote body", () => {

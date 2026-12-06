@@ -1,5 +1,6 @@
 import { readCfb } from "./cfb";
 import { parseFib, parsePieceTable, readPieceText, FC, type Piece } from "./fib";
+import { ListNumberer, parseDocLists, type DocLists, type ListLabel } from "./lists";
 import { mtefToMathml } from "./mtef";
 import { bytesToBase64 } from "../../core/util";
 import type { CommentThread, Note, PageGeometry } from "../../core/types";
@@ -28,6 +29,8 @@ export interface DocParts {
   comments?: CommentThread[];
   header?: string;
   footer?: string;
+  /** Even-page and first-page stories, kept read-only for the writer to carry over. */
+  hfExtra?: { evenHeader?: string; evenFooter?: string; firstHeader?: string; firstFooter?: string; titlePage?: boolean };
 }
 
 /** A footnote / endnote reference found in the main text, keyed by its character position. */
@@ -37,6 +40,8 @@ interface NoteRef {
 }
 
 interface CharProps {
+  caps?: boolean; // sprmCFCaps: shown in capitals
+  smallCaps?: boolean; // sprmCFSmallCaps
   b?: boolean;
   i?: boolean;
   u?: boolean;
@@ -71,54 +76,6 @@ const HIGHLIGHT: Record<number, string> = {
 
 // Parse the font table (Sttbfffn) into a name-by-index array. Each entry is an FFN whose
 // name (UTF-16, null-terminated) sits at offset 40 after the 1-byte cbFfnM1.
-/**
- * Which numbering each list uses, so an ordered list is not read back as a bulleted one.
- * A .doc paragraph says only "list N, level L" (sprmPIlfo / sprmPIlvl); what the marker
- * looks like lives in these two tables. Returns a lookup from ilfo (1-based) and level to
- * true when that level is numbered rather than bulleted.
- */
-function parseListTables(
-  table: Uint8Array,
-  lst: { fc: number; lcb: number },
-  lfo: { fc: number; lcb: number },
-): (ilfo: number, ilvl: number) => boolean {
-  const bullet = () => false;
-  if (!lst.lcb || !lfo.lcb) return bullet;
-  try {
-    const dv = new DataView(table.buffer, table.byteOffset, table.byteLength);
-    // PlfLst: cLst, then an LSTF each, then every list's levels back to back.
-    const cLst = dv.getInt16(lst.fc, true);
-    if (cLst <= 0) return bullet;
-    const lstf: { lsid: number; simple: boolean }[] = [];
-    for (let i = 0; i < cLst; i++) {
-      const at = lst.fc + 2 + i * 28;
-      lstf.push({ lsid: dv.getInt32(at, true), simple: (table[at + 26]! & 0x01) !== 0 });
-    }
-    // The LVLs follow, one per level: LVLF (28 bytes, nfc at offset 4, the two property-group
-    // sizes at 24 and 25), then those groups, then the number text as an Xst.
-    const numberedByLsid = new Map<number, boolean[]>();
-    let at = lst.fc + 2 + cLst * 28;
-    for (const l of lstf) {
-      const levels: boolean[] = [];
-      for (let k = 0; k < (l.simple ? 1 : 9); k++) {
-        const nfc = table[at + 4]!;
-        const cbChpx = table[at + 24]!;
-        const cbPapx = table[at + 25]!;
-        levels.push(nfc !== 23 && nfc !== 255); // 23 = bullet, 255 = no number
-        at += 28 + cbPapx + cbChpx;
-        at += 2 + dv.getUint16(at, true) * 2; // the Xst
-      }
-      numberedByLsid.set(l.lsid, levels);
-    }
-    // PlfLfo: lfoMac, then an LFO each; a paragraph's ilfo indexes this array.
-    const lfoMac = dv.getInt32(lfo.fc, true);
-    const byIlfo: (boolean[] | undefined)[] = [];
-    for (let i = 0; i < lfoMac; i++) byIlfo.push(numberedByLsid.get(dv.getInt32(lfo.fc + 4 + i * 16, true)));
-    return (ilfo, ilvl) => byIlfo[ilfo - 1]?.[Math.min(ilvl, 8)] ?? false;
-  } catch {
-    return bullet; // a table we cannot make sense of is not worth failing the whole read for
-  }
-}
 
 /**
  * Bookmarks: their names (SttbfBkmk) and the character positions they open and close at
@@ -299,6 +256,12 @@ function decodeCharSprms(g: Uint8Array, fonts: string[] = []): CharProps {
       case 0x0837:
         p.strike = v[0] !== 0;
         break;
+      case 0x083b: // sprmCFCaps
+        if (v[0] !== 0x80) p.caps = v[0] !== 0;
+        break;
+      case 0x083a: // sprmCFSmallCaps
+        if (v[0] !== 0x80) p.smallCaps = v[0] !== 0;
+        break;
       case 0x2a3e:
         p.u = v[0] !== 0;
         break;
@@ -383,6 +346,19 @@ interface Span<T> {
 }
 
 // Walk the FKP pages referenced by a PlcfBte, decoding each run's grpprl.
+// sprmPHugePapx: the paragraph's sprms live in the Data stream (a u16 size, then the sprms).
+function expandHugePapx(g: Uint8Array, data?: Uint8Array): Uint8Array {
+  if (g.length < 8 || g[2] !== 0x46 || g[3] !== 0x66 || !data) return g;
+  const at = (g[4]! | (g[5]! << 8) | (g[6]! << 16) | (g[7]! << 24)) >>> 0;
+  if (at + 2 > data.length) return g;
+  const cb = data[at]! | (data[at + 1]! << 8);
+  const out = new Uint8Array(2 + cb + g.length - 8);
+  out.set(g.subarray(0, 2));
+  out.set(data.subarray(at + 2, at + 2 + cb), 2);
+  out.set(g.subarray(8), 2 + cb); // any sprms after the pointer still apply
+  return out;
+}
+
 function readFkpSpans<T>(
   wd: Uint8Array,
   table: Uint8Array,
@@ -390,6 +366,7 @@ function readFkpSpans<T>(
   lcbPlc: number,
   isPapx: boolean,
   decode: (g: Uint8Array) => T,
+  data?: Uint8Array,
 ): Span<T>[] {
   if (lcbPlc < 8) return [];
   const plc = table.subarray(fcPlc, fcPlc + lcbPlc);
@@ -415,7 +392,7 @@ function readFkpSpans<T>(
           const cb = fkp[bOff * 2];
           const grpprlLen = cb === 0 ? fkp[bOff * 2 + 1] * 2 : cb * 2 - 1;
           const start = bOff * 2 + (cb === 0 ? 2 : 1);
-          props = decode(fkp.subarray(start, start + grpprlLen)); // includes istd
+          props = decode(expandHugePapx(fkp.subarray(start, start + grpprlLen), data)); // includes istd
         }
       } else {
         const off = fkp[wordOffBase + r];
@@ -564,16 +541,32 @@ export function parseSepx(wd: Uint8Array, fcSepx: number): PageGeometry | undefi
 
 // Parse every section from the PlcfSed: its end CP and its geometry. A single-section document
 // yields one entry; a multi-section one yields a geometry per section, in document order.
-function parseSections(wd: Uint8Array, table: Uint8Array, fcSed: number, lcbSed: number): { endCp: number; geom?: PageGeometry }[] {
+// sprmSFTitlePage in a SEPX: the section's first page uses the first-page header/footer.
+function sepxTitlePage(wd: Uint8Array, fcSepx: number): boolean {
+  if (fcSepx === 0xffffffff || fcSepx + 2 > wd.length) return false;
+  const cb = wd[fcSepx]! | (wd[fcSepx + 1]! << 8);
+  const g = wd.subarray(fcSepx + 2, fcSepx + 2 + cb);
+  for (let i = 0; i + 2 <= g.length;) {
+    const op = g[i]! | (g[i + 1]! << 8);
+    i += 2;
+    const spra = (op >> 13) & 7;
+    const len = spra === 6 ? g[i++]! : [1, 1, 2, 4, 2, 2, 0, 3][spra]!;
+    if (op === 0x300a) return g[i] !== 0;
+    i += len;
+  }
+  return false;
+}
+
+function parseSections(wd: Uint8Array, table: Uint8Array, fcSed: number, lcbSed: number): { endCp: number; geom?: PageGeometry; titlePage?: boolean }[] {
   if (lcbSed < 16) return [];
   const nSed = (lcbSed - 4) / 16; // PLCF: 4*(n+1) CPs + 12*n Sed = 16n+4
   const sedBase = 4 * (nSed + 1);
   const sdv = new DataView(table.buffer, table.byteOffset + fcSed, lcbSed);
-  const out: { endCp: number; geom?: PageGeometry }[] = [];
+  const out: { endCp: number; geom?: PageGeometry; titlePage?: boolean }[] = [];
   for (let k = 0; k < nSed; k++) {
     const endCp = sdv.getUint32((k + 1) * 4, true);
     const fcSepx = sdv.getUint32(sedBase + k * 12 + 2, true); // Sed: fn(2) then fcSepx(4)
-    out.push({ endCp, geom: parseSepx(wd, fcSepx) });
+    out.push({ endCp, geom: parseSepx(wd, fcSepx), titlePage: sepxTitlePage(wd, fcSepx) });
   }
   return out;
 }
@@ -609,8 +602,19 @@ function renderNoteBody(
   charSpans: Span<CharProps>[],
   imageAt: (offset: number) => string | null = () => null,
   styleChpAt: (cp: number) => CharProps | undefined = () => undefined,
+  paraAt: (cp: number) => ParaProps | undefined = () => undefined,
+  listLabel: (ilfo: number, ilvl: number) => ListLabel | null = () => null,
 ): string {
   const paras: string[] = [];
+  // A table in the story (a header laid out in cells): rows of cells of paragraphs.
+  let rows: string[][] = [];
+  let cells: string[] = [];
+  let cellParas: string[] = [];
+  const flushTable = () => {
+    if (!rows.length) return;
+    paras.push(`<table style="border-collapse:collapse">${rows.map((r) => `<tr>${r.map((c) => `<td style="padding:2px 6px">${c || "<br>"}</td>`).join("")}</tr>`).join("")}</table>`);
+    rows = [];
+  };
   let runHtml = "";
   let curStyle: string | null = null;
   let curText = "";
@@ -620,9 +624,22 @@ function renderNoteBody(
     runHtml += curStyle ? `<span style="${curStyle}">${body}</span>` : body;
     curText = "";
   };
-  const flushPara = () => {
+  const flushPara = (cp = -1) => {
     flushRun();
-    paras.push(`<p>${runHtml || "<br>"}</p>`);
+    const pp = cp >= 0 ? paraAt(cp) : undefined;
+    if (pp?.inTable) {
+      const c = full.charCodeAt(cp);
+      if (pp.ttp) { if (runHtml || cellParas.length) cells.push(cellParas.join("") + (cellParas.length ? `<p>${runHtml || "<br>"}</p>` : runHtml)); rows.push(cells); cells = []; }
+      else if (c === PARA) cellParas.push(`<p>${runHtml || "<br>"}</p>`);
+      else cells.push(cellParas.length ? cellParas.join("") + `<p>${runHtml || "<br>"}</p>` : runHtml);
+      if (!(c === PARA && !pp.ttp)) cellParas = [];
+    } else {
+      flushTable();
+      // A list paragraph in a note or text box: its marker inline, its list kept for the writer.
+      const label = pp?.ilfo && pp.ilfo > 0 ? listLabel(pp.ilfo, pp.ilvl ?? 0) : null;
+      if (label && pp?.ilfo) paras.push(`<p data-doc-ilfo="${pp.ilfo}" data-doc-ilvl="${pp.ilvl ?? 0}"><span class="doc-numlabel" contenteditable="false">${esc(label.text)}${label.follow === 2 ? "" : " "}</span>${runHtml}</p>`);
+      else paras.push(`<p>${runHtml || "<br>"}</p>`);
+    }
     runHtml = "";
     curStyle = null;
   };
@@ -677,7 +694,8 @@ function renderNoteBody(
       if (img) { flushRun(); runHtml += img; }
       continue;
     }
-    if (c === PARA) { flushPara(); continue; }
+    if (c === PARA || (c === 0x07 && paraAt(cp)?.inTable)) { flushPara(cp); continue; }
+    if (c === 0x07) { curText += "\t"; continue; } // a cell mark with no table info: keep cells apart
     if (c === 0x09) { if (swallowTab) { swallowTab = false; continue; } curText += "\t"; continue; }
     if (c === 0x0b) { curText += "\n"; continue; }
     if (c === 0x02 || c < 0x09) continue;
@@ -690,6 +708,7 @@ function renderNoteBody(
     curText += full[cp];
   }
   if (curText || runHtml) flushPara();
+  flushTable();
   while (paras.length > 1 && paras[paras.length - 1] === "<p><br></p>") paras.pop();
   return paras.join("") || "<p><br></p>";
 }
@@ -710,6 +729,8 @@ function parseNotes(
   charSpans: Span<CharProps>[],
   refMap: Map<number, NoteRef>,
   imageAt: (offset: number) => string | null = () => null,
+  paraAt: (cp: number) => ParaProps | undefined = () => undefined,
+  listLabel: (ilfo: number, ilvl: number) => ListLabel | null = () => null,
 ): Note[] {
   if (ccpSub <= 0) return [];
   const ref = fib.fc(refIdx);
@@ -721,7 +742,7 @@ function parseNotes(
   for (let i = 0; i < cNotes; i++) {
     const id = `${kind === "footnote" ? "fn" : "en"}${i + 1}`;
     refMap.set(refCps[i], { id, kind });
-    notes.push({ id, kind, html: renderNoteBody(full, subStart + txtCps[i], subStart + txtCps[i + 1], cpToFc, charSpans, imageAt) });
+    notes.push({ id, kind, html: renderNoteBody(full, subStart + txtCps[i], subStart + txtCps[i + 1], cpToFc, charSpans, imageAt, undefined, paraAt, listLabel) });
   }
   return notes;
 }
@@ -811,7 +832,8 @@ function parseHeaderFooter(
   charSpans: Span<CharProps>[],
   imageAt: (offset: number) => string | null = () => null,
   styleChpAt: (cp: number) => CharProps | undefined = () => undefined,
-): { header: string; footer: string } {
+  paraAt: (cp: number) => ParaProps | undefined = () => undefined,
+): { header: string; footer: string; extra?: NonNullable<DocParts["hfExtra"]> } {
   const empty = { header: "", footer: "" };
   if (fib.ccpHdd <= 0) return empty;
   const hdd = fib.fc(FC.plcfHdd);
@@ -820,12 +842,13 @@ function parseHeaderFooter(
   const n = hdd.lcb / 4;
   const cp = (k: number) => (k < n ? dv.getUint32(k * 4, true) : dv.getUint32((n - 1) * 4, true));
   const base = fib.ccpText + fib.ccpFtn;
-  const story = (i: number) => (cp(i + 1) > cp(i) ? renderNoteBody(full, base + cp(i), base + cp(i + 1), cpToFc, charSpans, imageAt, styleChpAt) : "");
+  const story = (i: number) => (cp(i + 1) > cp(i) ? renderNoteBody(full, base + cp(i), base + cp(i + 1), cpToFc, charSpans, imageAt, styleChpAt, paraAt) : "");
   const clean = (h: string) => (h === "<p><br></p>" ? "" : h);
   // Each section has its own 6 stories after the 6 note separators: [evenHdr, oddHdr, evenFtr,
   // oddFtr, firstHdr, firstFtr]. The cover section's footer is often just a page number while a
   // later section carries the real running footer, so pick the section story with the most text.
-  const letters = (h: string) => h.replace(/<[^>]+>/g, "").replace(/[^\p{L}]/gu, "").length;
+  // Letters weigh most; a story of only digits (a bare page number) still beats an empty one.
+  const letters = (h: string) => { const t = h.replace(/<[^>]+>/g, ""); return t.replace(/[^\p{L}]/gu, "").length * 1000 + t.replace(/\s/g, "").length; };
   const sections = Math.max(1, Math.floor((n - 6) / 6));
   const pick = (slot: number): string => {
     let best = "";
@@ -835,7 +858,9 @@ function parseHeaderFooter(
     }
     return best;
   };
-  return { header: clean(pick(1)), footer: clean(pick(3)) };
+  const extra = { evenHeader: clean(pick(0)), evenFooter: clean(pick(2)), firstHeader: clean(pick(4)), firstFooter: clean(pick(5)) };
+  const any = Object.values(extra).some(Boolean);
+  return { header: clean(pick(1)), footer: clean(pick(3)), extra: any ? extra : undefined };
 }
 
 // Parse the textbox subdocument: the story text of every drawn text box, sitting after the
@@ -851,6 +876,8 @@ function parseTextboxes(
   cpToFc: (cp: number) => number,
   charSpans: Span<CharProps>[],
   imageAt: (offset: number) => string | null = () => null,
+  paraAt: (cp: number) => ParaProps | undefined = () => undefined,
+  listLabel: (ilfo: number, ilvl: number) => ListLabel | null = () => null,
 ): string[] {
   if (fib.ccpTxbx <= 0) return [];
   const txbxStart = fib.ccpText + fib.ccpFtn + fib.ccpHdd + fib.ccpAtn + fib.ccpEdn;
@@ -861,7 +888,7 @@ function parseTextboxes(
   for (let i = 0; i < cps.length - 2; i++) {
     const a = txbxStart + cps[i];
     const b = txbxStart + cps[i + 1];
-    if (b > a) boxes.push(renderNoteBody(full, a, b, cpToFc, charSpans, imageAt));
+    if (b > a) boxes.push(renderNoteBody(full, a, b, cpToFc, charSpans, imageAt, undefined, paraAt, listLabel));
   }
   return boxes;
 }
@@ -985,6 +1012,43 @@ function parseFloats(wd: Uint8Array, table: Uint8Array, fib: ReturnType<typeof p
   return floats;
 }
 
+/** A source document's list definitions and font names, for the writer to carry them over. */
+export interface ListSource {
+  lists: DocLists;
+  fonts: string[];
+}
+
+/** The source document's Dop (document properties), as stored. */
+export function docDop(bytes: Uint8Array): Uint8Array | undefined {
+  try {
+    const cfb = readCfb(bytes);
+    const wd = cfb.get("WordDocument");
+    if (!wd) return undefined;
+    const fib = parseFib(wd);
+    const { fc, lcb } = fib.fc(FC.dop);
+    const t = cfb.get(fib.tableStream);
+    return t && lcb && fc + lcb <= t.length ? t.slice(fc, fc + lcb) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+export function docListSource(bytes: Uint8Array): ListSource | undefined {
+  try {
+    const cfb = readCfb(bytes);
+    const wd = cfb.get("WordDocument");
+    if (!wd) return undefined;
+    const fib = parseFib(wd);
+    const table = cfb.get(fib.tableStream);
+    if (!table) return undefined;
+    const lists = parseDocLists(table, fib.fc(FC.plfLst), fib.fc(FC.plfLfo));
+    const sttb = fib.fc(FC.sttbfffn);
+    return lists ? { lists, fonts: parseFontTable(table, sttb.fc, sttb.lcb) } : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export function docToParts(bytes: Uint8Array): DocParts {
   const cfb = readCfb(bytes);
   const wd = cfb.get("WordDocument");
@@ -1001,19 +1065,19 @@ export function docToParts(bytes: Uint8Array): DocParts {
 
   const sttb = fib.fc(FC.sttbfffn);
   const fonts = parseFontTable(table, sttb.fc, sttb.lcb);
-  const listFmt = parseListTables(table, fib.fc(FC.plfLst), fib.fc(FC.plfLfo));
+  const docLists = parseDocLists(table, fib.fc(FC.plfLst), fib.fc(FC.plfLfo));
   const bookmarks = parseBookmarks(table, fib.fc(FC.sttbfBkmk), fib.fc(FC.plcfBkf), fib.fc(FC.plcfBkl));
   const chpxPlc = fib.fc(FC.plcfBteChpx);
   const papxPlc = fib.fc(FC.plcfBtePapx);
   const charSpans = readFkpSpans(wd, table, chpxPlc.fc, chpxPlc.lcb, false, (g) => decodeCharSprms(g, fonts));
-  const paraSpans = readFkpSpans(wd, table, papxPlc.fc, papxPlc.lcb, true, decodeParaSprms);
+  const paraSpans = readFkpSpans(wd, table, papxPlc.fc, papxPlc.lcb, true, decodeParaSprms, cfb.get("Data"));
   const stshFc = fib.fc(FC.stshf);
   const headings = parseStyleHeadings(table, stshFc.fc, stshFc.lcb);
   const styleChps = parseStyleChps(table, stshFc.fc, stshFc.lcb, fonts);
   // The default style (istd 0 = Normal) IS the document default, so only carry a style's DELTA
   // from it: a plain Normal paragraph then adds no formatting, while e.g. a bold Title style does.
   const defaultChp = styleChps.get(0)?.chp ?? {};
-  const CHP_KEYS = ["b", "i", "u", "strike", "sizeHalf", "color", "font", "highlight"] as const;
+  const CHP_KEYS = ["b", "i", "u", "strike", "sizeHalf", "color", "font", "highlight", "caps", "smallCaps"] as const;
   const deltaChp = (chp: CharProps): CharProps | undefined => {
     const d: CharProps = {};
     let has = false;
@@ -1070,15 +1134,19 @@ export function docToParts(bytes: Uint8Array): DocParts {
   const ftnStart = ccp;
   const atnStart = ccp + fib.ccpFtn + fib.ccpHdd;
   const ednStart = ccp + fib.ccpFtn + fib.ccpHdd + fib.ccpAtn;
+  // Notes and text boxes number their own list paragraphs, apart from the body.
+  const paraAtCp = (cp: number) => lookup(paraSpans, cpToFc(cp));
+  const subNumberer = docLists ? new ListNumberer(docLists) : null;
+  const subLabel = (ilfo: number, ilvl: number) => subNumberer?.next(ilfo, ilvl) ?? null;
   const notes = [
-    ...parseNotes(full, fib, table, "footnote", ftnStart, fib.ccpFtn, FC.plcffndRef, FC.plcffndTxt, cpToFc, charSpans, refMap, imageAt),
-    ...parseNotes(full, fib, table, "endnote", ednStart, fib.ccpEdn, FC.plcfendRef, FC.plcfendTxt, cpToFc, charSpans, refMap, imageAt),
+    ...parseNotes(full, fib, table, "footnote", ftnStart, fib.ccpFtn, FC.plcffndRef, FC.plcffndTxt, cpToFc, charSpans, refMap, imageAt, paraAtCp, subLabel),
+    ...parseNotes(full, fib, table, "endnote", ednStart, fib.ccpEdn, FC.plcfendRef, FC.plcfendTxt, cpToFc, charSpans, refMap, imageAt, paraAtCp, subLabel),
   ];
   const commentIds: string[] = [];
   const comments = parseComments(full, fib, table, atnStart, cpToFc, charSpans, cmtRefMap, commentIds);
   const cmtRanges = parseCommentRanges(table, text, fib.fc(FC.plcfandRef), fib.fc(FC.plcfAtnBkf), fib.fc(FC.plcfAtnBkl), commentIds);
-  const { header, footer } = parseHeaderFooter(full, fib, table, cpToFc, charSpans, imageAt, styleChpAt);
-  const textboxes = parseTextboxes(full, fib, table, cpToFc, charSpans, imageAt);
+  const { header, footer, extra: hfExtra } = parseHeaderFooter(full, fib, table, cpToFc, charSpans, imageAt, styleChpAt, (cp) => lookup(paraSpans, cpToFc(cp)));
+  const textboxes = parseTextboxes(full, fib, table, cpToFc, charSpans, imageAt, paraAtCp, subLabel);
   // An MS Equation 3.0 object stores its formula as MTEF in the "Equation Native" stream. We
   // can recover MathML for the common constructs; multiple equations can't be told apart from
   // the flat stream map, so only the first renders as math and the rest as a placeholder.
@@ -1088,12 +1156,13 @@ export function docToParts(bytes: Uint8Array): DocParts {
   const rmAuthors = parseSttbStrings(table, rmFc.fc, rmFc.lcb);
   const floats = parseFloats(wd, table, fib);
   return {
-    body: buildHtml(text, cpToFc, charSpans, paraSpans, refMap, cmtRefMap, imageAt, rmAuthors, sectionBreaks, textboxes, { mathml: equationMathml, present: !!eqNative }, floats, listFmt, bookmarks, cmtRanges),
+    body: buildHtml(text, cpToFc, charSpans, paraSpans, refMap, cmtRefMap, imageAt, rmAuthors, sectionBreaks, textboxes, { mathml: equationMathml, present: !!eqNative }, floats, docLists, bookmarks, cmtRanges),
     page,
     notes: notes.length ? notes : undefined,
     comments: comments.length ? comments : undefined,
     header: header || undefined,
     footer: footer || undefined,
+    hfExtra: hfExtra ? { ...hfExtra, titlePage: !!sections[0]?.titlePage } : undefined,
   };
 }
 
@@ -1149,6 +1218,8 @@ function runStyle(p: CharProps | undefined, isHeading = false): string {
   if (p.color && p.color !== "#000000") s.push(`color:${p.color}`);
   if (p.font) s.push(`font-family:${/\s/.test(p.font) ? `'${p.font}'` : p.font}`);
   if (p.highlight) s.push(`background-color:${p.highlight}`);
+  if (p.caps) s.push("text-transform:uppercase");
+  if (p.smallCaps) s.push("font-variant:small-caps");
   return s.join(";");
 }
 
@@ -1165,12 +1236,13 @@ function buildHtml(
   textboxes: string[] = [],
   equation: { mathml: string | null; present: boolean } = { mathml: null, present: false },
   floats: DocFloat[] = [],
-  /** Whether a given list and level is numbered rather than bulleted. */
-  listFmt: (ilfo: number, ilvl: number) => boolean = () => false,
+  /** The document's list definitions, for each list paragraph's real marker. */
+  docLists: DocLists | null = null,
   bookmarks: { starts: Map<number, string[]>; ends: Map<number, string[]> } = { starts: new Map(), ends: new Map() },
   cmtRanges: { open: Map<number, string>; close: Map<number, string> } = { open: new Map(), close: new Map() },
 ): string {
-  const blocks: { tag: string; attr: string; inner: string }[] = [];
+  const blocks: Block[] = [];
+  const numberer = docLists ? new ListNumberer(docLists) : null;
   // Floating drawings by their anchor CP; the first image already shown inline (a shape that is also
   // an inline/textbox picture) is skipped so it does not appear twice.
   const floatsByCp = new Map<number, DocFloat[]>();
@@ -1214,6 +1286,7 @@ function buildHtml(
   let tableRowHdr: boolean[] = [];
   let tableRowShd: (string | null)[][] = []; // per-row, per-cell background colour (parallel to tableRows)
   let rowCells: string[] = [];
+  let cellParas: string[] = []; // finished paragraphs of the current cell
   const flushTable = (): void => {
     if (!tableRows.length) return;
     const row = (cells: string[], r: number): string => `<tr>${cells.map((c, i) => {
@@ -1237,10 +1310,6 @@ function buildHtml(
     tableRowHdr = [];
   };
 
-  // Running number per list level, so an ordered list reads back as 1., 2., 3. A plain
-  // paragraph between two lists starts the next one over, which is what Word shows.
-  const listCounters = new Map<string, number>();
-
   const flushRun = (): void => {
     if (!curText) return;
     const body = esc(curText).replace(/\n/g, "<br>");
@@ -1260,17 +1329,32 @@ function buildHtml(
     if (pp?.spaceBeforeTw) styles.push(`margin-top:${Math.round(pp.spaceBeforeTw / 15)}px`);
     if (pp?.spaceAfterTw) styles.push(`margin-bottom:${Math.round(pp.spaceAfterTw / 15)}px`);
     if (pp?.inTable) {
-      if (pp.ttp) {
+      // A list paragraph in a cell shows its marker inline and keeps its list for the writer.
+      const cellLabel = pp.ilfo && pp.ilfo > 0 && !pp.ttp ? numberer?.next(pp.ilfo, pp.ilvl ?? 0) : null;
+      let pAttr = styles.filter((x) => x.startsWith("text-align")).map((x) => ` style="${x}"`).join("");
+      if (cellLabel) {
+        pAttr += ` data-doc-ilfo="${pp.ilfo}" data-doc-ilvl="${pp.ilvl ?? 0}"`;
+        runHtml = `<span class="doc-numlabel" contenteditable="false">${esc(cellLabel.text)}${cellLabel.follow === 2 ? "" : " "}</span>${runHtml}`;
+      }
+      // A cell of several paragraphs (or a list one) holds a <p> per paragraph; a plain one stays inline.
+      const cellHtml = (): string => {
+        const html = cellParas.length || pAttr ? cellParas.join("") + `<p${pAttr}>${runHtml || "<br>"}</p>` : runHtml;
+        cellParas = [];
+        return html;
+      };
+      if (!pp.ttp && text.charCodeAt(cp) === PARA) {
+        cellParas.push(`<p${pAttr}>${runHtml || "<br>"}</p>`);
+      } else if (pp.ttp) {
         // The row terminator: Word/LibreOffice put the last cell's content on the ttp
         // paragraph itself (no separate row mark), so add it before closing the row. Our
         // own writer emits an empty ttp paragraph, which contributes no extra cell.
-        if (runHtml) rowCells.push(runHtml);
+        if (runHtml || cellParas.length) rowCells.push(cellHtml());
         tableRows.push(rowCells);
         tableRowHdr.push(!!pp.tableHeader);
         tableRowShd.push(pp.cellShd ?? []);
         rowCells = [];
       } else {
-        rowCells.push(runHtml);
+        rowCells.push(cellHtml());
       }
       runHtml = "";
       curStyle = null;
@@ -1278,21 +1362,20 @@ function buildHtml(
       return;
     }
     flushTable();
-    // A list-formatted paragraph (sprmPIlfo) gets the marker the list grouping recognises,
-    // numbered or bulleted according to the document's own list definition. Deeper levels
-    // add an indent.
-    if (pp?.ilfo && pp.ilfo > 0 && curHeading < 1 && !pp.inTable) {
-      const key = `${pp.ilfo}:${pp.ilvl ?? 0}`;
-      if (listFmt(pp.ilfo, pp.ilvl ?? 0)) {
-        const n = (listCounters.get(key) ?? 0) + 1;
-        listCounters.set(key, n);
-        runHtml = `${n}.\t${runHtml}`;
-      } else {
-        listCounters.delete(key);
-        runHtml = `•\t${runHtml}`;
+    // A list paragraph (sprmPIlfo) keeps its list and level for the writer and shows the
+    // marker Word computes from the document's own definitions.
+    let list: Block["list"];
+    let listAttr = "";
+    const label = pp?.ilfo && pp.ilfo > 0 && !pp.inTable ? numberer?.next(pp.ilfo, pp.ilvl ?? 0) : null;
+    if (label && pp?.ilfo) {
+      const ilvl = pp.ilvl ?? 0;
+      listAttr = ` data-doc-ilfo="${pp.ilfo}" data-doc-ilvl="${ilvl}"`;
+      if (curHeading >= 1) runHtml = `<span class="doc-numlabel" contenteditable="false">${esc(label.text)}${label.follow === 2 ? "" : " "}</span>${runHtml}`;
+      else {
+        list = { ordered: label.ordered, label: label.text + (label.follow === 2 ? "" : " "), ilfo: pp.ilfo };
+        if (ilvl && !pp.indentTwips) styles.push(`margin-left:${ilvl * 24}px`);
       }
-      if (pp.ilvl) styles.push(`margin-left:${pp.ilvl * 24}px`);
-    } else if (listCounters.size) listCounters.clear(); // a non-list paragraph ends the run
+    }
     // A paragraph flagged "page break before" starts a new page: an inline manual-break marker the
     // paginator honours (it breaks before a block that contains one).
     if (pp?.pageBreakBefore) runHtml = `<span class="docx-pagebreak" contenteditable="false" data-docx-pagebreak="manual"></span>${runHtml}`;
@@ -1302,9 +1385,10 @@ function buildHtml(
     paraFloatReserve = 0;
     const cls = paraHasFloat ? ' class="docx-float-anchor"' : "";
     paraHasFloat = false;
-    const attr = cls + (styles.length ? ` style="${styles.join(";")}"` : "") + secAttr;
+    const attr = cls + (styles.length ? ` style="${styles.join(";")}"` : "") + secAttr + listAttr;
     const tag = curHeading >= 1 && curHeading <= 6 ? `h${curHeading}` : "p";
-    blocks.push({ tag, attr, inner: runHtml || "<br>" });
+    // A trailing line break needs a second <br>: a browser does not show the last one.
+    blocks.push({ tag, attr, inner: runHtml.endsWith("<br>") ? runHtml + "<br>" : runHtml || "<br>", list });
     // A text box anchored in this paragraph renders as a bordered block right after it (its
     // float position is not modelled; on save it degrades to a plain paragraph).
     for (const box of pendingTextboxes)
@@ -1534,10 +1618,33 @@ function listMarker(inner: string): { kind: "ul" | "ol"; rest: string } | null {
   return null;
 }
 
-function blocksToHtml(blocks: { tag: string; attr: string; inner: string }[]): string {
+interface Block {
+  tag: string;
+  attr: string;
+  inner: string;
+  list?: { ordered: boolean; label: string; ilfo: number }; // a paragraph of a real .doc list
+}
+
+// The marker as a CSS string, so the editor shows "2.3.1" or "a)" without it entering the text.
+const cssLabel = (s: string): string => `'${s.replace(/\\/g, "\\\\").replace(/'/g, "\\'").replace(/\t/g, " ").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/"/g, "&quot;")}'`;
+
+function blocksToHtml(blocks: Block[]): string {
   const out: string[] = [];
   let i = 0;
   while (i < blocks.length) {
+    if (blocks[i].list) {
+      const tag = blocks[i].list!.ordered ? "ol" : "ul";
+      const items: string[] = [];
+      const ilfo = blocks[i].list!.ilfo;
+      for (; i < blocks.length && blocks[i].list?.ilfo === ilfo; i++) {
+        const b = blocks[i];
+        const ls = `list-style-type:${b.list!.label.trim() ? cssLabel(b.list!.label) : "none"}`;
+        const attr = /style="/.test(b.attr) ? b.attr.replace(/style="/, `style="${ls};`) : `${b.attr} style="${ls}"`;
+        items.push(`<li${attr}>${b.inner}</li>`);
+      }
+      out.push(`<${tag}>${items.join("")}</${tag}>`);
+      continue;
+    }
     const m = blocks[i].tag === "p" ? listMarker(blocks[i].inner) : null;
     if (m) {
       const kind = m.kind;

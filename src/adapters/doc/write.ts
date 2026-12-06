@@ -1,5 +1,6 @@
 import { writeCfb } from "./cfb";
 import { FC } from "./fib";
+import { docDop, docListSource, type ListSource } from "./read";
 import { B64, b64 } from "./templates";
 import type { Note, PageGeometry } from "../../core/types";
 
@@ -28,6 +29,8 @@ interface Run {
   i: boolean;
   u: boolean;
   strike: boolean;
+  caps?: boolean; // sprmCFCaps
+  smallCaps?: boolean; // sprmCFSmallCaps
   sizeHalf?: number; // font size in half-points
   color?: number; // packed RR | GG<<8 | BB<<16
   font?: string; // font family name
@@ -51,14 +54,14 @@ interface Para {
   align: number; // 0 left, 1 center, 2 right, 3 justify
   runs: Run[];
   istd: number; // paragraph style index (0 = Normal, 1..6 = Heading 1..6)
-  list?: { ordered: boolean; ilvl: number }; // sprmPIlfo / sprmPIlvl: real list formatting
+  list?: { ordered: boolean; ilvl: number; ilfo?: number }; // sprmPIlfo / sprmPIlvl; ilfo set = the source's list
   indentTwips?: number; // left indent in twips
   spaceBeforeTw?: number; // space above the paragraph (twips) -> sprmPDyaBefore
   spaceAfterTw?: number; // space below the paragraph (twips) -> sprmPDyaAfter
   endChar?: number; // paragraph terminator (0x0D normally, 0x07 for table cells/rows)
   table?: { cell?: boolean; ttp?: boolean; cols?: number; shd?: (number | null)[]; header?: boolean };
   noteBoundary?: SubKind; // first para of a note/comment (or its subdoc's trailing mark)
-  hddFooter?: boolean; // first paragraph of the footer story inside the header/footer subdoc
+  hddStory?: number; // first paragraph of header/footer story slot 0..5 (even/odd/first)
   secBreak?: PageGeometry; // this paragraph ends a section with this geometry
 }
 
@@ -88,6 +91,8 @@ interface Fmt {
   i: boolean;
   u: boolean;
   strike: boolean;
+  caps?: boolean;
+  smallCaps?: boolean;
   sizeHalf?: number;
   color?: number;
   font?: string;
@@ -146,6 +151,8 @@ function applyInlineStyle(f: Fmt, el: Element): Fmt {
   if (/font-style:\s*italic/i.test(style)) out.i = true;
   if (/text-decoration:[^;]*underline/i.test(style)) out.u = true;
   if (/text-decoration:[^;]*line-through/i.test(style)) out.strike = true;
+  if (/text-transform:\s*uppercase/i.test(style)) out.caps = true;
+  if (/font-variant:\s*small-caps/i.test(style)) out.smallCaps = true;
   const size = style.match(/font-size:\s*([\d.]+)pt/i);
   if (size) out.sizeHalf = Math.round(parseFloat(size[1]) * 2);
   const col = style.match(/(?:^|[;\s])color:\s*([^;]+)/i);
@@ -165,7 +172,7 @@ function applyInlineStyle(f: Fmt, el: Element): Fmt {
 }
 
 function mkRun(text: string, f: Fmt): Run {
-  return { text, b: f.b, i: f.i, u: f.u, strike: f.strike, sizeHalf: f.sizeHalf, color: f.color, font: f.font, highlight: f.highlight, rev: f.rev, rmAuthor: f.rmAuthor, rmDate: f.rmDate };
+  return { text, b: f.b, i: f.i, u: f.u, strike: f.strike, caps: f.caps, smallCaps: f.smallCaps, sizeHalf: f.sizeHalf, color: f.color, font: f.font, highlight: f.highlight, rev: f.rev, rmAuthor: f.rmAuthor, rmDate: f.rmDate };
 }
 
 // An <img> becomes a picture placeholder run (0x01, special) carrying the decoded image bytes
@@ -206,6 +213,16 @@ function floatRun(el: HTMLElement, f: Fmt): Run | null {
   };
 }
 
+const BR_BLOCKS = new Set(["p", "h1", "h2", "h3", "h4", "h5", "h6", "li", "div", "blockquote", "pre", "td", "th", "body"]);
+/** Whether nothing with content follows this <br> before the end of its block. */
+function trailingBr(el: Element): boolean {
+  for (let n: Element | null = el; n; n = n.parentElement) {
+    for (let s = n.nextSibling; s; s = s.nextSibling) if (s.nodeType !== 3 || s.textContent) return false;
+    if (BR_BLOCKS.has(n.parentElement?.tagName.toLowerCase() ?? "body")) return true;
+  }
+  return true;
+}
+
 function collectRuns(node: Node, f: Fmt, runs: Run[]): void {
   for (const child of Array.from(node.childNodes)) {
     if (child.nodeType === 3) {
@@ -215,7 +232,8 @@ function collectRuns(node: Node, f: Fmt, runs: Run[]): void {
       const el = child as Element;
       const tag = el.tagName.toLowerCase();
       if (tag === "br") {
-        runs.push({ text: "", b: f.b, i: f.i, u: f.u, strike: f.strike, sizeHalf: f.sizeHalf, color: f.color });
+        // A line break inside the paragraph is Word's 0x0B; the last <br> of a block only holds it open.
+        runs.push({ text: trailingBr(el) ? "" : "\x0b", b: f.b, i: f.i, u: f.u, strike: f.strike, sizeHalf: f.sizeHalf, color: f.color });
         continue;
       }
       if (el.getAttribute("data-docx-pagebreak") || el.classList.contains("docx-pagebreak")) {
@@ -242,6 +260,7 @@ function collectRuns(node: Node, f: Fmt, runs: Run[]): void {
         continue;
       }
       if (el.classList.contains("docx-cmark")) continue; // docx comment markers carry no text
+      if (el.classList.contains("doc-numlabel")) continue; // a heading's shown number comes from its list
       if (el.classList.contains("docx-eq-raw")) continue; // an unrecoverable imported equation: drop the marker
       if (el.classList.contains("docx-eq")) {
         // We can't synthesise an equation OLE object; degrade to the math's text content.
@@ -355,6 +374,37 @@ function emitToc(el: HTMLElement, paras: Para[]): void {
   });
 }
 
+const CELL_BLOCKS = new Set(["p", "div", "h1", "h2", "h3", "h4", "h5", "h6", "li", "blockquote", "pre"]);
+/** A cell's paragraphs: one per block it holds, the last ending in the cell mark (0x07). */
+function cellParas(td: Element): Para[] {
+  const F: Fmt = { b: false, i: false, u: false, strike: false };
+  const blocks: Element[] = [];
+  const flat = (el: Element): boolean => {
+    for (const n of Array.from(el.childNodes)) {
+      if (n.nodeType === 3) { if (n.textContent?.trim()) return false; continue; }
+      if (n.nodeType !== 1) continue;
+      const t = (n as Element).tagName.toLowerCase();
+      if (t === "ul" || t === "ol") { if (!flat(n as Element)) return false; }
+      else if (CELL_BLOCKS.has(t)) blocks.push(n as Element);
+      else return false;
+    }
+    return true;
+  };
+  if (!flat(td) || !blocks.length) {
+    const cr: Run[] = [];
+    collectRuns(td, F, cr);
+    return [{ align: 0, runs: cr, istd: 0, endChar: 0x07, table: { cell: true } }];
+  }
+  return blocks.map((b, i) => {
+    const runs: Run[] = [];
+    collectRuns(b, F, runs);
+    const ilfo = Number(b.getAttribute("data-doc-ilfo")) || 0;
+    const list = ilfo > 0 ? { ordered: true, ilvl: Math.min(8, Number(b.getAttribute("data-doc-ilvl")) || 0), ilfo }
+      : b.tagName === "LI" ? { ordered: b.parentElement?.tagName === "OL", ilvl: 0 } : undefined;
+    return { align: blockAlign(b), runs, istd: 0, list, endChar: i === blocks.length - 1 ? 0x07 : undefined, table: { cell: true } };
+  });
+}
+
 function parseHtml(bodyHtml: string): Para[] {
   const doc = new DOMParser().parseFromString(`<body>${bodyHtml}</body>`, "text/html");
   const paras: Para[] = [];
@@ -371,13 +421,14 @@ function parseHtml(bodyHtml: string): Para[] {
         const cells = Array.from(child.children).filter((c) => /^t[dh]$/.test(c.tagName.toLowerCase()));
         const shd: (number | null)[] = [];
         for (const td of cells) {
-          const cr: Run[] = [];
-          collectRuns(td, { b: false, i: false, u: false, strike: false }, cr);
-          paras.push({ align: 0, runs: cr, istd: 0, endChar: 0x07, table: { cell: true } });
+          for (const cp of cellParas(td)) paras.push(cp);
           const bg = (td as HTMLElement).style.backgroundColor || (td.getAttribute("style")?.match(/background(?:-color)?:\s*([^;]+)/i)?.[1] ?? "");
           shd.push(bg ? (parseColor(bg) ?? null) : null);
         }
         paras.push({ align: 0, runs: [], istd: 0, endChar: 0x07, table: { ttp: true, cols: cells.length, shd: shd.some((c) => c != null) ? shd : undefined, header: inHead || undefined } });
+      }
+      else if ((tag === "div" || tag === "blockquote") && Array.from(child.children).some((c) => blockTags.has(c.tagName.toLowerCase()) || /^(table|ul|ol)$/i.test(c.tagName))) {
+        walk(child, list); // a container of paragraphs (e.g. a text box): keep them apart
       }
       else if (blockTags.has(tag)) {
         const hMatch = /^h([1-6])$/.exec(tag);
@@ -388,8 +439,12 @@ function parseHtml(bodyHtml: string): Para[] {
         collectRuns(child, base, runs);
         // A list item is marked as one, not prefixed with a bullet character: the marker
         // comes from the list definition, which is what makes it a real list to a reader.
-        const listInfo = tag === "li" && list ? { ordered: list.ordered, ilvl: list.depth } : undefined;
-        const indent = tag === "li" ? 360 * ((list?.depth ?? 0) + 1) : 0;
+        // A paragraph read from a .doc list keeps that list and level (data-doc-ilfo / -ilvl).
+        const srcIlfo = Number(child.getAttribute("data-doc-ilfo")) || 0;
+        const srcIlvl = Math.min(8, Math.max(0, Number(child.getAttribute("data-doc-ilvl")) || 0));
+        const listInfo = srcIlfo > 0 ? { ordered: list?.ordered ?? true, ilvl: srcIlvl, ilfo: srcIlfo }
+          : tag === "li" && list ? { ordered: list.ordered, ilvl: list.depth } : undefined;
+        const indent = tag === "li" && !srcIlfo ? 360 * ((list?.depth ?? 0) + 1) : 0;
         // A section-boundary paragraph: its mark is a section break (0x0C) and it carries the
         // ending section's geometry.
         const secAttr = child.getAttribute("data-rdoc-secbreak");
@@ -481,6 +536,8 @@ function chpxGrpprl(r: Run, fontFtc: (name: string) => number, rmIbst: (author: 
     b.u16(0x0837);
     b.u8(1);
   }
+  if (r.smallCaps) { b.u16(0x083a); b.u8(1); }
+  if (r.caps) { b.u16(0x083b); b.u8(1); }
   if (r.font) {
     const ftc = fontFtc(r.font);
     if (ftc >= 0) {
@@ -518,7 +575,7 @@ function papxGrpprl(p: Para): Uint8Array {
   if (p.align) add(0x2403, (b) => b.u8(p.align));
   if (p.list) {
     add(0x260a, (b) => b.u8(Math.min(p.list!.ilvl, LIST_LEVELS - 1))); // sprmPIlvl: which level
-    add(0x460b, (b) => b.u16(p.list!.ordered ? 2 : 1)); // sprmPIlfo: which list (1-based)
+    add(0x460b, (b) => b.u16(p.list!.ilfo ?? (p.list!.ordered ? 2 : 1))); // sprmPIlfo: which list (1-based)
   }
   if (p.indentTwips) add(0x840f, (b) => b.u16(p.indentTwips!)); // sprmPDxaLeft
   if (p.spaceBeforeTw) add(0xa413, (b) => b.u16(p.spaceBeforeTw!)); // sprmPDyaBefore
@@ -591,7 +648,6 @@ function buildTDef(cols: number): Uint8Array {
 
 const LIST_LEVELS = 9; // the deepest nesting a paragraph's sprmPIlvl may name
 const LSID_BULLET = 1;
-const LSID_NUMBER = 2;
 
 /** One LVL: its 28-byte LVLF, the level's indents, then the number text as an Xst. */
 function buildLvl(ordered: boolean): Uint8Array {
@@ -643,10 +699,37 @@ function buildLvl(ordered: boolean): Uint8Array {
  * levels by walking on from the end of the declared region, so declaring the full length
  * sends it past them into whatever follows and every level falls back to a plain bullet.
  */
-function buildPlfLst(): { bytes: Uint8Array; declaredLen: number } {
+/** Copy of a source LVL with its font operands pointed at our font table. */
+function remapLvl(raw: Uint8Array, fonts: { at: number; ftc: number }[], srcFonts: string[], ftc: (name: string) => number): Uint8Array {
+  const out = raw.slice();
+  for (const f of fonts) {
+    const n = ftc(srcFonts[f.ftc] ?? "");
+    const v = n >= 0 ? n : 0;
+    out[f.at] = v & 0xff;
+    out[f.at + 1] = v >> 8;
+  }
+  return out;
+}
+
+/** Lsids for our two built-in lists that no source list uses. */
+function defaultLsids(src?: ListSource): [number, number] {
+  const used = new Set(src?.lists.lists.map((l) => l.lsid) ?? []);
+  const ids: number[] = [];
+  for (let id = LSID_BULLET; ids.length < 2; id++) if (!used.has(id)) ids.push(id);
+  return [ids[0]!, ids[1]!];
+}
+
+function buildPlfLst(src: ListSource | undefined, ftc: (name: string) => number): { bytes: Uint8Array; declaredLen: number } {
   const b = new Buf();
-  b.u16(2); // cLst
-  for (const lsid of [LSID_BULLET, LSID_NUMBER]) {
+  const srcLists = src?.lists.lists ?? [];
+  b.u16(srcLists.length + 2); // cLst
+  // Source lists first, unchanged but for their style links (our stylesheet is new).
+  for (const l of srcLists) {
+    const lstf = l.raw.slice();
+    for (let i = 0; i < LIST_LEVELS; i++) { lstf[8 + i * 2] = 0xff; lstf[9 + i * 2] = 0x0f; }
+    b.bytes(lstf);
+  }
+  for (const lsid of defaultLsids(src)) {
     b.u32(lsid);
     b.u32(lsid); // tplc
     for (let i = 0; i < LIST_LEVELS; i++) b.u16(0x0fff); // rgistdPara: no style per level
@@ -655,26 +738,48 @@ function buildPlfLst(): { bytes: Uint8Array; declaredLen: number } {
     b.u8(1);
     b.u8(0); // grfhic
   }
-  const declaredLen = 2 + 2 * 28;
+  const declaredLen = 2 + (srcLists.length + 2) * 28;
+  for (const l of srcLists) for (const lv of l.levels) b.bytes(remapLvl(lv.raw, lv.fonts, src!.fonts, ftc));
   for (const ordered of [false, true]) b.bytes(buildLvl(ordered));
   return { bytes: b.done(), declaredLen };
 }
 
 /** PlfLfo: the list overrides a paragraph's sprmPIlfo actually points at (1-based). */
-function buildPlfLfo(): Uint8Array {
+function buildPlfLfo(src: ListSource | undefined, ftc: (name: string) => number): Uint8Array {
   const b = new Buf();
-  b.u32(2); // lfoMac
-  for (const lsid of [LSID_BULLET, LSID_NUMBER]) {
+  const srcLfos = src?.lists.lfos ?? [];
+  b.u32(srcLfos.length + 2); // lfoMac
+  for (const f of srcLfos) b.bytes(f.raw);
+  for (const lsid of defaultLsids(src)) {
     b.u32(lsid);
     b.u32(0); // unused
     b.u32(0); // unused
     b.u8(0); // clfolvl: no level overrides
     b.u8(0); b.u8(0); b.u8(0); // unused
   }
-  // An LFOData per override. It is empty of levels here, but the four bytes still have to be
+  // An LFOData per override. Ours are empty of levels, but the four bytes still have to be
   // present: without them a reader's walk runs short and it falls back to plain bullets.
+  for (const f of srcLfos) {
+    const data = f.data.slice();
+    for (const d of f.dataLevels) data.set(remapLvl(d.level.raw, d.level.fonts, src!.fonts, ftc), d.at);
+    b.bytes(data);
+  }
   for (let i = 0; i < 2; i++) b.u32(0);
   return b.done();
+}
+
+// The Dop (document properties). An edited file keeps its own (note numbering, view, compat);
+// a new one gets Word's defaults: notes start at 1, endnotes numbered i, ii, iii.
+const DOP_LEN = 500; // Dop97, what this FIB's nFib expects
+function buildDop(src?: Uint8Array): Uint8Array {
+  const d = new Uint8Array(DOP_LEN);
+  if (src && src.length >= 84) { d.set(src.subarray(0, DOP_LEN)); return d; }
+  d[0] = 0x02; // fWidowControl
+  d[2] = 0x04; // nFtn = 1
+  d[10] = 0xd0; d[11] = 0x02; // dxaTab = 720
+  d[52] = 0x04; // nEdn = 1
+  d[54] = 0x80; // nfcEdnRef = lower roman
+  return d;
 }
 
 function buildFontTable(names: string[]): { bytes: Uint8Array; ftc: (name: string) => number } {
@@ -767,6 +872,17 @@ function papxStored(p: ParaRun): Uint8Array {
   grpprl[1] = (p.istd >> 8) & 0xff;
   grpprl.set(p.grpprl, 2);
   return grpprl.length % 2 === 0 ? new Uint8Array([...grpprl, 0]) : grpprl;
+}
+
+// A paragraph's sprms too big for an FKP page (a wide table row) move to the Data stream,
+// and the page keeps only sprmPHugePapx pointing at them.
+const HUGE_PAPX = 480;
+function hugePapx(grpprl: Uint8Array, data: Buf): Uint8Array {
+  if (grpprl.length <= HUGE_PAPX) return grpprl;
+  const at = data.length;
+  data.u16(grpprl.length);
+  data.bytes(grpprl);
+  return new Uint8Array([0x46, 0x66, at & 0xff, (at >> 8) & 0xff, (at >> 16) & 0xff, at >>> 24]);
 }
 
 function papxPageFits(paras: ParaRun[], from: number, to: number): boolean {
@@ -874,7 +990,7 @@ function buildStshWithHeadings(): Uint8Array {
 // Build a section-properties exception (SEPX): cb + grpprl of section sprms, from
 // richdoc's page geometry (px). Covers page size/margins, multi-column, vertical
 // (tategaki) and right-to-left flow.
-function buildSepx(page: PageGeometry): Uint8Array {
+function buildSepx(page: PageGeometry, titlePage = false): Uint8Array {
   const g = new Buf();
   const tw = (px: number) => Math.round(px * 15); // px @96dpi -> twips
   g.u16(0xb01f); // sprmSXaPage
@@ -904,6 +1020,10 @@ function buildSepx(page: PageGeometry): Uint8Array {
   if (page.rtl) {
     g.u16(0x5228); // sprmSFBiDi
     g.u16(1);
+  }
+  if (titlePage) {
+    g.u16(0x300a); // sprmSFTitlePage: the first page has its own header/footer
+    g.u8(1);
   }
   const grpprl = g.done();
   const b = new Buf();
@@ -937,13 +1057,19 @@ function buildCommentParas(text: string): Para[] {
 // each a content paragraph group plus a trailing empty paragraph (matching Word's layout). The
 // footer story's first paragraph is flagged so the assembler can split ccpHdd into the two
 // story lengths for PlcfHdd. Empty when there is neither a header nor a footer.
-function buildHddParas(header?: string, footer?: string): Para[] {
+// Section 0's six stories in CP order: even header, odd (primary) header, even footer, odd
+// footer, first-page header, first-page footer.
+function buildHddParas(hf?: HeaderFooter): Para[] {
   const trail = (): Para => ({ align: 0, runs: [], istd: 0 });
   const story = (html?: string): Para[] => (html && html.trim() ? [...parseHtml(html), trail()] : []);
-  const h = story(header);
-  const f = story(footer);
-  if (f[0]) f[0].hddFooter = true;
-  return [...h, ...f];
+  const slots = [hf?.evenHeader, hf?.header, hf?.evenFooter, hf?.footer, hf?.firstHeader, hf?.firstFooter];
+  const out: Para[] = [];
+  slots.forEach((html, k) => {
+    const paras = story(html);
+    if (paras[0]) paras[0].hddStory = k;
+    out.push(...paras);
+  });
+  return out;
 }
 
 // ---------------------------------------------------------------------------
@@ -1203,10 +1329,22 @@ function buildFloats(anchors: FloatAnchor[], ccpText: number, delayBase: number)
 export interface HeaderFooter {
   header?: string;
   footer?: string;
+  /** The even-page and first-page stories, carried over from the source. */
+  evenHeader?: string;
+  evenFooter?: string;
+  firstHeader?: string;
+  firstFooter?: string;
+  titlePage?: boolean; // sprmSFTitlePage: the first page uses the first-page stories
 }
 
-export function htmlToDoc(bodyHtml: string, page?: PageGeometry, notes?: Note[], comments?: DocComment[], hf?: HeaderFooter): Uint8Array {
+export interface DocWriteOptions {
+  /** The file being edited: its list definitions are carried over for the paragraphs that use them. */
+  source?: Uint8Array;
+}
+
+export function htmlToDoc(bodyHtml: string, page?: PageGeometry, notes?: Note[], comments?: DocComment[], hf?: HeaderFooter, opts: DocWriteOptions = {}): Uint8Array {
   const mainParas = parseHtml(bodyHtml);
+  const listSrc = opts.source ? docListSource(opts.source) : undefined;
 
   // Subdocuments follow the main text in a fixed CP order (footnote, comment, endnote). Each
   // one's bodies are ordered to match the order their references appear in the body, so ref[i]
@@ -1224,7 +1362,7 @@ export function htmlToDoc(bodyHtml: string, page?: PageGeometry, notes?: Note[],
     return groups.length ? { kind, paras: [...groups.flat(), { align: 0, runs: [], istd: 0, noteBoundary: kind }] } : null;
   };
   // Subdocuments in Word's CP order: main, footnote, header/footer, comment, endnote.
-  const hddParas = buildHddParas(hf?.header, hf?.footer);
+  const hddParas = buildHddParas(hf);
   const paras = [...mainParas];
   const regionStartIdx = new Map<SubKind, number>();
   let hddStartIdx = -1;
@@ -1241,6 +1379,14 @@ export function htmlToDoc(bodyHtml: string, page?: PageGeometry, notes?: Note[],
   for (const p of paras) for (const r of p.runs) {
     if (r.font && !fontNames.some((n) => n.toLowerCase() === r.font!.toLowerCase())) fontNames.push(r.font);
   }
+  for (const l of listSrc?.lists.lists ?? []) for (const lv of l.levels) for (const f of lv.fonts) {
+    const name = listSrc!.fonts[f.ftc];
+    if (name && !fontNames.some((n) => n.toLowerCase() === name.toLowerCase())) fontNames.push(name);
+  }
+  for (const lfo of listSrc?.lists.lfos ?? []) for (const d of lfo.dataLevels) for (const f of d.level.fonts) {
+    const name = listSrc!.fonts[f.ftc];
+    if (name && !fontNames.some((n) => n.toLowerCase() === name.toLowerCase())) fontNames.push(name);
+  }
   const fontTable = buildFontTable(fontNames);
 
   // Inline pictures: build a self-contained Data-stream blob per image and record each one's
@@ -1253,7 +1399,6 @@ export function htmlToDoc(bodyHtml: string, page?: PageGeometry, notes?: Note[],
     r.picLoc = dataBuf.length;
     dataBuf.bytes(buildPictureData(r.image.bytes, kind, r.image.wTwips, r.image.hTwips));
   }
-  const dataStream = dataBuf.length ? dataBuf.done() : null;
 
   // Revision (tracked-change) authors -> SttbfRMark, with an author->index resolver.
   const rmAuthorList: string[] = [];
@@ -1274,13 +1419,13 @@ export function htmlToDoc(bodyHtml: string, page?: PageGeometry, notes?: Note[],
   const floatAnchors: FloatAnchor[] = []; // floating pictures, keyed by their 0x08 anchor CP
   const sectionEnds: { endCp: number; geom: PageGeometry }[] = []; // section-boundary paragraphs
   let hddBaseCp = -1; // CP where the header/footer subdocument starts
-  let footerStoryCp = -1; // CP where the footer story starts inside the header/footer subdoc
+  const storyCp: number[] = []; // CP where each header/footer story slot starts
   for (let pi = 0; pi < paras.length; pi++) {
     const p = paras[pi];
     const paraStartCp = chars.length;
     for (const [kind, idx] of regionStartIdx) if (pi === idx) regionBaseCp.set(kind, paraStartCp);
     if (pi === hddStartIdx) hddBaseCp = paraStartCp;
-    if (p.hddFooter) footerStoryCp = paraStartCp;
+    if (p.hddStory != null) storyCp[p.hddStory] = paraStartCp;
     if (p.noteBoundary) txtCps[p.noteBoundary].push(paraStartCp);
     const runList = p.runs.length ? p.runs : [{ text: "", b: false, i: false, u: false, strike: false } as Run];
     for (const r of runList) {
@@ -1297,7 +1442,7 @@ export function htmlToDoc(bodyHtml: string, page?: PageGeometry, notes?: Note[],
     chars.push(p.endChar ?? 0x0d); // paragraph / cell / row mark
     // The paragraph's CHPX must also cover its mark; extend the last run to include it.
     charRuns[charRuns.length - 1].fcEnd = fcAt(chars.length);
-    paraRuns.push({ fcStart: fcAt(paraStartCp), fcEnd: fcAt(chars.length), grpprl: papxGrpprl(p), istd: p.istd });
+    paraRuns.push({ fcStart: fcAt(paraStartCp), fcEnd: fcAt(chars.length), grpprl: hugePapx(papxGrpprl(p), dataBuf), istd: p.istd });
     if (p.secBreak) sectionEnds.push({ endCp: chars.length, geom: p.secBreak });
   }
   const total = chars.length;
@@ -1317,20 +1462,23 @@ export function htmlToDoc(bodyHtml: string, page?: PageGeometry, notes?: Note[],
     return (i + 1 < present.length ? present[i + 1][1] : total) - present[i][1];
   };
   const ccpFtn = ccpOf("ftn"), ccpHdd = ccpOf("hdd"), ccpAtn = ccpOf("atn"), ccpEdn = ccpOf("edn");
-  const headerLen = footerStoryCp >= 0 ? footerStoryCp - hddBaseCp : ccpHdd;
-  const footerLen = ccpHdd - headerLen;
+  // Each slot starts where it was written, or (empty) where the next written one starts.
+  const slotCp: number[] = [];
+  for (let k = 5, next = ccpHdd; k >= 0; k--) { if (storyCp[k] != null) next = storyCp[k]! - hddBaseCp; slotCp[k] = next; }
   // PlcfHdd: 6 footnote/endnote separator stories (empty) + section 0's six stories; the primary
   // header is the odd-header (index 7), the primary footer the odd-footer (index 9).
-  const plcfHdd = ccpHdd ? [0, 0, 0, 0, 0, 0, 0, 0, headerLen, headerLen, headerLen + footerLen, headerLen + footerLen, headerLen + footerLen, headerLen + footerLen] : [];
+  const plcfHdd = ccpHdd ? [0, 0, 0, 0, 0, 0, ...slotCp, ccpHdd, ccpHdd] : [];
   // Field boundaries in the main document, so Word recognises PAGE/NUMPAGES/HYPERLINK/EQ fields
   // (the inline 0x13/0x14/0x15 chars alone are not enough).
   const mainFields = fieldChars.filter((fc) => fc.cp < ccpText);
   // Each subdocument keeps its own field table. Without the header/footer one, a reader sees
   // the 0x13/0x14/0x15 characters in a band as ordinary text and shows the field's
   // instruction next to its value: a page number in a footer rendered as "Page PAGE 1".
-  const hddFields = ccpHdd
-    ? fieldChars.filter((fc) => fc.cp >= hddBaseCp && fc.cp < hddBaseCp + ccpHdd).map((fc) => ({ ...fc, cp: fc.cp - hddBaseCp }))
+  const subFields = (base: number, ccp: number) => ccp
+    ? fieldChars.filter((fc) => fc.cp >= base && fc.cp < base + ccp).map((fc) => ({ ...fc, cp: fc.cp - base }))
     : [];
+  const hddFields = subFields(hddBaseCp, ccpHdd);
+  const ftnFields = subFields(ftnBase, ccpFtn), ednFields = subFields(ednBase, ccpEdn), atnFields = subFields(cmtBase, ccpAtn);
   const relTo = (base: number, cps: number[]) => cps.map((c) => c - base);
   const ftnRefCps = refCps.footnote, ednRefCps = refCps.endnote, atnRefCps = refCps.comment;
   const ftnTxtCps = relTo(ftnBase, txtCps.footnote), ednTxtCps = relTo(ednBase, txtCps.endnote), atnTxtCps = relTo(cmtBase, txtCps.comment);
@@ -1372,9 +1520,9 @@ export function htmlToDoc(bodyHtml: string, page?: PageGeometry, notes?: Note[],
     : [{ endCp: ccpText, geom: needSepx ? page ?? defaultPage : null }];
   let sepxCursor = afterFkp;
   const sepxBlobs: { off: number; bytes: Uint8Array }[] = [];
-  const sedFcSepx = sections.map((s) => {
+  const sedFcSepx = sections.map((s, k) => {
     if (!s.geom) return 0xffffffff;
-    const bytes = buildSepx(s.geom);
+    const bytes = buildSepx(s.geom, k === 0 && !!hf?.titlePage);
     const off = sepxCursor;
     sepxBlobs.push({ off, bytes });
     sepxCursor += bytes.length;
@@ -1525,17 +1673,23 @@ export function htmlToDoc(bodyHtml: string, page?: PageGeometry, notes?: Note[],
   };
   // The list tables, written only when the document actually has a list.
   const anyList = paras.some((p) => p.list);
+  // Source lists keep their 1-based index; our two built-in lists come after them.
+  const srcLfoCount = listSrc?.lists.lfos.length ?? 0;
+  for (const p of paras) {
+    if (!p.list) continue;
+    if (!p.list.ilfo || p.list.ilfo > srcLfoCount) p.list.ilfo = srcLfoCount + (p.list.ordered ? 2 : 1);
+  }
   const lstPlc = ((): { fc: number; lcb: number } => {
     if (!anyList) return { fc: 0, lcb: 0 };
     const fc = tbl.length;
-    const lst = buildPlfLst();
+    const lst = buildPlfLst(listSrc, fontTable.ftc);
     tbl.bytes(lst.bytes);
     return { fc, lcb: lst.declaredLen };
   })();
   const lfoPlc = ((): { fc: number; lcb: number } => {
     if (!anyList) return { fc: 0, lcb: 0 };
     const fc = tbl.length;
-    tbl.bytes(buildPlfLfo());
+    tbl.bytes(buildPlfLfo(listSrc, fontTable.ftc));
     return { fc, lcb: tbl.length - fc };
   })();
   // Bookmarks: their names, where each opens and where each closes. A bookmark whose start
@@ -1582,6 +1736,9 @@ export function htmlToDoc(bodyHtml: string, page?: PageGeometry, notes?: Note[],
   })();
   const fldPlc = writeFldPlc(mainFields, ccpText);
   const fldHdrPlc = writeFldPlc(hddFields, ccpHdd);
+  const fldFtnPlc = writeFldPlc(ftnFields, ccpFtn);
+  const fldEdnPlc = writeFldPlc(ednFields, ccpEdn);
+  const fldAtnPlc = writeFldPlc(atnFields, ccpAtn);
   // SttbfRMark: revision author names as an extended Sttbf (double-byte, no extra data).
   const rmSttb = ((): { fc: number; lcb: number } => {
     if (!rmAuthorList.length) return { fc: 0, lcb: 0 };
@@ -1637,6 +1794,8 @@ export function htmlToDoc(bodyHtml: string, page?: PageGeometry, notes?: Note[],
   const fcSttb = tbl.length;
   tbl.bytes(sttb);
   const lcbSttb = tbl.length - fcSttb;
+  const fcDop = tbl.length;
+  tbl.bytes(buildDop(opts.source ? docDop(opts.source) : undefined));
 
   const table = tbl.done();
 
@@ -1657,6 +1816,9 @@ export function htmlToDoc(bodyHtml: string, page?: PageGeometry, notes?: Note[],
       [FC.plcfHdd, hddPlc.fc, hddPlc.lcb],
       [FC.plcffldMom, fldPlc.fc, fldPlc.lcb],
       [FC.plcffldHdr, fldHdrPlc.fc, fldHdrPlc.lcb],
+      [FC.plcffldFtn, fldFtnPlc.fc, fldFtnPlc.lcb],
+      [FC.plcffldEdn, fldEdnPlc.fc, fldEdnPlc.lcb],
+      [FC.plcffldAtn, fldAtnPlc.fc, fldAtnPlc.lcb],
       [FC.sttbfAtnBkmk, atnBkmkSttb.fc, atnBkmkSttb.lcb],
       [FC.plcfAtnBkf, atnBkf.fc, atnBkf.lcb],
       [FC.plcfAtnBkl, atnBkl.fc, atnBkl.lcb],
@@ -1671,6 +1833,7 @@ export function htmlToDoc(bodyHtml: string, page?: PageGeometry, notes?: Note[],
       [FC.plcfBtePapx, fcPapxBte, lcbPapxBte],
       [FC.clx, fcClx, lcbClx],
       [FC.sttbfffn, fcSttb, lcbSttb],
+      [FC.dop, fcDop, DOP_LEN],
       [FC.grpXstAtnOwners, grpXst.fc, grpXst.lcb],
       [FC.plcfendRef, endRef.fc, endRef.lcb],
       [FC.plcfendTxt, endTxt.fc, endTxt.lcb],
@@ -1682,7 +1845,7 @@ export function htmlToDoc(bodyHtml: string, page?: PageGeometry, notes?: Note[],
   return writeCfb([
     { name: "WordDocument", data: wd },
     { name: "1Table", data: table },
-    ...(dataStream ? [{ name: "Data", data: dataStream }] : []),
+    ...(dataBuf.length ? [{ name: "Data", data: dataBuf.done() }] : []),
     { name: "SummaryInformation", data: b64(B64.SUMMARY) },
     { name: "DocumentSummaryInformation", data: b64(B64.DOCSUMMARY) },
   ]);
