@@ -301,7 +301,8 @@ export function setupShapeEdit(deps: ShapeEditDeps) {
   };
   // A group's members are boxes of their own; its look is theirs, edited all at once.
   const members = (b: HTMLElement) => Array.from(b.querySelectorAll<HTMLElement>(".docx-shape-box")).filter((m) => !m.querySelector(":scope > .docx-shape-box, :scope > img"));
-  const isGroup = (b: HTMLElement) => !!b.querySelector(":scope > .docx-shape-box, :scope > img");
+  // A group, or a drawing the bar cannot paint (.rdoc-shape-art): it moves and sizes only.
+  const isGroup = (b: HTMLElement) => !!b.querySelector(":scope > .docx-shape-box, :scope > img, :scope > .rdoc-shape-art");
   const lookOf = (b: HTMLElement) => {
     const bg = b.style.backgroundColor;
     const bw = parseFloat(b.style.borderTopWidth || "0");

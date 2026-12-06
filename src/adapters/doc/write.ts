@@ -4,7 +4,7 @@ import { docDop, docHeadingStyles, docListSource, type ListSource } from "./read
 import { B64, b64 } from "./templates";
 import type { Note, PageGeometry } from "../../core/types";
 import { blocksFromBody } from "../docx/shapes";
-import { buildShapeRaw } from "./shape-records";
+import { buildShapeRaw, placeArtRaw } from "./shape-records";
 import { splitRaw } from "./shape-html";
 import { readShape } from "./shapes";
 import { defaultLevel, isStyledTree, nfcOf, treeLevels, type LevelSpec } from "../../core/liststyle";
@@ -258,6 +258,14 @@ const writeCtx: { ole: (id: number) => CfbStorage | null; used: Set<number>; hea
 // A shape of the editor's (a carried .doc shape, or a new one): its anchor run, its text box
 // story with it. Untouched, it keeps its source bytes; edited or new, its records are rebuilt.
 function shapeRuns(el: HTMLElement, f: Fmt): Run[] {
+  // A drawing the editor only places: as stored, under a new anchor once moved, sized or rewrapped.
+  if (el.hasAttribute("data-doc-art")) {
+    const raw = b64Bytes(el.getAttribute("data-doc-shape") ?? "");
+    const dirty = el.getAttribute("data-shape-dirty") ?? "";
+    const shape = /\b(look|pos|wrap)\b/.test(dirty) ? placeArtRaw(el, { colW: writeCtx.colW }, raw) : raw;
+    if (/\bz\b/.test(dirty)) writeCtx.reorder = true;
+    return shape && shape.length > 34 ? [{ ...mkRun("\x08", f), special: true, shape, z: Number(el.getAttribute("data-shape-z")) || undefined }] : [];
+  }
   const body = el.querySelector<HTMLElement>(":scope > .docx-shape-box > .docx-shape-body");
   const dirty = el.getAttribute("data-shape-dirty") ?? "";
   const src = el.getAttribute("data-doc-shape");

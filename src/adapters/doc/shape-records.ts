@@ -89,6 +89,60 @@ const u32 = (v: number) => { const b = new Uint8Array(4); new DataView(b.buffer)
 /** The shape's rotation in degrees, from its box's transform. */
 const turnOf = (box: HTMLElement) => Number(/rotate\(\s*(-?[\d.]+)deg\s*\)/.exec(box.style.transform)?.[1] ?? 0);
 
+/** The FSPA (rect in twips and flags; spid left for the writer) of a shape placed as the editor
+ *  has it. One not moved nor rewrapped keeps the source's place (only its size follows), as
+ *  does one in line with the text; a quarter-turned one keeps its anchor turned, as Word does. */
+function placeFspa(el: HTMLElement, ctx: ShapeWriteCtx, src: DataView | null, w: number, h: number, quarter: boolean): { fspa: Uint8Array; keepPlace: boolean; bx: number; by: number } {
+  const wrap = el.getAttribute("data-shape-wrap");
+  const floating = wrap === "behind" || wrap === "front";
+  const inline = !wrap;
+  // A shape not moved and not rewrapped keeps its anchor as it was (only its size follows);
+  // so does one laid out in line (a SHAPE field).
+  const keepPlace = !!src && (inline || !/\b(pos|wrap)\b/.test(el.getAttribute("data-shape-dirty") ?? "")) && !el.hasAttribute("data-shape-new");
+  let x: number, y: number, bx: number, by: number;
+  if (keepPlace) {
+    x = src!.getInt32(4, true) / 15; y = src!.getInt32(8, true) / 15;
+    bx = (src!.getUint16(20, true) >> 1) & 3; by = (src!.getUint16(20, true) >> 3) & 3;
+  } else if (floating) {
+    x = px(el.getAttribute("data-shape-x")); y = px(el.getAttribute("data-shape-y"));
+    const relh = el.getAttribute("data-shape-relh"), relv = el.getAttribute("data-shape-relv");
+    bx = relh === "page" ? 1 : 0;
+    by = relv === "page" ? 1 : relv === "margin" ? 0 : 2;
+  } else {
+    // Wrapped: at the top of its paragraph, aligned across the column.
+    const a = el.getAttribute("data-shape-align");
+    x = a === "right" ? ctx.colW - w : a === "center" ? (ctx.colW - w) / 2 : 0;
+    y = 0; bx = 2; by = 2;
+  }
+  let [l, t, r, b] = [tw(x), tw(y), tw(x + w), tw(y + h)];
+  if (keepPlace && quarter) {
+    // Kept about its centre: its stored anchor is already turned.
+    const f = src!, cx = (f.getInt32(4, true) + f.getInt32(12, true)) / 2, cy = (f.getInt32(8, true) + f.getInt32(16, true)) / 2;
+    [l, t, r, b] = [Math.round(cx - tw(h) / 2), Math.round(cy - tw(w) / 2), Math.round(cx + tw(h) / 2), Math.round(cy + tw(w) / 2)];
+  } else if (quarter) { const cx = (l + r) / 2, cy = (t + b) / 2, hw = (b - t) / 2, hh = (r - l) / 2; [l, t, r, b] = [Math.round(cx - hw), Math.round(cy - hh), Math.round(cx + hw), Math.round(cy + hh)]; }
+  const wr = floating ? 3 : wrap === "topbottom" ? 1 : wrap === "tight" ? 4 : wrap === "square" ? 2 : 1;
+  const oldFl = src ? src.getUint16(20, true) : 0;
+  const fl = (keepPlace ? oldFl : (oldFl & 0x1) | (bx << 1) | (by << 3) | (wr << 5) | (wrap === "behind" ? 0x4000 : 0)) & 0xffff;
+  const fspa = new Uint8Array(26);
+  const fdv = new DataView(fspa.buffer);
+  fdv.setInt32(4, l, true); fdv.setInt32(8, t, true); fdv.setInt32(12, r, true); fdv.setInt32(16, b, true);
+  fdv.setUint16(20, fl, true);
+  if (src) fspa.set(new Uint8Array(src.buffer, src.byteOffset + 22, 4), 22); // cTxbx, as stored
+  return { fspa, keepPlace, bx, by };
+}
+
+/** A drawing the editor only places (a group, a picture shape): its records as stored under a
+ *  new anchor. Its parts are laid out in the group's own frame, so they scale with it. */
+export function placeArtRaw(el: HTMLElement, ctx: ShapeWriteCtx, raw: Uint8Array): Uint8Array | null {
+  const box = el.querySelector<HTMLElement>(":scope > .docx-shape-box");
+  if (!box || raw.length < 26) return null;
+  const w = px(box.style.width) || box.offsetWidth, h = px(box.style.height) || box.offsetHeight;
+  const { fspa } = placeFspa(el, ctx, new DataView(raw.buffer, raw.byteOffset, 26), w, h, false);
+  const out = raw.slice();
+  out.set(fspa.subarray(4), 4);
+  return out;
+}
+
 /** FSPA + shape container for an edited or new shape, or null when it cannot be written. */
 export function buildShapeRaw(el: HTMLElement, ctx: ShapeWriteCtx, hasText: boolean): Uint8Array | null {
   const box = el.querySelector<HTMLElement>(":scope > .docx-shape-box");
@@ -107,40 +161,7 @@ export function buildShapeRaw(el: HTMLElement, ctx: ShapeWriteCtx, hasText: bool
   const w = px(box.style.width) || box.offsetWidth, h = px(box.style.height) || box.offsetHeight;
   const rot = ((turnOf(box) % 360) + 360) % 360;
   const quarter = (rot >= 45 && rot < 135) || (rot >= 225 && rot < 315);
-  const wrap = el.getAttribute("data-shape-wrap");
-  const floating = wrap === "behind" || wrap === "front";
-  const inline = !wrap;
-  // A shape not moved and not rewrapped keeps its anchor as it was (only its size follows);
-  // so does one laid out in line (a SHAPE field).
-  const keepPlace = !!parts && (inline || !/\b(pos|wrap)\b/.test(el.getAttribute("data-shape-dirty") ?? "")) && !el.hasAttribute("data-shape-new");
-  let x: number, y: number, bx: number, by: number;
-  if (keepPlace) {
-    x = parts!.fspa.getInt32(4, true) / 15; y = parts!.fspa.getInt32(8, true) / 15;
-    bx = (parts!.fspa.getUint16(20, true) >> 1) & 3; by = (parts!.fspa.getUint16(20, true) >> 3) & 3;
-  } else if (floating) {
-    x = px(el.getAttribute("data-shape-x")); y = px(el.getAttribute("data-shape-y"));
-    const relh = el.getAttribute("data-shape-relh"), relv = el.getAttribute("data-shape-relv");
-    bx = relh === "page" ? 1 : 0;
-    by = relv === "page" ? 1 : relv === "margin" ? 0 : 2;
-  } else {
-    // Wrapped: at the top of its paragraph, aligned across the column.
-    const a = el.getAttribute("data-shape-align");
-    x = a === "right" ? ctx.colW - w : a === "center" ? (ctx.colW - w) / 2 : 0;
-    y = 0; bx = 2; by = 2;
-  }
-  let [l, t, r, b] = [tw(x), tw(y), tw(x + w), tw(y + h)];
-  if (keepPlace && quarter) {
-    // Kept about its centre: its stored anchor is already turned.
-    const f = parts!.fspa, cx = (f.getInt32(4, true) + f.getInt32(12, true)) / 2, cy = (f.getInt32(8, true) + f.getInt32(16, true)) / 2;
-    [l, t, r, b] = [Math.round(cx - tw(h) / 2), Math.round(cy - tw(w) / 2), Math.round(cx + tw(h) / 2), Math.round(cy + tw(w) / 2)];
-  } else if (quarter) { const cx = (l + r) / 2, cy = (t + b) / 2, hw = (b - t) / 2, hh = (r - l) / 2; [l, t, r, b] = [Math.round(cx - hw), Math.round(cy - hh), Math.round(cx + hw), Math.round(cy + hh)]; }
-  const wr = floating ? 3 : wrap === "topbottom" ? 1 : wrap === "tight" ? 4 : wrap === "square" ? 2 : 1;
-  const oldFl = parts ? parts.fspa.getUint16(20, true) : 0;
-  const fl = (keepPlace ? oldFl : (oldFl & 0x1) | (bx << 1) | (by << 3) | (wr << 5) | (wrap === "behind" ? 0x4000 : 0)) & 0xffff;
-  const fspa = new Uint8Array(26);
-  const fdv = new DataView(fspa.buffer);
-  fdv.setInt32(4, l, true); fdv.setInt32(8, t, true); fdv.setInt32(12, r, true); fdv.setInt32(16, b, true);
-  fdv.setUint16(20, fl, true);
+  const { fspa, keepPlace, bx, by } = placeFspa(el, ctx, parts?.fspa ?? null, w, h, quarter);
 
   // The source's records and properties, then what the editor models over them.
   const old = parts ? records(parts.c) : [];

@@ -283,3 +283,29 @@ describe("doc text box and shape", () => {
     expect(e.querySelector(".docx-shape-body")!.textContent!.length).toBeGreaterThan(0);
   });
 });
+
+describe("doc groups", () => {
+  it("moves and sizes a group by its anchor, its members as stored", async () => {
+    const { GROUP_SHAPES_DOC_GZ_B64 } = await import("./objects.fixture");
+    const src = gunzip(GROUP_SHAPES_DOC_GZ_B64);
+    const groupOf = (d: HTMLElement) => d.querySelector<HTMLElement>(".docx-shape[data-doc-art]")!;
+    const { before, after } = edit(src, (d) => {
+      const g = groupOf(d);
+      boxOf(g).style.width = "300px";
+      boxOf(g).style.height = "100px";
+      Object.entries({ "data-shape-wrap": "front", "data-shape-relh": "page", "data-shape-relv": "page", "data-shape-x": "120", "data-shape-y": "240", "data-shape-dirty": "look pos wrap" }).forEach(([k, v]) => g.setAttribute(k, v));
+    });
+    const g0 = groupOf(before), g1 = groupOf(after);
+    expect(rawOf(g1).subarray(26 + 8).length).toBe(rawOf(g0).subarray(26 + 8).length);
+    expect([boxOf(g1).style.width, boxOf(g1).style.height]).toEqual(["300px", "100px"]);
+    expect(["wrap", "relh", "x", "y"].map((k) => g1.getAttribute(`data-shape-${k}`))).toEqual(["front", "page", "120", "240"]);
+    expect(g1.querySelector(".rdoc-shape-art svg")).not.toBeNull();
+  });
+
+  it("drops a deleted group", async () => {
+    const { GROUP_SHAPES_DOC_GZ_B64 } = await import("./objects.fixture");
+    const { after } = edit(gunzip(GROUP_SHAPES_DOC_GZ_B64), (d) => d.querySelector(".docx-shape[data-doc-art]")!.remove());
+    expect(after.querySelector("[data-doc-art]")).toBeNull();
+    expect(after.textContent).toContain("Group here.");
+  });
+});
