@@ -25,6 +25,7 @@ export interface ShapeEditDeps {
   hooks?: ShapeHooks;
 }
 
+const TYPE_ICON = '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" aria-hidden="true"><circle cx="5" cy="5" r="3"/><rect x="8.5" y="8.5" width="5.5" height="5.5" rx=".5"/><path d="M11.25 1.5 14 6H8.5z"/></svg>';
 const BLOCK_SEL = "[class^='docx-tb-p'], [class^='docx-tb-h'], .docx-tb-li, .docx-tb-div";
 
 /** A new shape's markup: the box (size, look) with an editable text body. */
@@ -161,8 +162,9 @@ export function setupShapeEdit(deps: ShapeEditDeps) {
   const fillBtn = colorBtn(BAR_ICONS.fill, t("shapeFill"));
   const lineBtn = colorBtn(BAR_ICONS.outline, t("shapeOutline"));
   const sizeBtn = btn(BAR_ICONS.size, t("shapeSize"));
+  const typeBtn = btn(TYPE_ICON, t("shapeType"));
   const del = btn(BAR_ICONS.trash, t("shapeDelete"));
-  bar.append(move, layoutBtn, fillBtn, lineBtn, sizeBtn, del);
+  bar.append(move, layoutBtn, typeBtn, fillBtn, lineBtn, sizeBtn, del);
   wrap.append(bar);
   const pops = setupPopovers(wrap, bar);
 
@@ -223,6 +225,37 @@ export function setupShapeEdit(deps: ShapeEditDeps) {
   sizePanel.className = "rdoc-pop-body";
   sizePanel.append(row(BAR_ICONS.width, wIn, "cm"), row(BAR_ICONS.height, hIn, "cm"), row(lock));
   pops.add(sizeBtn, t("shapeSize"), sizePanel, () => sync());
+
+  // Type: the gallery's shapes, built on first open; a pick redraws the shape as that one.
+  const typePanel = document.createElement("div");
+  typePanel.className = "rdoc-pop-body rdoc-shape-types";
+  const buildTypes = () => {
+    if (typePanel.childElementCount || !hooks?.gallery) return;
+    for (const g of hooks.gallery()) {
+      const head = document.createElement("div");
+      head.className = "docxedit-shape-gallery-head";
+      head.textContent = g.group;
+      const grid = document.createElement("div");
+      grid.className = "docxedit-shape-gallery-grid";
+      for (const it of g.items) {
+        const b = btn(it.icon, it.label, "docxedit-shape-gallery-item");
+        b.addEventListener("click", () => retype(it.id));
+        grid.appendChild(b);
+      }
+      typePanel.append(head, grid);
+    }
+  };
+  pops.add(typeBtn, t("shapeType"), typePanel, () => buildTypes());
+  const retype = (id: string) => {
+    if (!shape || !hooks?.retype) return;
+    hooks.retype(shape, id);
+    markShapeDirty(shape, "look");
+    pops.close();
+    layout();
+    mark();
+    sync();
+    place();
+  };
 
   const PX_CM = 96 / 2.54, PX_PT = 4 / 3;
   const rgbHex = (c: string): string => {
@@ -559,6 +592,7 @@ export function setupShapeEdit(deps: ShapeEditDeps) {
     move.hidden = !floating(shape) && !wrapped(shape);
     fillBtn.disabled = lineBtn.disabled = !!lk.group && !lk.groupLook;
     sizeBtn.disabled = !!lk.fixedSize;
+    typeBtn.hidden = !hooks?.retype || !hooks.gallery || !shape.hasAttribute("data-shape-prst");
     const w = wrapOf(shape), can = new Set(m.wraps(shape));
     layoutBtn.innerHTML = WRAP_ICONS[w];
     for (const [k, b] of wrapItems) {

@@ -166,3 +166,43 @@ describe("doc header shapes", () => {
     expect(d.textContent).toContain("Head.");
   });
 });
+
+describe("doc shape hooks", () => {
+  it("stores a new gallery arrow as a connector with its arrowhead, and saves it", async () => {
+    const { docShapeHooks } = await import("./shape-hooks");
+    const s = docShapeHooks.create!("arrowLine")!;
+    expect([s.getAttribute("data-shape-prst"), s.getAttribute("data-shape-tail")]).toEqual(["straightConnector1", "triangle med med"]);
+    s.setAttribute("data-shape-wrap", "front");
+    s.setAttribute("data-shape-x", "10");
+    s.setAttribute("data-shape-y", "10");
+    const after = document.createElement("div");
+    after.innerHTML = docToParts(htmlToDoc(`<p>Arrow.${s.outerHTML}</p>`)).body;
+    const [back] = shapesOf(after);
+    expect(back).toBeTruthy();
+    expect(sptOf(back!)).toBe(32);
+    expect(back!.getAttribute("data-shape-tail")).toBe("triangle med med");
+  });
+
+  it("turns a read rectangle into a star drawn from its outline, keeping its size and fill", async () => {
+    const { docShapeHooks } = await import("./shape-hooks");
+    const d = document.createElement("div");
+    d.innerHTML = docToParts(bytes).body;
+    const rect = shapesOf(d)[0]!;
+    docShapeHooks.retype!(rect, "star5");
+    const box = boxOf(rect);
+    expect(rect.getAttribute("data-shape-prst")).toBe("star5");
+    expect(box.hasAttribute("data-geom")).toBe(true);
+    expect(box.querySelector("svg.rdoc-shape-geom path")?.getAttribute("fill")).toBe("rgb(255, 0, 0)");
+    expect(box.style.width).toBe("113.33px");
+    docShapeHooks.retype!(rect, "ellipse");
+    expect([box.hasAttribute("data-geom"), box.style.borderRadius, !!box.querySelector("svg")]).toEqual([false, "50%", false]);
+  });
+
+  it("offers only the gallery shapes a .doc can store", async () => {
+    const { docShapeHooks } = await import("./shape-hooks");
+    const ids = docShapeHooks.gallery!().flatMap((g) => g.items.map((i) => i.id));
+    expect(ids).toContain("arrowLine");
+    expect(ids).toContain("star5");
+    expect(ids.length).toBeGreaterThan(100);
+  });
+});

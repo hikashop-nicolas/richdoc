@@ -327,8 +327,9 @@ export interface ShapeHooks {
   model?: ShapeModel;
   /** The wrap modes a CSS-box shape can take, when the format limits them. */
   wraps?(shape: HTMLElement): ShapeWrap[];
-  /** Whether the shape bar offers changing a gallery shape's type (data-shape-prst). */
-  presets?: boolean;
+  /** Turn a drawn shape (data-shape-prst) into gallery shape `id`, keeping its size, look and
+   *  text; the shape bar then offers its type among the gallery's. */
+  retype?(shape: HTMLElement, id: string): void;
 }
 
 /** The irreducible per-format layer: parse, serialize, comment markers, feature flags. */

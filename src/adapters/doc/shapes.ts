@@ -19,6 +19,14 @@ export const SPT: Record<number, string> = {
   124: "flowChartOr", 125: "flowChartCollate", 126: "flowChartSort", 127: "flowChartExtract", 128: "flowChartMerge",
   129: "flowChartOfflineStorage", 130: "flowChartOnlineStorage", 131: "flowChartMagneticTape", 132: "flowChartMagneticDisk",
   133: "flowChartMagneticDrum", 134: "flowChartDisplay", 135: "flowChartDelay", 183: "sun", 184: "moon", 187: "star4", 188: "doubleWave",
+  53: "ribbon", 54: "ribbon2", 57: "noSmoking", 58: "star8", 59: "star16", 60: "star32", 61: "wedgeRectCallout",
+  62: "wedgeRoundRectCallout", 63: "wedgeEllipseCallout", 77: "leftArrowCallout", 78: "rightArrowCallout", 79: "upArrowCallout",
+  80: "downArrowCallout", 81: "leftRightArrowCallout", 83: "quadArrowCallout", 84: "bevel", 85: "leftBracket",
+  86: "rightBracket", 87: "leftBrace", 88: "rightBrace", 89: "leftUpArrow", 90: "bentUpArrow", 91: "bentArrow", 92: "star24",
+  93: "stripedRightArrow", 94: "notchedRightArrow", 95: "blockArc", 97: "verticalScroll", 98: "horizontalScroll",
+  99: "circularArrow", 101: "uturnArrow", 102: "curvedRightArrow", 103: "curvedLeftArrow", 104: "curvedUpArrow",
+  105: "curvedDownArrow", 106: "cloudCallout", 107: "ellipseRibbon", 108: "ellipseRibbon2", 176: "flowChartAlternateProcess",
+  177: "flowChartOffpageConnector", 182: "leftRightUpArrow", 185: "bracketPair", 186: "bracePair",
 };
 export const HEADS = ["", "triangle", "stealth", "diamond", "oval", "arrow"];
 export const HEAD_SIZE = ["sm", "med", "lg"];

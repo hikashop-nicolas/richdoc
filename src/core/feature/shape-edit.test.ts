@@ -1,17 +1,18 @@
 import { describe, expect, it } from "vitest";
 import { setupShapeEdit } from "./shape-edit";
+import type { ShapeHooks } from "../types";
 
-async function mount(shapeHtml: string) {
+async function mount(shapeHtml: string, hooks?: ShapeHooks) {
   document.body.innerHTML = `<div id="w"><div id="doc" class="docxedit-doc" contenteditable="true"><p>Text.${shapeHtml}</p></div></div>`;
   const wrap = document.getElementById("w")!, doc = document.getElementById("doc")!;
   let marks = 0;
-  const ed = setupShapeEdit({ wrap, regions: [doc], mark: () => { marks++; }, getActiveEl: () => doc });
+  const ed = setupShapeEdit({ wrap, regions: [doc], mark: () => { marks++; }, getActiveEl: () => doc, hooks });
   const shape = doc.querySelector<HTMLElement>(".docx-shape")!;
   ed.select(shape);
   await new Promise((r) => requestAnimationFrame(r)); // the bar and handles are placed on the next frame
   const handle = (d: string) => wrap.querySelector<HTMLElement>(`.rdoc-shape-resize-${d}`)!;
   const box = shape.querySelector<HTMLElement>(".docx-shape-box")!;
-  return { ed, shape, box, handle, marks: () => marks };
+  return { ed, shape, box, handle, wrap, marks: () => marks };
 }
 const FLOAT = '<span class="docx-shape" contenteditable="false" data-shape-wrap="front" data-shape-relh="margin" data-shape-relv="para" data-shape-x="50" data-shape-y="20" style="left:50px;top:20px"><span class="docx-shape-box" style="width:100px;height:60px;background-color:#ff0000"></span></span>';
 const pull = (h: HTMLElement, dx: number, dy: number, shiftKey = false) => {
@@ -54,5 +55,32 @@ describe("shape resize handles", () => {
   it("offers no handles on a turned shape", async () => {
     const { handle } = await mount(FLOAT.replace("background-color:#ff0000", "background-color:#ff0000;transform:rotate(30deg)"));
     expect(["nw", "se"].map((d) => handle(d).hidden)).toEqual([true, true]);
+  });
+});
+
+describe("shape type", () => {
+  const typed: string[] = [];
+  const hooks: ShapeHooks = {
+    gallery: () => [{ group: "Basic", items: [{ id: "star5", label: "Star", icon: "<svg></svg>" }] }],
+    retype: (s, id) => { typed.push(id); s.setAttribute("data-shape-prst", id); },
+  };
+  const typeBtn = (wrap: HTMLElement) => [...wrap.querySelectorAll<HTMLButtonElement>(".docxedit-shapebar button")].find((b) => b.title === "Shape type")!;
+
+  it("offers the gallery's shapes for a drawn shape and turns it into the one picked", async () => {
+    const { shape, wrap } = await mount(FLOAT.replace('data-shape-wrap', 'data-shape-prst="rect" data-shape-wrap'), hooks);
+    const b = typeBtn(wrap);
+    expect(b.hidden).toBe(false);
+    b.click();
+    const item = wrap.querySelector<HTMLButtonElement>(".rdoc-shape-types .docxedit-shape-gallery-item")!;
+    expect(item.title).toBe("Star");
+    item.click();
+    expect(typed).toEqual(["star5"]);
+    expect(shape.getAttribute("data-shape-prst")).toBe("star5");
+    expect(shape.getAttribute("data-shape-dirty")).toContain("look");
+  });
+
+  it("is not offered for a text box, nor by a format that cannot change types", async () => {
+    expect(typeBtn((await mount(FLOAT, hooks)).wrap).hidden).toBe(true);
+    expect(typeBtn((await mount(FLOAT.replace('data-shape-wrap', 'data-shape-prst="rect" data-shape-wrap'))).wrap).hidden).toBe(true);
   });
 });
