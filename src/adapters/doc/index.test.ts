@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import type { Note } from "../../core/types";
 import { isCfb, readCfb, writeCfb } from "./cfb";
 import { FC, parseFib, parsePieceTable, readPieceText } from "./fib";
-import { docToHtml, docToParts, parseSepx } from "./read";
+import { docHeadingStyles, docToHtml, docToParts, parseSepx } from "./read";
 import { EQUATION_DOC_GZ_B64, HEADER_TEXTBOX_DOC_GZ_B64, SHAPE_DOC_GZ_B64, STYLE_ALIGN_DOC_GZ_B64, TEXTBOX_DOC_GZ_B64 } from "./textbox.fixture";
 import { htmlToDoc } from "./write";
 import { createDocAdapter } from "./index";
@@ -342,6 +342,21 @@ describe("doc write -> read round trip", () => {
     for (let i = 0; i < file.length; i++) utf16[i * 2] = file.charCodeAt(i);
     const linked = docToHtml(htmlToDoc(pic(picf(0x66, [[0xc105, utf16.length], [0x0106, 0x0d]], utf16))));
     expect(linked).toMatch(/<span class="doc-pic"[^>]*data-doc-link="C:\\pics\\logo.gif"[^>]*>logo\.gif<\/span>/);
+  });
+
+  it("keeps the source's heading style sizes on save", () => {
+    const s = readCfb(htmlToDoc("<h1>Title</h1><p>x</p>"));
+    const fib = parseFib(s.get("WordDocument")!);
+    const table = s.get(fib.tableStream)!.slice();
+    // The source's Heading 1 is 16pt (sprmCHps 32) instead of our default 24pt.
+    const stsh = fib.fc(FC.stshf);
+    const at = table.findIndex((_, i) => i >= stsh.fc && [0x43, 0x4a, 48, 0].every((v, k) => table[i + k] === v));
+    table[at + 2] = 32;
+    const src = writeCfb([...s].map(([name, data]) => ({ name, data: name === fib.tableStream ? table : data })));
+    expect(docHeadingStyles(src).get(1)?.sizeHalf).toBe(32);
+    const saved = htmlToDoc("<h1>Title</h1><p>x</p>", undefined, undefined, undefined, undefined, { source: src });
+    expect(docHeadingStyles(saved).get(1)?.sizeHalf).toBe(32);
+    expect(docToHtml(saved)).not.toContain("font-size:24pt");
   });
 
   it("writes a large document across multiple FKP pages", () => {

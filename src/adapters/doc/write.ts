@@ -1,6 +1,6 @@
 import { readCfbStorage, writeCfb, type CfbStorage } from "./cfb";
 import { FC } from "./fib";
-import { docDop, docListSource, type ListSource } from "./read";
+import { docDop, docHeadingStyles, docListSource, type ListSource } from "./read";
 import { B64, b64 } from "./templates";
 import type { Note, PageGeometry } from "../../core/types";
 
@@ -242,7 +242,9 @@ function b64Bytes(s: string): Uint8Array {
 }
 
 // The source file's embedded objects for the write in progress, and the ones the body still uses.
-const writeCtx: { ole: (id: number) => CfbStorage | null; used: Set<number> } = { ole: () => null, used: new Set() };
+type HeadingStyle = { sizeHalf?: number; b?: boolean; i?: boolean };
+// headings: the source's Heading 1..9 styles, which heading runs and styles follow
+const writeCtx: { ole: (id: number) => CfbStorage | null; used: Set<number>; headings: Map<number, HeadingStyle> } = { ole: () => null, used: new Set(), headings: new Map() };
 
 function collectRuns(node: Node, f: Fmt, runs: Run[]): void {
   for (const child of Array.from(node.childNodes)) {
@@ -549,8 +551,9 @@ function parseHtml(bodyHtml: string, txbx = false): Para[] {
       else if (blockTags.has(tag)) {
         const hMatch = /^h([1-6])$/.exec(tag);
         const level = hMatch ? Number(hMatch[1]) : 0;
-        const base: Fmt = { b: level > 0, i: false, u: false, strike: false };
-        if (level > 0) base.sizeHalf = HEADING_SIZE[level - 1];
+        const hs = level > 0 ? writeCtx.headings.get(level) : undefined;
+        const base: Fmt = { b: hs ? !!hs.b : level > 0, i: !!hs?.i, u: false, strike: false };
+        if (level > 0) base.sizeHalf = hs?.sizeHalf || HEADING_SIZE[level - 1];
         const runs: Run[] = [];
         collectRuns(child, base, runs);
         // A list item is marked as one, not prefixed with a bullet character: the marker
@@ -1102,17 +1105,19 @@ function listPapx(l: { ilfo: number; ilvl: number }): Uint8Array {
   return g.done();
 }
 
-function buildHeadingStd(n: number, list?: { ilfo: number; ilvl: number }): Uint8Array {
+// A heading style; src = the source's own Heading n (size, bold, italic), else our defaults.
+function buildHeadingStd(n: number, list?: { ilfo: number; ilvl: number }, src?: { sizeHalf?: number; b?: boolean; i?: boolean }): Uint8Array {
   const chpx = new Buf();
-  chpx.u16(0x0835);
-  chpx.u8(1);
-  chpx.u16(0x4a43);
-  chpx.u16(HEADING_SIZE[Math.min(n, 6) - 1]);
+  chpx.u16(0x0835); // sprmCFBold
+  chpx.u8(src ? (src.b ? 1 : 0) : 1);
+  if (src?.i) { chpx.u16(0x0836); chpx.u8(1); } // sprmCFItalic
+  chpx.u16(0x4a43); // sprmCHps
+  chpx.u16(src?.sizeHalf || HEADING_SIZE[Math.min(n, 6) - 1]);
   return buildParaStd(n, n, `heading ${n}`, list ? listPapx(list) : new Uint8Array(0), chpx.done());
 }
 
 /** Lists the source gave through paragraph styles: per heading level, and extra list styles. */
-interface StyleLists { headings: Map<number, { ilfo: number; ilvl: number }>; extra: { ilfo: number; ilvl: number }[] }
+interface StyleLists { headings: Map<number, { ilfo: number; ilvl: number }>; extra: { ilfo: number; ilvl: number }[]; src?: Map<number, { sizeHalf?: number; b?: boolean; i?: boolean }> }
 const TEMPLATE_CSTD = (() => { const t = b64(B64.STSH); return new DataView(t.buffer, t.byteOffset, t.byteLength).getUint16(2, true); })();
 
 // Rebuild the stylesheet, filling the template's empty istd 1..6 slots with Heading 1..6, then
@@ -1133,7 +1138,7 @@ function buildStshWithHeadings(lists: StyleLists = { headings: new Map(), extra:
       i += cbStd;
     }
   }
-  for (let n = 1; n <= 9; n++) if (n <= 6 || lists.headings.has(n)) stds[n] = buildHeadingStd(n, lists.headings.get(n));
+  for (let n = 1; n <= 9; n++) if (n <= 6 || lists.headings.has(n)) stds[n] = buildHeadingStd(n, lists.headings.get(n), lists.src?.get(n));
   lists.extra.forEach((l, k) => stds.push(buildParaStd(0x0ffe, cstd + k, `List Style ${k + 1}`, listPapx(l), new Uint8Array(0))));
   const out = new Buf();
   const head = tpl.slice(0, 2 + cbStshi);
@@ -1647,11 +1652,13 @@ export function htmlToDoc(bodyHtml: string, page?: PageGeometry, notes?: Note[],
     return cache.get(id)!;
   };
   writeCtx.used = new Set();
+  writeCtx.headings = src ? docHeadingStyles(src) : new Map();
   try {
     return writeDoc(bodyHtml, page, notes, comments, hf, opts);
   } finally {
     writeCtx.ole = () => null;
     writeCtx.used = new Set();
+    writeCtx.headings = new Map();
   }
 }
 
@@ -1711,7 +1718,7 @@ function writeDoc(bodyHtml: string, page?: PageGeometry, notes?: Note[], comment
   // Lists the source set through a paragraph style go through a style here too: a heading's
   // level style, or a list style of our own; other paragraphs carry their list directly.
   const srcLfos = listSrc?.lists.lfos.length ?? 0;
-  const styleLists: StyleLists = { headings: new Map(), extra: [] };
+  const styleLists: StyleLists = { headings: new Map(), extra: [], src: writeCtx.headings };
   for (const p of paras) {
     const l = p.list;
     if (!l?.viaStyle) continue;

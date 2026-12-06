@@ -1476,6 +1476,28 @@ export function docListSource(bytes: Uint8Array): ListSource | undefined {
   }
 }
 
+/** The source's Heading 1..9 styles, by level: size (half-points), bold and italic as resolved. */
+export function docHeadingStyles(bytes: Uint8Array): Map<number, { sizeHalf?: number; b?: boolean; i?: boolean }> {
+  const out = new Map<number, { sizeHalf?: number; b?: boolean; i?: boolean }>();
+  try {
+    const cfb = readCfb(bytes);
+    const wd = cfb.get("WordDocument");
+    if (!wd) return out;
+    const fib = parseFib(wd);
+    const table = cfb.get(fib.tableStream);
+    if (!table) return out;
+    const sttb = fib.fc(FC.sttbfffn), stsh = fib.fc(FC.stshf);
+    const chps = parseStyleChps(table, stsh.fc, stsh.lcb, parseFontTable(table, sttb.fc, sttb.lcb));
+    for (const [istd, sti] of parseStyleHeadings(table, stsh.fc, stsh.lcb)) {
+      const c = chps.get(istd)?.chp;
+      if (c && !out.has(sti)) out.set(sti, { sizeHalf: c.sizeHalf, b: c.b, i: c.i });
+    }
+  } catch {
+    // an unreadable source keeps the default heading styles
+  }
+  return out;
+}
+
 // An embedded OLE object (an EMBED field whose separator is marked fOle2) being read: its
 // instruction, ObjectPool id and preview PICFs.
 interface PendingOle { instr: string; id: number; pics: PicInfo[] }
