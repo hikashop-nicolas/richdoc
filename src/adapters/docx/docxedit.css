@@ -128,7 +128,7 @@
 
 /* These controls set display:flex/inline-flex, which beats the UA [hidden]{display:none};
    restore hiding via a higher-specificity rule so .hidden = true actually hides them. */
-.docxedit-th[hidden], .docxedit-th-cell[hidden], .docxedit-menu[hidden], .docxedit-tb-overflow[hidden], .docxedit-table-picker[hidden], .docxedit-dialog-overlay[hidden] { display: none; }
+.docxedit-th[hidden], .docxedit-menu[hidden], .docxedit-tb-overflow[hidden], .docxedit-table-picker[hidden], .docxedit-dialog-overlay[hidden] { display: none; }
 
 /* Hover handles around a table (Google-Docs style): row handle on the left, column handle
    on top (a drag grip + a "+" menu), and a per-cell options button. */
@@ -138,8 +138,6 @@
 .docxedit-th-grip:active { cursor: grabbing; }
 .docxedit-th-add { display: inline-flex; align-items: center; justify-content: center; width: 20px; height: 20px; border: 0; border-radius: 4px; background: transparent; color: var(--rdoc-canvas, #e6e8ec); cursor: pointer; }
 .docxedit-th-add:hover { background: var(--rdoc-btn, #3a3f47); }
-.docxedit-th-cell { position: absolute; z-index: 26; display: inline-flex; align-items: center; justify-content: center; width: 16px; height: 16px; padding: 0; border: 1px solid var(--rdoc-btn-border, #4a4f57); border-radius: 4px; background: var(--rdoc-chrome, #2b2f36); color: var(--rdoc-canvas, #e6e8ec); cursor: pointer; box-shadow: 0 1px 4px rgba(0,0,0,.4); }
-.docxedit-th-cell:hover { border-color: var(--rdoc-accent, #6e7bff); }
 
 /* Small dropdown menu (line spacing, etc.). */
 .docxedit-menu { position: absolute; z-index: 30; min-width: 64px; background: var(--rdoc-chrome, #2b2f36); border: 1px solid var(--rdoc-btn-border, #4a4f57); border-radius: 7px; padding: 4px; box-shadow: 0 6px 20px rgba(0,0,0,.5); display: flex; flex-direction: column; gap: 1px; }
@@ -725,6 +723,15 @@
 .docx-shape { cursor: default; }
 .docxedit-shapebar { position: absolute; gap: 6px; flex-wrap: wrap; width: max-content; max-width: calc(100% - 8px); }
 .docxedit-shapebar-num { width: 56px; }
+.docxedit-tablebar { position: absolute; z-index: 40; flex-wrap: wrap; width: max-content; max-width: calc(100% - 8px); }
+.rdoc-pop-items { gap: 1px; min-width: 160px; }
+.rdoc-pop .docxedit-border-opts { margin-top: 0; padding-top: 0; border-top: 0; }
+.rdoc-pop-items .docxedit-menu-item[hidden] { display: none; }
+/* Touch: finger-sized targets on the table bar and its panels. */
+@media (pointer: coarse) {
+  .docxedit-tablebar .docxedit-imgbar-btn, .rdoc-pop .docxedit-imgbar-btn { min-width: 36px; height: 36px; }
+  .rdoc-pop-items .docxedit-menu-item { padding: 11px 12px; font-size: 15px; }
+}
 .docxedit-shapebar .docxedit-imgbar-btn:disabled { opacity: .4; cursor: default; }
 .docxedit-imgbar-btn.is-open { border-color: var(--rdoc-accent, #6e7bff); }
 /* A colour button: its icon over a strip of the colour it sets (struck through for none). */
