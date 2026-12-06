@@ -2,7 +2,7 @@ import { beforeAll, describe, expect, it, vi } from "vitest";
 import { strToU8, zipSync } from "fflate";
 import { createDocxEditor } from "../adapters/docx/index";
 import { createOdtEditor } from "../adapters/odt/index";
-import { createDocEditor } from "../adapters/doc/index";
+import { createDocEditor, docToParts } from "../adapters/doc/index";
 import { htmlToDoc } from "../adapters/doc/write";
 
 // jsdom lacks ResizeObserver (used to reposition comment cards) and Range.getBoundingClientRect /
@@ -1266,6 +1266,25 @@ describe("reading mode", () => {
     expect(host.querySelector(".docxedit-fs-btn")).toBeNull();
     ed.destroy();
     host.remove();
+  });
+});
+
+describe("header and footer bands", () => {
+  it("saves a footer holding only a page number field, even before it shows a number", async () => {
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    const footer = '<p><span class="docx-field" data-field="PAGE" contenteditable="false"></span></p>';
+    const ed = createDocEditor(host, htmlToDoc("<p>body</p>", undefined, undefined, undefined, { footer }));
+    const band = host.querySelector(".docxedit-footer") as HTMLElement;
+    band.querySelector(".docx-field")!.textContent = "";
+    // an edit, so the file is written again rather than handed back as it was
+    const docEl = host.querySelector(".docxedit-doc") as HTMLElement;
+    docEl.querySelector("p")!.textContent = "body edited";
+    docEl.dispatchEvent(new Event("input", { bubbles: true }));
+    const parts = docToParts(await ed.getBytes());
+    expect(parts.body).toContain("body edited");
+    expect(parts.footer).toContain('data-field="PAGE"');
+    ed.destroy();
   });
 });
 

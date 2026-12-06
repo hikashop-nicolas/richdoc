@@ -1,6 +1,6 @@
 import { readCfbStorage, writeCfb, type CfbStorage } from "./cfb";
 import { FC } from "./fib";
-import { docDop, docListSource, type ListSource } from "./read";
+import { docDop, docHeadingStyles, docListSource, type ListSource } from "./read";
 import { B64, b64 } from "./templates";
 import type { Note, PageGeometry } from "../../core/types";
 
@@ -242,7 +242,9 @@ function b64Bytes(s: string): Uint8Array {
 }
 
 // The source file's embedded objects for the write in progress, and the ones the body still uses.
-const writeCtx: { ole: (id: number) => CfbStorage | null; used: Set<number> } = { ole: () => null, used: new Set() };
+type HeadingStyle = { sizeHalf?: number; b?: boolean; i?: boolean };
+// headings: the source's Heading 1..9 styles, which heading runs and styles follow
+const writeCtx: { ole: (id: number) => CfbStorage | null; used: Set<number>; headings: Map<number, HeadingStyle> } = { ole: () => null, used: new Set(), headings: new Map() };
 
 function collectRuns(node: Node, f: Fmt, runs: Run[]): void {
   for (const child of Array.from(node.childNodes)) {
@@ -549,8 +551,9 @@ function parseHtml(bodyHtml: string, txbx = false): Para[] {
       else if (blockTags.has(tag)) {
         const hMatch = /^h([1-6])$/.exec(tag);
         const level = hMatch ? Number(hMatch[1]) : 0;
-        const base: Fmt = { b: level > 0, i: false, u: false, strike: false };
-        if (level > 0) base.sizeHalf = HEADING_SIZE[level - 1];
+        const hs = level > 0 ? writeCtx.headings.get(level) : undefined;
+        const base: Fmt = { b: hs ? !!hs.b : level > 0, i: !!hs?.i, u: false, strike: false };
+        if (level > 0) base.sizeHalf = hs?.sizeHalf || HEADING_SIZE[level - 1];
         const runs: Run[] = [];
         collectRuns(child, base, runs);
         // A list item is marked as one, not prefixed with a bullet character: the marker
@@ -1102,17 +1105,19 @@ function listPapx(l: { ilfo: number; ilvl: number }): Uint8Array {
   return g.done();
 }
 
-function buildHeadingStd(n: number, list?: { ilfo: number; ilvl: number }): Uint8Array {
+// A heading style; src = the source's own Heading n (size, bold, italic), else our defaults.
+function buildHeadingStd(n: number, list?: { ilfo: number; ilvl: number }, src?: { sizeHalf?: number; b?: boolean; i?: boolean }): Uint8Array {
   const chpx = new Buf();
-  chpx.u16(0x0835);
-  chpx.u8(1);
-  chpx.u16(0x4a43);
-  chpx.u16(HEADING_SIZE[Math.min(n, 6) - 1]);
+  chpx.u16(0x0835); // sprmCFBold
+  chpx.u8(src ? (src.b ? 1 : 0) : 1);
+  if (src?.i) { chpx.u16(0x0836); chpx.u8(1); } // sprmCFItalic
+  chpx.u16(0x4a43); // sprmCHps
+  chpx.u16(src?.sizeHalf || HEADING_SIZE[Math.min(n, 6) - 1]);
   return buildParaStd(n, n, `heading ${n}`, list ? listPapx(list) : new Uint8Array(0), chpx.done());
 }
 
 /** Lists the source gave through paragraph styles: per heading level, and extra list styles. */
-interface StyleLists { headings: Map<number, { ilfo: number; ilvl: number }>; extra: { ilfo: number; ilvl: number }[] }
+interface StyleLists { headings: Map<number, { ilfo: number; ilvl: number }>; extra: { ilfo: number; ilvl: number }[]; src?: Map<number, { sizeHalf?: number; b?: boolean; i?: boolean }> }
 const TEMPLATE_CSTD = (() => { const t = b64(B64.STSH); return new DataView(t.buffer, t.byteOffset, t.byteLength).getUint16(2, true); })();
 
 // Rebuild the stylesheet, filling the template's empty istd 1..6 slots with Heading 1..6, then
@@ -1133,7 +1138,7 @@ function buildStshWithHeadings(lists: StyleLists = { headings: new Map(), extra:
       i += cbStd;
     }
   }
-  for (let n = 1; n <= 9; n++) if (n <= 6 || lists.headings.has(n)) stds[n] = buildHeadingStd(n, lists.headings.get(n));
+  for (let n = 1; n <= 9; n++) if (n <= 6 || lists.headings.has(n)) stds[n] = buildHeadingStd(n, lists.headings.get(n), lists.src?.get(n));
   lists.extra.forEach((l, k) => stds.push(buildParaStd(0x0ffe, cstd + k, `List Style ${k + 1}`, listPapx(l), new Uint8Array(0))));
   const out = new Buf();
   const head = tpl.slice(0, 2 + cbStshi);
@@ -1438,6 +1443,46 @@ function renumberSpids(c: Uint8Array, next: number): number {
   return n;
 }
 
+// Blip record type -> BSE blip type (EMF, WMF, PICT, JPEG, PNG, DIB, TIFF, CMYK JPEG).
+const BLIP_BT: Record<number, number> = { 0xf01a: 2, 0xf01b: 3, 0xf01c: 4, 0xf01d: 5, 0xf01e: 6, 0xf01f: 7, 0xf029: 17, 0xf02a: 5 };
+
+// The blip records a carried shape brings after its container.
+function blipRecords(b: Uint8Array): Uint8Array[] {
+  const out: Uint8Array[] = [];
+  const dv = new DataView(b.buffer, b.byteOffset, b.byteLength);
+  for (let o = 0; o + 8 <= b.length;) {
+    const end = o + 8 + dv.getUint32(o + 4, true);
+    if (end > b.length) break;
+    out.push(b.slice(o, end));
+    o = end;
+  }
+  return out;
+}
+
+// Point a carried shape's pictures at their new blips: old pibs in order of first use map to pibs.
+function patchPibs(c: Uint8Array, pibs: number[]): void {
+  const dv = new DataView(c.buffer, c.byteOffset, c.byteLength);
+  const seen: number[] = [];
+  const walk = (o: number, e: number): void => {
+    while (o + 8 <= e) {
+      const ver = dv.getUint16(o, true) & 0xf, type = dv.getUint16(o + 2, true), len = dv.getUint32(o + 4, true);
+      if (type === 0xf00b || type === 0xf122) {
+        const n = (dv.getUint16(o, true) >> 4) & 0xfff;
+        for (let k = 0; k < n && o + 14 + k * 6 <= e; k++) {
+          const opid = dv.getUint16(o + 8 + k * 6, true);
+          if ((opid & 0x3fff) !== 0x0104 && (opid & 0x3fff) !== 0x0186) continue;
+          const old = dv.getUint32(o + 10 + k * 6, true);
+          let i = seen.indexOf(old);
+          if (i < 0) i = seen.push(old) - 1;
+          if (pibs[i]) dv.setUint32(o + 10 + k * 6, pibs[i]!, true);
+        }
+      } else if (ver === 0xf) walk(o + 8, Math.min(e, o + 8 + len));
+      o += 8 + len;
+    }
+  };
+  walk(0, c.length);
+}
+
 // A 16-byte blip id derived from the image (Word uses an MD5; only used for de-dup, which we skip).
 function blipUid(bytes: Uint8Array): Uint8Array {
   const uid = new Uint8Array(16);
@@ -1470,34 +1515,37 @@ function buildFopt(pib: number): Uint8Array {
 // blip at its foDelay). spids start at 1024 (the group patriarch); float shapes are 1025, 1026, ...
 interface BuiltFloats { fspa: Uint8Array; fspaHdr: Uint8Array; dgg: Uint8Array; delay: Uint8Array; txidSpid: Map<number, number>; txidSpidHdr: Map<number, number> }
 function buildFloats(anchors: FloatAnchor[], ccpText: number, delayBase: number, hdrAnchors: FloatAnchor[] = [], ccpHdd = 0): BuiltFloats {
-  const all = [...anchors, ...hdrAnchors];
-  const pics = all.filter((a) => a.float);
-
-  // Blip records into the delay area, one BSE per picture float (no de-dup).
+  // Blip records into the delay area, one BSE each (no de-dup): a picture float's, or the blips a
+  // carried shape brings after its container. Returns the new pib.
   const delay = new Buf();
-  const blips = pics.map((a) => {
-    const kind = BLIP_KINDS[a.float!.mime]!;
-    const uid = blipUid(a.float!.bytes);
-    const rec = new Buf();
-    escherHeader(rec, kind.inst, 0, kind.type, 16 + 1 + a.float!.bytes.length);
-    rec.bytes(uid); rec.u8(0xff); rec.bytes(a.float!.bytes);
-    const recBytes = rec.done();
+  const blips: { bt: number; uid: Uint8Array; blipRecLen: number; foDelay: number }[] = [];
+  const addBlip = (recBytes: Uint8Array, bt: number): number => {
     const foDelay = delayBase + delay.length;
     delay.bytes(recBytes);
-    return { kind, uid, blipRecLen: recBytes.length, foDelay };
-  });
+    blips.push({ bt, uid: recBytes.slice(8, 24), blipRecLen: recBytes.length, foDelay });
+    return blips.length;
+  };
+  const floatBlip = (f: NonNullable<FloatAnchor["float"]>): number => {
+    const kind = BLIP_KINDS[f.mime]!;
+    const rec = new Buf();
+    escherHeader(rec, kind.inst, 0, kind.type, 16 + 1 + f.bytes.length);
+    rec.bytes(blipUid(f.bytes)); rec.u8(0xff); rec.bytes(f.bytes);
+    return addBlip(rec.done(), kind.bt);
+  };
 
   // One drawing per document part: the main text (dgid 1, spids from 1024) and the headers
   // (dgid 2, spids from 2048). Each takes a patriarch, then its shapes.
-  let pib = 0;
   const drawing = (dgid: number, list: FloatAnchor[], end: number) => {
     const base = dgid * 1024;
     const txidSpid = new Map<number, number>();
     let nextSpid = base + 1;
     const shapes = list.map((a) => {
       const spid = nextSpid;
-      if (a.float) { nextSpid++; return { spid, pib: ++pib, body: null as Uint8Array | null }; }
-      const body = a.shape!.slice(26);
+      if (a.float) { nextSpid++; return { spid, pib: floatBlip(a.float), body: null as Uint8Array | null }; }
+      const cLen = 8 + new DataView(a.shape!.buffer, a.shape!.byteOffset + 26 + 4, 4).getUint32(0, true);
+      const body = a.shape!.slice(26, 26 + cLen);
+      const carried = blipRecords(a.shape!.subarray(26 + cLen));
+      if (carried.length) patchPibs(body, carried.map((b) => addBlip(b, BLIP_BT[new DataView(b.buffer, b.byteOffset).getUint16(2, true)] ?? 0)));
       nextSpid += Math.max(1, renumberSpids(body, spid));
       if (a.txids?.length) for (const [t, sp] of patchTxids(body, a.txids)) txidSpid.set(t, sp);
       return { spid, pib: 0, body };
@@ -1553,11 +1601,11 @@ function buildFloats(anchors: FloatAnchor[], ccpText: number, delayBase: number,
   const bstore = new Buf();
   for (const bl of blips) {
     const bse = new Buf();
-    bse.u8(bl.kind.bt); bse.u8(bl.kind.bt); // btWin32, btMacOS
+    bse.u8(bl.bt); bse.u8(bl.bt); // btWin32, btMacOS
     bse.bytes(bl.uid); bse.u16(0xff); // rgbUid, tag
     bse.u32(bl.blipRecLen); bse.u32(1); bse.u32(bl.foDelay); // size, cRef, foDelay
     bse.u8(0); bse.u8(0); bse.u8(0); bse.u8(0); // usage, cbName, unused1, unused2
-    bstore.bytes(escherRec(bl.kind.bt, 2, 0xf007, bse.done()));
+    bstore.bytes(escherRec(bl.bt, 2, 0xf007, bse.done()));
   }
   const bstoreRec = blips.length ? escherRec(blips.length, 0xf, 0xf001, bstore.done()) : new Uint8Array(0);
 
@@ -1604,11 +1652,13 @@ export function htmlToDoc(bodyHtml: string, page?: PageGeometry, notes?: Note[],
     return cache.get(id)!;
   };
   writeCtx.used = new Set();
+  writeCtx.headings = src ? docHeadingStyles(src) : new Map();
   try {
     return writeDoc(bodyHtml, page, notes, comments, hf, opts);
   } finally {
     writeCtx.ole = () => null;
     writeCtx.used = new Set();
+    writeCtx.headings = new Map();
   }
 }
 
@@ -1668,7 +1718,7 @@ function writeDoc(bodyHtml: string, page?: PageGeometry, notes?: Note[], comment
   // Lists the source set through a paragraph style go through a style here too: a heading's
   // level style, or a list style of our own; other paragraphs carry their list directly.
   const srcLfos = listSrc?.lists.lfos.length ?? 0;
-  const styleLists: StyleLists = { headings: new Map(), extra: [] };
+  const styleLists: StyleLists = { headings: new Map(), extra: [], src: writeCtx.headings };
   for (const p of paras) {
     const l = p.list;
     if (!l?.viaStyle) continue;

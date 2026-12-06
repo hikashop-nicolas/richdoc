@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import type { Note } from "../../core/types";
 import { isCfb, readCfb, writeCfb } from "./cfb";
 import { FC, parseFib, parsePieceTable, readPieceText } from "./fib";
-import { docToHtml, docToParts, parseSepx } from "./read";
+import { docHeadingStyles, docToHtml, docToParts, parseSepx } from "./read";
 import { EQUATION_DOC_GZ_B64, HEADER_TEXTBOX_DOC_GZ_B64, SHAPE_DOC_GZ_B64, STYLE_ALIGN_DOC_GZ_B64, TEXTBOX_DOC_GZ_B64 } from "./textbox.fixture";
 import { htmlToDoc } from "./write";
 import { createDocAdapter } from "./index";
@@ -270,6 +270,93 @@ describe("doc write -> read round trip", () => {
     expect(m![0]).toContain("data:image/png"); // the blip round-trips through the delay stream
     expect(m![0]).toMatch(/width:120px/);
     expect(m![0]).toMatch(/data-reserve="1"/); // top-and-bottom wrap survives via the FSPA flags
+  });
+
+  it("preserves a floating picture in a header", () => {
+    const png = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAYAAADED76LAAAAFElEQVR42mP8z8BQz0AEYBxVSF+FAP5FDvcfRYWgAAAAAElFTkSuQmCC";
+    const header = `<p>H<img class="docx-float" src="${png}" data-reserve="0" style="left:30px;top:10px;width:90px;height:20px"></p>`;
+    const parts = docToParts(htmlToDoc("<p>body</p>", undefined, undefined, undefined, { header }));
+    const m = parts.header.match(/<img class="docx-float"[^>]*>/);
+    expect(m?.[0]).toMatch(/data:image\/png.*left:30px;top:10px;width:90px;height:20px/);
+    expect(parts.body).not.toContain("docx-float");
+  });
+
+  it("carries a floating picture it cannot draw back on save, with its blip", () => {
+    const png = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAYAAADED76LAAAAFElEQVR42mP8z8BQz0AEYBxVSF+FAP5FDvcfRYWgAAAAAElFTkSuQmCC";
+    const s = readCfb(htmlToDoc(`<p>C<img class="docx-float" src="${png}" data-reserve="1" style="left:40px;top:45px;width:120px;height:100px"></p>`));
+    const wd = s.get("WordDocument")!.slice();
+    const fib = parseFib(wd);
+    const table = s.get(fib.tableStream)!.slice();
+    // Turn the picture into a metafile the reader cannot show: EMF blip type, no PNG signature.
+    const find = (b: Uint8Array, sig: number[]) => b.findIndex((_, i) => sig.every((v, k) => b[i + k] === v));
+    const bl = find(wd, [0x1e, 0xf0]);
+    wd[bl] = 0x1a;
+    wd.set([0x58, 0x58, 0x58, 0x58], find(wd, [0x89, 0x50, 0x4e, 0x47]));
+    const bse = find(table, [0x07, 0xf0]) + 6;
+    table[bse] = table[bse + 1] = 2;
+    const src = writeCfb([...s].map(([name, data]) => ({ name, data: name === "WordDocument" ? wd : name === fib.tableStream ? table : data })));
+    const body = docToParts(src).body;
+    expect(body).not.toContain("docx-float");
+    const blipOf = (h: string) => {
+      const raw = Uint8Array.from(atob(/data-doc-shape="([^"]+)"/.exec(h)![1]!), (c) => c.charCodeAt(0));
+      const dv = new DataView(raw.buffer);
+      const at = 26 + 8 + dv.getUint32(26 + 4, true);
+      return { type: dv.getUint16(at + 2, true), bytes: raw.slice(at) };
+    };
+    const first = blipOf(body);
+    expect(first.type).toBe(0xf01a);
+    // Saved again, the shape still shows that blip.
+    const again = blipOf(docToParts(htmlToDoc(body)).body);
+    expect(again.type).toBe(0xf01a);
+    expect(again.bytes).toEqual(first.bytes);
+  });
+
+  it("keeps a footer that holds only a page number field", () => {
+    const footer = '<p><span class="docx-field" data-field="PAGE" contenteditable="false"></span></p>';
+    const parts = docToParts(htmlToDoc("<p>body</p>", undefined, undefined, undefined, { footer }));
+    expect(parts.footer).toContain('data-field="PAGE"');
+  });
+
+  it("draws a horizontal-rule picture as a rule and labels a linked picture", () => {
+    // A PICF (68-byte header) whose shape container holds one property table.
+    const picf = (mm: number, props: [number, number][], complex: Uint8Array = new Uint8Array(0)) => {
+      const opt = new Uint8Array(8 + props.length * 6 + complex.length);
+      const od = new DataView(opt.buffer);
+      od.setUint16(0, (props.length << 4) | 3, true); od.setUint16(2, 0xf00b, true); od.setUint32(4, opt.length - 8, true);
+      props.forEach(([id, v], k) => { od.setUint16(8 + k * 6, id, true); od.setUint32(10 + k * 6, v, true); });
+      opt.set(complex, 8 + props.length * 6);
+      const name = mm === 0x66 ? 1 : 0;
+      const out = new Uint8Array(68 + name + 8 + opt.length);
+      const dv = new DataView(out.buffer);
+      dv.setUint32(0, out.length, true); dv.setUint16(4, 68, true); dv.setUint16(6, mm, true);
+      dv.setInt16(28, 4500, true); dv.setInt16(30, 45, true); dv.setUint16(32, 1000, true); dv.setUint16(34, 1000, true);
+      dv.setUint16(68 + name, 0xf, true); dv.setUint16(70 + name, 0xf004, true); dv.setUint32(72 + name, opt.length, true);
+      out.set(opt, 76 + name);
+      return btoa(String.fromCharCode(...out));
+    };
+    const pic = (raw: string) => `<p>a<span class="doc-pic" data-doc-pic="${raw}" contenteditable="false"></span>b</p>`;
+    const hr = docToHtml(htmlToDoc(pic(picf(0x64, [[0x0181, 0x99a8ac], [0x03bf, 0x28002800]]))));
+    expect(hr).toMatch(/<span class="doc-pic"[^>]*data-doc-hr="1"[^>]*width:300px/);
+    const file = "C:\\pics\\logo.gif";
+    const utf16 = new Uint8Array((file.length + 1) * 2);
+    for (let i = 0; i < file.length; i++) utf16[i * 2] = file.charCodeAt(i);
+    const linked = docToHtml(htmlToDoc(pic(picf(0x66, [[0xc105, utf16.length], [0x0106, 0x0d]], utf16))));
+    expect(linked).toMatch(/<span class="doc-pic"[^>]*data-doc-link="C:\\pics\\logo.gif"[^>]*>logo\.gif<\/span>/);
+  });
+
+  it("keeps the source's heading style sizes on save", () => {
+    const s = readCfb(htmlToDoc("<h1>Title</h1><p>x</p>"));
+    const fib = parseFib(s.get("WordDocument")!);
+    const table = s.get(fib.tableStream)!.slice();
+    // The source's Heading 1 is 16pt (sprmCHps 32) instead of our default 24pt.
+    const stsh = fib.fc(FC.stshf);
+    const at = table.findIndex((_, i) => i >= stsh.fc && [0x43, 0x4a, 48, 0].every((v, k) => table[i + k] === v));
+    table[at + 2] = 32;
+    const src = writeCfb([...s].map(([name, data]) => ({ name, data: name === fib.tableStream ? table : data })));
+    expect(docHeadingStyles(src).get(1)?.sizeHalf).toBe(32);
+    const saved = htmlToDoc("<h1>Title</h1><p>x</p>", undefined, undefined, undefined, undefined, { source: src });
+    expect(docHeadingStyles(saved).get(1)?.sizeHalf).toBe(32);
+    expect(docToHtml(saved)).not.toContain("font-size:24pt");
   });
 
   it("writes a large document across multiple FKP pages", () => {
