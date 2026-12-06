@@ -15,7 +15,7 @@ import { setupEquation } from "../equation";
 import { setupSymbols } from "../symbols";
 import { setupFontPicker } from "./font-picker";
 import { setupTouchBar } from "./touch-bar";
-import { fitX } from "../popover";
+import { askText, caretRect, fitX } from "../popover";
 import type { FieldKind } from "../form-fields";
 import { LIST_PRESETS, applyListPreset, labelStyledLists, shiftItemLevel, styleNewSublist, type ListPreset } from "../../liststyle";
 import {
@@ -369,17 +369,21 @@ export function setupToolbar(deps: ToolbarDeps) {
   const insertLink = () => openLinkDialog();
   // Furigana (ruby): wrap the selection in <ruby>base<rt>reading</rt></ruby>, or edit / remove the
   // reading when the caret is already inside a ruby.
-  const insertFurigana = () => {
+  const askReading = (value: string) =>
+    askText(wrap, { label: t("furiganaPrompt"), value, okLabel: t("apply"), cancelLabel: t("cancel"), anchor: caretRect() });
+  const insertFurigana = async () => {
     const sel = window.getSelection();
     if (!sel || !sel.rangeCount) return;
-    const range = sel.getRangeAt(0);
+    const range = sel.getRangeAt(0).cloneRange();
     const node = range.startContainer;
     const el = (node.nodeType === 3 ? node.parentElement : node) as HTMLElement | null;
     if (!el || !regions.some((r) => r.contains(el))) return;
+    const host = regions.find((r) => r.contains(el))!;
     const existing = el.closest("ruby");
     if (existing) {
       const rt = existing.querySelector("rt");
-      const reading = prompt(t("furiganaPrompt"), rt?.textContent ?? "");
+      const reading = await askReading(rt?.textContent ?? "");
+      host.focus({ preventScroll: true });
       if (reading === null) return;
       mark();
       if (reading === "") {
@@ -391,8 +395,9 @@ export function setupToolbar(deps: ToolbarDeps) {
       return;
     }
     if (range.collapsed) return; // need a base selection to annotate
-    const reading = prompt(t("furiganaPrompt"), "");
-    if (!reading) return;
+    const reading = await askReading("");
+    host.focus({ preventScroll: true });
+    if (!reading) { sel.removeAllRanges(); sel.addRange(range); return; }
     const ruby = document.createElement("ruby");
     ruby.appendChild(range.extractContents());
     for (const r of Array.from(ruby.querySelectorAll("rt"))) r.remove(); // base only

@@ -835,3 +835,6 @@
 .rdoc-field-list [aria-selected="true"] { font-weight: 600; }
 .rdoc-field-props { display: flex; flex-direction: column; gap: 6px; min-width: 220px; }
 .rdoc-field-opts { resize: vertical; font: inherit; }
+/* One-line question panel (replaces window.prompt). */
+.rdoc-ask { min-width: 220px; }
+.rdoc-ask-label { display: flex; flex-direction: column; gap: 6px; font: 12px system-ui, sans-serif; }

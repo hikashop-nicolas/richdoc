@@ -5,7 +5,7 @@
 // table from the DOM on save (reusing the preserved tblPr/tblGrid/tcPr / cell styles).
 import { t } from "../i18n";
 import { applyCaption, captionAfter, captionText, topBlock } from "./caption";
-import { colorChooser, fitX, setupPopovers } from "./popover";
+import { askText, colorChooser, fitX, setupPopovers } from "./popover";
 
 export interface TableEditDeps {
   wrap: HTMLElement;
@@ -196,14 +196,14 @@ export function setupTableEdit(deps: TableEditDeps) {
   };
 
   // Add / edit / clear the caption paragraph that sits just after the current table.
-  const editTableCaption = (): void => {
+  const editTableCaption = async (): Promise<void> => {
     if (!curTable) return;
-    const root = curTable.closest<HTMLElement>('[contenteditable="true"]');
+    const root = curTable.closest<HTMLElement>('[contenteditable="true"]') ?? curTable.closest<HTMLElement>(".docxedit-doc, .docx-cell");
     const block = root ? topBlock(curTable, root) : null;
     if (!block) return;
     const existing = captionAfter(block, "table");
-    const v = window.prompt(t("captionPrompt"), existing ? captionText(existing) : "");
-    if (v === null) return;
+    const v = await askText(wrap, { label: t("captionPrompt"), value: existing ? captionText(existing) : "", okLabel: t("apply"), cancelLabel: t("cancel"), anchor: captionBtn.getBoundingClientRect() });
+    if (v === null || !block.isConnected) return;
     applyCaption(block, "table", v);
     mark();
     scheduleReflow();

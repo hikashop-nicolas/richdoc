@@ -101,6 +101,24 @@ describe("table bar", () => {
       m.done();
     });
 
+    it(`asks for a caption in a panel, not a native prompt, in ${f.name}`, { timeout: 30000 }, async () => {
+      const m = mount(f);
+      const orig = window.prompt;
+      window.prompt = () => { throw new Error("native prompt"); };
+      try {
+        m.caretIn("A1");
+        m.btn("Add / edit caption").click();
+      } finally { window.prompt = orig; }
+      const input = m.host.querySelector<HTMLInputElement>(".rdoc-ask input")!;
+      expect(input).toBeTruthy();
+      input.value = "Prices";
+      input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+      await new Promise((r) => setTimeout(r, 0));
+      expect(m.host.querySelector(".rdoc-ask")).toBeNull();
+      expect(m.doc.querySelector('[data-rdoc-caption="table"]')?.textContent).toContain("Prices");
+      m.done();
+    });
+
     it(`deletes a row, a column and the table in ${f.name}`, async () => {
       const m = mount(f);
       m.caretIn("B2");
