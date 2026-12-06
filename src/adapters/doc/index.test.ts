@@ -213,6 +213,11 @@ describe("doc write -> read round trip", () => {
     expect(parts.hfExtra?.titlePage).toBe(true);
   });
 
+  it("keeps a table in the header", () => {
+    const parts = docToParts(htmlToDoc("<p>body</p>", undefined, undefined, undefined, { header: "<table><tr><td>Left</td><td>Right</td></tr></table>" }));
+    expect(parts.header).toMatch(/<td[^>]*>Left<\/td><td[^>]*>Right<\/td>/);
+  });
+
   it("preserves table cell shading (sprmTDefTableShd)", () => {
     const html = docToHtml(htmlToDoc('<table><tr><td style="background-color:#800000">H</td><td style="background-color:#800000">I</td></tr><tr><td>a</td><td>b</td></tr></table>'));
     // header cells keep the fill; the data row stays unshaded

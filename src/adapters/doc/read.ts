@@ -602,8 +602,18 @@ function renderNoteBody(
   charSpans: Span<CharProps>[],
   imageAt: (offset: number) => string | null = () => null,
   styleChpAt: (cp: number) => CharProps | undefined = () => undefined,
+  paraAt: (cp: number) => ParaProps | undefined = () => undefined,
 ): string {
   const paras: string[] = [];
+  // A table in the story (a header laid out in cells): rows of cells of paragraphs.
+  let rows: string[][] = [];
+  let cells: string[] = [];
+  let cellParas: string[] = [];
+  const flushTable = () => {
+    if (!rows.length) return;
+    paras.push(`<table style="border-collapse:collapse">${rows.map((r) => `<tr>${r.map((c) => `<td style="padding:2px 6px">${c || "<br>"}</td>`).join("")}</tr>`).join("")}</table>`);
+    rows = [];
+  };
   let runHtml = "";
   let curStyle: string | null = null;
   let curText = "";
@@ -613,9 +623,19 @@ function renderNoteBody(
     runHtml += curStyle ? `<span style="${curStyle}">${body}</span>` : body;
     curText = "";
   };
-  const flushPara = () => {
+  const flushPara = (cp = -1) => {
     flushRun();
-    paras.push(`<p>${runHtml || "<br>"}</p>`);
+    const pp = cp >= 0 ? paraAt(cp) : undefined;
+    if (pp?.inTable) {
+      const c = full.charCodeAt(cp);
+      if (pp.ttp) { if (runHtml || cellParas.length) cells.push(cellParas.join("") + (cellParas.length ? `<p>${runHtml || "<br>"}</p>` : runHtml)); rows.push(cells); cells = []; }
+      else if (c === PARA) cellParas.push(`<p>${runHtml || "<br>"}</p>`);
+      else cells.push(cellParas.length ? cellParas.join("") + `<p>${runHtml || "<br>"}</p>` : runHtml);
+      if (!(c === PARA && !pp.ttp)) cellParas = [];
+    } else {
+      flushTable();
+      paras.push(`<p>${runHtml || "<br>"}</p>`);
+    }
     runHtml = "";
     curStyle = null;
   };
@@ -670,7 +690,8 @@ function renderNoteBody(
       if (img) { flushRun(); runHtml += img; }
       continue;
     }
-    if (c === PARA) { flushPara(); continue; }
+    if (c === PARA || (c === 0x07 && paraAt(cp)?.inTable)) { flushPara(cp); continue; }
+    if (c === 0x07) { curText += "\t"; continue; } // a cell mark with no table info: keep cells apart
     if (c === 0x09) { if (swallowTab) { swallowTab = false; continue; } curText += "\t"; continue; }
     if (c === 0x0b) { curText += "\n"; continue; }
     if (c === 0x02 || c < 0x09) continue;
@@ -683,6 +704,7 @@ function renderNoteBody(
     curText += full[cp];
   }
   if (curText || runHtml) flushPara();
+  flushTable();
   while (paras.length > 1 && paras[paras.length - 1] === "<p><br></p>") paras.pop();
   return paras.join("") || "<p><br></p>";
 }
@@ -804,6 +826,7 @@ function parseHeaderFooter(
   charSpans: Span<CharProps>[],
   imageAt: (offset: number) => string | null = () => null,
   styleChpAt: (cp: number) => CharProps | undefined = () => undefined,
+  paraAt: (cp: number) => ParaProps | undefined = () => undefined,
 ): { header: string; footer: string; extra?: NonNullable<DocParts["hfExtra"]> } {
   const empty = { header: "", footer: "" };
   if (fib.ccpHdd <= 0) return empty;
@@ -813,7 +836,7 @@ function parseHeaderFooter(
   const n = hdd.lcb / 4;
   const cp = (k: number) => (k < n ? dv.getUint32(k * 4, true) : dv.getUint32((n - 1) * 4, true));
   const base = fib.ccpText + fib.ccpFtn;
-  const story = (i: number) => (cp(i + 1) > cp(i) ? renderNoteBody(full, base + cp(i), base + cp(i + 1), cpToFc, charSpans, imageAt, styleChpAt) : "");
+  const story = (i: number) => (cp(i + 1) > cp(i) ? renderNoteBody(full, base + cp(i), base + cp(i + 1), cpToFc, charSpans, imageAt, styleChpAt, paraAt) : "");
   const clean = (h: string) => (h === "<p><br></p>" ? "" : h);
   // Each section has its own 6 stories after the 6 note separators: [evenHdr, oddHdr, evenFtr,
   // oddFtr, firstHdr, firstFtr]. The cover section's footer is often just a page number while a
@@ -1110,7 +1133,7 @@ export function docToParts(bytes: Uint8Array): DocParts {
   const commentIds: string[] = [];
   const comments = parseComments(full, fib, table, atnStart, cpToFc, charSpans, cmtRefMap, commentIds);
   const cmtRanges = parseCommentRanges(table, text, fib.fc(FC.plcfandRef), fib.fc(FC.plcfAtnBkf), fib.fc(FC.plcfAtnBkl), commentIds);
-  const { header, footer, extra: hfExtra } = parseHeaderFooter(full, fib, table, cpToFc, charSpans, imageAt, styleChpAt);
+  const { header, footer, extra: hfExtra } = parseHeaderFooter(full, fib, table, cpToFc, charSpans, imageAt, styleChpAt, (cp) => lookup(paraSpans, cpToFc(cp)));
   const textboxes = parseTextboxes(full, fib, table, cpToFc, charSpans, imageAt);
   // An MS Equation 3.0 object stores its formula as MTEF in the "Equation Native" stream. We
   // can recover MathML for the common constructs; multiple equations can't be told apart from
