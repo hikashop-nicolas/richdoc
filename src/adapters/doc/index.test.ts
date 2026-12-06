@@ -197,6 +197,16 @@ describe("doc write -> read round trip", () => {
     expect(dopOf(htmlToDoc("<p>y</p>", undefined, undefined, undefined, undefined, { source: src }))[54]).toBe(0x08);
   });
 
+  it("keeps the even-page and first-page headers and footers, and a footer of only a number", () => {
+    const hf = { header: "<p>odd head</p>", footer: "<p>7</p>", evenHeader: "<p>even head</p>", firstFooter: "<p>first foot</p>", titlePage: true };
+    const parts = docToParts(htmlToDoc("<p>body</p>", undefined, undefined, undefined, hf));
+    expect(parts.header).toContain("odd head");
+    expect(parts.footer).toContain("7");
+    expect(parts.hfExtra?.evenHeader).toContain("even head");
+    expect(parts.hfExtra?.firstFooter).toContain("first foot");
+    expect(parts.hfExtra?.titlePage).toBe(true);
+  });
+
   it("preserves table cell shading (sprmTDefTableShd)", () => {
     const html = docToHtml(htmlToDoc('<table><tr><td style="background-color:#800000">H</td><td style="background-color:#800000">I</td></tr><tr><td>a</td><td>b</td></tr></table>'));
     // header cells keep the fill; the data row stays unshaded

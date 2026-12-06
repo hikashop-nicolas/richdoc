@@ -59,7 +59,7 @@ interface Para {
   endChar?: number; // paragraph terminator (0x0D normally, 0x07 for table cells/rows)
   table?: { cell?: boolean; ttp?: boolean; cols?: number; shd?: (number | null)[]; header?: boolean };
   noteBoundary?: SubKind; // first para of a note/comment (or its subdoc's trailing mark)
-  hddFooter?: boolean; // first paragraph of the footer story inside the header/footer subdoc
+  hddStory?: number; // first paragraph of header/footer story slot 0..5 (even/odd/first)
   secBreak?: PageGeometry; // this paragraph ends a section with this geometry
 }
 
@@ -979,7 +979,7 @@ function buildStshWithHeadings(): Uint8Array {
 // Build a section-properties exception (SEPX): cb + grpprl of section sprms, from
 // richdoc's page geometry (px). Covers page size/margins, multi-column, vertical
 // (tategaki) and right-to-left flow.
-function buildSepx(page: PageGeometry): Uint8Array {
+function buildSepx(page: PageGeometry, titlePage = false): Uint8Array {
   const g = new Buf();
   const tw = (px: number) => Math.round(px * 15); // px @96dpi -> twips
   g.u16(0xb01f); // sprmSXaPage
@@ -1009,6 +1009,10 @@ function buildSepx(page: PageGeometry): Uint8Array {
   if (page.rtl) {
     g.u16(0x5228); // sprmSFBiDi
     g.u16(1);
+  }
+  if (titlePage) {
+    g.u16(0x300a); // sprmSFTitlePage: the first page has its own header/footer
+    g.u8(1);
   }
   const grpprl = g.done();
   const b = new Buf();
@@ -1042,13 +1046,19 @@ function buildCommentParas(text: string): Para[] {
 // each a content paragraph group plus a trailing empty paragraph (matching Word's layout). The
 // footer story's first paragraph is flagged so the assembler can split ccpHdd into the two
 // story lengths for PlcfHdd. Empty when there is neither a header nor a footer.
-function buildHddParas(header?: string, footer?: string): Para[] {
+// Section 0's six stories in CP order: even header, odd (primary) header, even footer, odd
+// footer, first-page header, first-page footer.
+function buildHddParas(hf?: HeaderFooter): Para[] {
   const trail = (): Para => ({ align: 0, runs: [], istd: 0 });
   const story = (html?: string): Para[] => (html && html.trim() ? [...parseHtml(html), trail()] : []);
-  const h = story(header);
-  const f = story(footer);
-  if (f[0]) f[0].hddFooter = true;
-  return [...h, ...f];
+  const slots = [hf?.evenHeader, hf?.header, hf?.evenFooter, hf?.footer, hf?.firstHeader, hf?.firstFooter];
+  const out: Para[] = [];
+  slots.forEach((html, k) => {
+    const paras = story(html);
+    if (paras[0]) paras[0].hddStory = k;
+    out.push(...paras);
+  });
+  return out;
 }
 
 // ---------------------------------------------------------------------------
@@ -1308,6 +1318,12 @@ function buildFloats(anchors: FloatAnchor[], ccpText: number, delayBase: number)
 export interface HeaderFooter {
   header?: string;
   footer?: string;
+  /** The even-page and first-page stories, carried over from the source. */
+  evenHeader?: string;
+  evenFooter?: string;
+  firstHeader?: string;
+  firstFooter?: string;
+  titlePage?: boolean; // sprmSFTitlePage: the first page uses the first-page stories
 }
 
 export interface DocWriteOptions {
@@ -1335,7 +1351,7 @@ export function htmlToDoc(bodyHtml: string, page?: PageGeometry, notes?: Note[],
     return groups.length ? { kind, paras: [...groups.flat(), { align: 0, runs: [], istd: 0, noteBoundary: kind }] } : null;
   };
   // Subdocuments in Word's CP order: main, footnote, header/footer, comment, endnote.
-  const hddParas = buildHddParas(hf?.header, hf?.footer);
+  const hddParas = buildHddParas(hf);
   const paras = [...mainParas];
   const regionStartIdx = new Map<SubKind, number>();
   let hddStartIdx = -1;
@@ -1392,13 +1408,13 @@ export function htmlToDoc(bodyHtml: string, page?: PageGeometry, notes?: Note[],
   const floatAnchors: FloatAnchor[] = []; // floating pictures, keyed by their 0x08 anchor CP
   const sectionEnds: { endCp: number; geom: PageGeometry }[] = []; // section-boundary paragraphs
   let hddBaseCp = -1; // CP where the header/footer subdocument starts
-  let footerStoryCp = -1; // CP where the footer story starts inside the header/footer subdoc
+  const storyCp: number[] = []; // CP where each header/footer story slot starts
   for (let pi = 0; pi < paras.length; pi++) {
     const p = paras[pi];
     const paraStartCp = chars.length;
     for (const [kind, idx] of regionStartIdx) if (pi === idx) regionBaseCp.set(kind, paraStartCp);
     if (pi === hddStartIdx) hddBaseCp = paraStartCp;
-    if (p.hddFooter) footerStoryCp = paraStartCp;
+    if (p.hddStory != null) storyCp[p.hddStory] = paraStartCp;
     if (p.noteBoundary) txtCps[p.noteBoundary].push(paraStartCp);
     const runList = p.runs.length ? p.runs : [{ text: "", b: false, i: false, u: false, strike: false } as Run];
     for (const r of runList) {
@@ -1435,11 +1451,12 @@ export function htmlToDoc(bodyHtml: string, page?: PageGeometry, notes?: Note[],
     return (i + 1 < present.length ? present[i + 1][1] : total) - present[i][1];
   };
   const ccpFtn = ccpOf("ftn"), ccpHdd = ccpOf("hdd"), ccpAtn = ccpOf("atn"), ccpEdn = ccpOf("edn");
-  const headerLen = footerStoryCp >= 0 ? footerStoryCp - hddBaseCp : ccpHdd;
-  const footerLen = ccpHdd - headerLen;
+  // Each slot starts where it was written, or (empty) where the next written one starts.
+  const slotCp: number[] = [];
+  for (let k = 5, next = ccpHdd; k >= 0; k--) { if (storyCp[k] != null) next = storyCp[k]! - hddBaseCp; slotCp[k] = next; }
   // PlcfHdd: 6 footnote/endnote separator stories (empty) + section 0's six stories; the primary
   // header is the odd-header (index 7), the primary footer the odd-footer (index 9).
-  const plcfHdd = ccpHdd ? [0, 0, 0, 0, 0, 0, 0, 0, headerLen, headerLen, headerLen + footerLen, headerLen + footerLen, headerLen + footerLen, headerLen + footerLen] : [];
+  const plcfHdd = ccpHdd ? [0, 0, 0, 0, 0, 0, ...slotCp, ccpHdd, ccpHdd] : [];
   // Field boundaries in the main document, so Word recognises PAGE/NUMPAGES/HYPERLINK/EQ fields
   // (the inline 0x13/0x14/0x15 chars alone are not enough).
   const mainFields = fieldChars.filter((fc) => fc.cp < ccpText);
@@ -1490,9 +1507,9 @@ export function htmlToDoc(bodyHtml: string, page?: PageGeometry, notes?: Note[],
     : [{ endCp: ccpText, geom: needSepx ? page ?? defaultPage : null }];
   let sepxCursor = afterFkp;
   const sepxBlobs: { off: number; bytes: Uint8Array }[] = [];
-  const sedFcSepx = sections.map((s) => {
+  const sedFcSepx = sections.map((s, k) => {
     if (!s.geom) return 0xffffffff;
-    const bytes = buildSepx(s.geom);
+    const bytes = buildSepx(s.geom, k === 0 && !!hf?.titlePage);
     const off = sepxCursor;
     sepxBlobs.push({ off, bytes });
     sepxCursor += bytes.length;

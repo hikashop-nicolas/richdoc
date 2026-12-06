@@ -29,6 +29,8 @@ export interface DocParts {
   comments?: CommentThread[];
   header?: string;
   footer?: string;
+  /** Even-page and first-page stories, kept read-only for the writer to carry over. */
+  hfExtra?: { evenHeader?: string; evenFooter?: string; firstHeader?: string; firstFooter?: string; titlePage?: boolean };
 }
 
 /** A footnote / endnote reference found in the main text, keyed by its character position. */
@@ -531,16 +533,32 @@ export function parseSepx(wd: Uint8Array, fcSepx: number): PageGeometry | undefi
 
 // Parse every section from the PlcfSed: its end CP and its geometry. A single-section document
 // yields one entry; a multi-section one yields a geometry per section, in document order.
-function parseSections(wd: Uint8Array, table: Uint8Array, fcSed: number, lcbSed: number): { endCp: number; geom?: PageGeometry }[] {
+// sprmSFTitlePage in a SEPX: the section's first page uses the first-page header/footer.
+function sepxTitlePage(wd: Uint8Array, fcSepx: number): boolean {
+  if (fcSepx === 0xffffffff || fcSepx + 2 > wd.length) return false;
+  const cb = wd[fcSepx]! | (wd[fcSepx + 1]! << 8);
+  const g = wd.subarray(fcSepx + 2, fcSepx + 2 + cb);
+  for (let i = 0; i + 2 <= g.length;) {
+    const op = g[i]! | (g[i + 1]! << 8);
+    i += 2;
+    const spra = (op >> 13) & 7;
+    const len = spra === 6 ? g[i++]! : [1, 1, 2, 4, 2, 2, 0, 3][spra]!;
+    if (op === 0x300a) return g[i] !== 0;
+    i += len;
+  }
+  return false;
+}
+
+function parseSections(wd: Uint8Array, table: Uint8Array, fcSed: number, lcbSed: number): { endCp: number; geom?: PageGeometry; titlePage?: boolean }[] {
   if (lcbSed < 16) return [];
   const nSed = (lcbSed - 4) / 16; // PLCF: 4*(n+1) CPs + 12*n Sed = 16n+4
   const sedBase = 4 * (nSed + 1);
   const sdv = new DataView(table.buffer, table.byteOffset + fcSed, lcbSed);
-  const out: { endCp: number; geom?: PageGeometry }[] = [];
+  const out: { endCp: number; geom?: PageGeometry; titlePage?: boolean }[] = [];
   for (let k = 0; k < nSed; k++) {
     const endCp = sdv.getUint32((k + 1) * 4, true);
     const fcSepx = sdv.getUint32(sedBase + k * 12 + 2, true); // Sed: fn(2) then fcSepx(4)
-    out.push({ endCp, geom: parseSepx(wd, fcSepx) });
+    out.push({ endCp, geom: parseSepx(wd, fcSepx), titlePage: sepxTitlePage(wd, fcSepx) });
   }
   return out;
 }
@@ -778,7 +796,7 @@ function parseHeaderFooter(
   charSpans: Span<CharProps>[],
   imageAt: (offset: number) => string | null = () => null,
   styleChpAt: (cp: number) => CharProps | undefined = () => undefined,
-): { header: string; footer: string } {
+): { header: string; footer: string; extra?: NonNullable<DocParts["hfExtra"]> } {
   const empty = { header: "", footer: "" };
   if (fib.ccpHdd <= 0) return empty;
   const hdd = fib.fc(FC.plcfHdd);
@@ -792,7 +810,8 @@ function parseHeaderFooter(
   // Each section has its own 6 stories after the 6 note separators: [evenHdr, oddHdr, evenFtr,
   // oddFtr, firstHdr, firstFtr]. The cover section's footer is often just a page number while a
   // later section carries the real running footer, so pick the section story with the most text.
-  const letters = (h: string) => h.replace(/<[^>]+>/g, "").replace(/[^\p{L}]/gu, "").length;
+  // Letters weigh most; a story of only digits (a bare page number) still beats an empty one.
+  const letters = (h: string) => { const t = h.replace(/<[^>]+>/g, ""); return t.replace(/[^\p{L}]/gu, "").length * 1000 + t.replace(/\s/g, "").length; };
   const sections = Math.max(1, Math.floor((n - 6) / 6));
   const pick = (slot: number): string => {
     let best = "";
@@ -802,7 +821,9 @@ function parseHeaderFooter(
     }
     return best;
   };
-  return { header: clean(pick(1)), footer: clean(pick(3)) };
+  const extra = { evenHeader: clean(pick(0)), evenFooter: clean(pick(2)), firstHeader: clean(pick(4)), firstFooter: clean(pick(5)) };
+  const any = Object.values(extra).some(Boolean);
+  return { header: clean(pick(1)), footer: clean(pick(3)), extra: any ? extra : undefined };
 }
 
 // Parse the textbox subdocument: the story text of every drawn text box, sitting after the
@@ -1081,7 +1102,7 @@ export function docToParts(bytes: Uint8Array): DocParts {
   const commentIds: string[] = [];
   const comments = parseComments(full, fib, table, atnStart, cpToFc, charSpans, cmtRefMap, commentIds);
   const cmtRanges = parseCommentRanges(table, text, fib.fc(FC.plcfandRef), fib.fc(FC.plcfAtnBkf), fib.fc(FC.plcfAtnBkl), commentIds);
-  const { header, footer } = parseHeaderFooter(full, fib, table, cpToFc, charSpans, imageAt, styleChpAt);
+  const { header, footer, extra: hfExtra } = parseHeaderFooter(full, fib, table, cpToFc, charSpans, imageAt, styleChpAt);
   const textboxes = parseTextboxes(full, fib, table, cpToFc, charSpans, imageAt);
   // An MS Equation 3.0 object stores its formula as MTEF in the "Equation Native" stream. We
   // can recover MathML for the common constructs; multiple equations can't be told apart from
@@ -1098,6 +1119,7 @@ export function docToParts(bytes: Uint8Array): DocParts {
     comments: comments.length ? comments : undefined,
     header: header || undefined,
     footer: footer || undefined,
+    hfExtra: hfExtra ? { ...hfExtra, titlePage: !!sections[0]?.titlePage } : undefined,
   };
 }
 

@@ -67,7 +67,8 @@ export function createDocAdapter(bytes: Uint8Array): Adapter {
     write(bodyHtml: string, editedParts, edits: CommentEdits, page, _styles, notes): Uint8Array {
       const comments = rebuildComments(original, bodyHtml, edits);
       const partBy = (path: string) => editedParts.find((p) => p.path === path)?.html;
-      const hf = { header: partBy("header"), footer: partBy("footer") };
+      // Even-page and first-page stories are not edited in the engine: carried over as read.
+      const hf = { ...(docToParts(original).hfExtra ?? {}), header: partBy("header"), footer: partBy("footer") };
       // The engine passes a geometry only once the user changed it; keep the file's own otherwise.
       return htmlToDoc(bodyHtml, page ?? sourcePage ?? docToParts(original).page, notes, comments, hf, { source: original });
     },
