@@ -1,5 +1,6 @@
 import { writeCfb } from "./cfb";
 import { FC } from "./fib";
+import { docListSource, type ListSource } from "./read";
 import { B64, b64 } from "./templates";
 import type { Note, PageGeometry } from "../../core/types";
 
@@ -51,7 +52,7 @@ interface Para {
   align: number; // 0 left, 1 center, 2 right, 3 justify
   runs: Run[];
   istd: number; // paragraph style index (0 = Normal, 1..6 = Heading 1..6)
-  list?: { ordered: boolean; ilvl: number }; // sprmPIlfo / sprmPIlvl: real list formatting
+  list?: { ordered: boolean; ilvl: number; ilfo?: number }; // sprmPIlfo / sprmPIlvl; ilfo set = the source's list
   indentTwips?: number; // left indent in twips
   spaceBeforeTw?: number; // space above the paragraph (twips) -> sprmPDyaBefore
   spaceAfterTw?: number; // space below the paragraph (twips) -> sprmPDyaAfter
@@ -242,6 +243,7 @@ function collectRuns(node: Node, f: Fmt, runs: Run[]): void {
         continue;
       }
       if (el.classList.contains("docx-cmark")) continue; // docx comment markers carry no text
+      if (el.classList.contains("doc-numlabel")) continue; // a heading's shown number comes from its list
       if (el.classList.contains("docx-eq-raw")) continue; // an unrecoverable imported equation: drop the marker
       if (el.classList.contains("docx-eq")) {
         // We can't synthesise an equation OLE object; degrade to the math's text content.
@@ -388,8 +390,12 @@ function parseHtml(bodyHtml: string): Para[] {
         collectRuns(child, base, runs);
         // A list item is marked as one, not prefixed with a bullet character: the marker
         // comes from the list definition, which is what makes it a real list to a reader.
-        const listInfo = tag === "li" && list ? { ordered: list.ordered, ilvl: list.depth } : undefined;
-        const indent = tag === "li" ? 360 * ((list?.depth ?? 0) + 1) : 0;
+        // A paragraph read from a .doc list keeps that list and level (data-doc-ilfo / -ilvl).
+        const srcIlfo = Number(child.getAttribute("data-doc-ilfo")) || 0;
+        const srcIlvl = Math.min(8, Math.max(0, Number(child.getAttribute("data-doc-ilvl")) || 0));
+        const listInfo = srcIlfo > 0 ? { ordered: list?.ordered ?? true, ilvl: srcIlvl, ilfo: srcIlfo }
+          : tag === "li" && list ? { ordered: list.ordered, ilvl: list.depth } : undefined;
+        const indent = tag === "li" && !srcIlfo ? 360 * ((list?.depth ?? 0) + 1) : 0;
         // A section-boundary paragraph: its mark is a section break (0x0C) and it carries the
         // ending section's geometry.
         const secAttr = child.getAttribute("data-rdoc-secbreak");
@@ -518,7 +524,7 @@ function papxGrpprl(p: Para): Uint8Array {
   if (p.align) add(0x2403, (b) => b.u8(p.align));
   if (p.list) {
     add(0x260a, (b) => b.u8(Math.min(p.list!.ilvl, LIST_LEVELS - 1))); // sprmPIlvl: which level
-    add(0x460b, (b) => b.u16(p.list!.ordered ? 2 : 1)); // sprmPIlfo: which list (1-based)
+    add(0x460b, (b) => b.u16(p.list!.ilfo ?? (p.list!.ordered ? 2 : 1))); // sprmPIlfo: which list (1-based)
   }
   if (p.indentTwips) add(0x840f, (b) => b.u16(p.indentTwips!)); // sprmPDxaLeft
   if (p.spaceBeforeTw) add(0xa413, (b) => b.u16(p.spaceBeforeTw!)); // sprmPDyaBefore
@@ -591,7 +597,6 @@ function buildTDef(cols: number): Uint8Array {
 
 const LIST_LEVELS = 9; // the deepest nesting a paragraph's sprmPIlvl may name
 const LSID_BULLET = 1;
-const LSID_NUMBER = 2;
 
 /** One LVL: its 28-byte LVLF, the level's indents, then the number text as an Xst. */
 function buildLvl(ordered: boolean): Uint8Array {
@@ -643,10 +648,37 @@ function buildLvl(ordered: boolean): Uint8Array {
  * levels by walking on from the end of the declared region, so declaring the full length
  * sends it past them into whatever follows and every level falls back to a plain bullet.
  */
-function buildPlfLst(): { bytes: Uint8Array; declaredLen: number } {
+/** Copy of a source LVL with its font operands pointed at our font table. */
+function remapLvl(raw: Uint8Array, fonts: { at: number; ftc: number }[], srcFonts: string[], ftc: (name: string) => number): Uint8Array {
+  const out = raw.slice();
+  for (const f of fonts) {
+    const n = ftc(srcFonts[f.ftc] ?? "");
+    const v = n >= 0 ? n : 0;
+    out[f.at] = v & 0xff;
+    out[f.at + 1] = v >> 8;
+  }
+  return out;
+}
+
+/** Lsids for our two built-in lists that no source list uses. */
+function defaultLsids(src?: ListSource): [number, number] {
+  const used = new Set(src?.lists.lists.map((l) => l.lsid) ?? []);
+  const ids: number[] = [];
+  for (let id = LSID_BULLET; ids.length < 2; id++) if (!used.has(id)) ids.push(id);
+  return [ids[0]!, ids[1]!];
+}
+
+function buildPlfLst(src: ListSource | undefined, ftc: (name: string) => number): { bytes: Uint8Array; declaredLen: number } {
   const b = new Buf();
-  b.u16(2); // cLst
-  for (const lsid of [LSID_BULLET, LSID_NUMBER]) {
+  const srcLists = src?.lists.lists ?? [];
+  b.u16(srcLists.length + 2); // cLst
+  // Source lists first, unchanged but for their style links (our stylesheet is new).
+  for (const l of srcLists) {
+    const lstf = l.raw.slice();
+    for (let i = 0; i < LIST_LEVELS; i++) { lstf[8 + i * 2] = 0xff; lstf[9 + i * 2] = 0x0f; }
+    b.bytes(lstf);
+  }
+  for (const lsid of defaultLsids(src)) {
     b.u32(lsid);
     b.u32(lsid); // tplc
     for (let i = 0; i < LIST_LEVELS; i++) b.u16(0x0fff); // rgistdPara: no style per level
@@ -655,24 +687,32 @@ function buildPlfLst(): { bytes: Uint8Array; declaredLen: number } {
     b.u8(1);
     b.u8(0); // grfhic
   }
-  const declaredLen = 2 + 2 * 28;
+  const declaredLen = 2 + (srcLists.length + 2) * 28;
+  for (const l of srcLists) for (const lv of l.levels) b.bytes(remapLvl(lv.raw, lv.fonts, src!.fonts, ftc));
   for (const ordered of [false, true]) b.bytes(buildLvl(ordered));
   return { bytes: b.done(), declaredLen };
 }
 
 /** PlfLfo: the list overrides a paragraph's sprmPIlfo actually points at (1-based). */
-function buildPlfLfo(): Uint8Array {
+function buildPlfLfo(src: ListSource | undefined, ftc: (name: string) => number): Uint8Array {
   const b = new Buf();
-  b.u32(2); // lfoMac
-  for (const lsid of [LSID_BULLET, LSID_NUMBER]) {
+  const srcLfos = src?.lists.lfos ?? [];
+  b.u32(srcLfos.length + 2); // lfoMac
+  for (const f of srcLfos) b.bytes(f.raw);
+  for (const lsid of defaultLsids(src)) {
     b.u32(lsid);
     b.u32(0); // unused
     b.u32(0); // unused
     b.u8(0); // clfolvl: no level overrides
     b.u8(0); b.u8(0); b.u8(0); // unused
   }
-  // An LFOData per override. It is empty of levels here, but the four bytes still have to be
+  // An LFOData per override. Ours are empty of levels, but the four bytes still have to be
   // present: without them a reader's walk runs short and it falls back to plain bullets.
+  for (const f of srcLfos) {
+    const data = f.data.slice();
+    for (const d of f.dataLevels) data.set(remapLvl(d.level.raw, d.level.fonts, src!.fonts, ftc), d.at);
+    b.bytes(data);
+  }
   for (let i = 0; i < 2; i++) b.u32(0);
   return b.done();
 }
@@ -1205,8 +1245,14 @@ export interface HeaderFooter {
   footer?: string;
 }
 
-export function htmlToDoc(bodyHtml: string, page?: PageGeometry, notes?: Note[], comments?: DocComment[], hf?: HeaderFooter): Uint8Array {
+export interface DocWriteOptions {
+  /** The file being edited: its list definitions are carried over for the paragraphs that use them. */
+  source?: Uint8Array;
+}
+
+export function htmlToDoc(bodyHtml: string, page?: PageGeometry, notes?: Note[], comments?: DocComment[], hf?: HeaderFooter, opts: DocWriteOptions = {}): Uint8Array {
   const mainParas = parseHtml(bodyHtml);
+  const listSrc = opts.source ? docListSource(opts.source) : undefined;
 
   // Subdocuments follow the main text in a fixed CP order (footnote, comment, endnote). Each
   // one's bodies are ordered to match the order their references appear in the body, so ref[i]
@@ -1240,6 +1286,14 @@ export function htmlToDoc(bodyHtml: string, page?: PageGeometry, notes?: Note[],
   const fontNames = ["Times New Roman", "Symbol", "Arial", "Times"];
   for (const p of paras) for (const r of p.runs) {
     if (r.font && !fontNames.some((n) => n.toLowerCase() === r.font!.toLowerCase())) fontNames.push(r.font);
+  }
+  for (const l of listSrc?.lists.lists ?? []) for (const lv of l.levels) for (const f of lv.fonts) {
+    const name = listSrc!.fonts[f.ftc];
+    if (name && !fontNames.some((n) => n.toLowerCase() === name.toLowerCase())) fontNames.push(name);
+  }
+  for (const lfo of listSrc?.lists.lfos ?? []) for (const d of lfo.dataLevels) for (const f of d.level.fonts) {
+    const name = listSrc!.fonts[f.ftc];
+    if (name && !fontNames.some((n) => n.toLowerCase() === name.toLowerCase())) fontNames.push(name);
   }
   const fontTable = buildFontTable(fontNames);
 
@@ -1525,17 +1579,23 @@ export function htmlToDoc(bodyHtml: string, page?: PageGeometry, notes?: Note[],
   };
   // The list tables, written only when the document actually has a list.
   const anyList = paras.some((p) => p.list);
+  // Source lists keep their 1-based index; our two built-in lists come after them.
+  const srcLfoCount = listSrc?.lists.lfos.length ?? 0;
+  for (const p of paras) {
+    if (!p.list) continue;
+    if (!p.list.ilfo || p.list.ilfo > srcLfoCount) p.list.ilfo = srcLfoCount + (p.list.ordered ? 2 : 1);
+  }
   const lstPlc = ((): { fc: number; lcb: number } => {
     if (!anyList) return { fc: 0, lcb: 0 };
     const fc = tbl.length;
-    const lst = buildPlfLst();
+    const lst = buildPlfLst(listSrc, fontTable.ftc);
     tbl.bytes(lst.bytes);
     return { fc, lcb: lst.declaredLen };
   })();
   const lfoPlc = ((): { fc: number; lcb: number } => {
     if (!anyList) return { fc: 0, lcb: 0 };
     const fc = tbl.length;
-    tbl.bytes(buildPlfLfo());
+    tbl.bytes(buildPlfLfo(listSrc, fontTable.ftc));
     return { fc, lcb: tbl.length - fc };
   })();
   // Bookmarks: their names, where each opens and where each closes. A bookmark whose start

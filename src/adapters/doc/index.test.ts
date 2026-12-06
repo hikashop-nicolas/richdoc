@@ -121,8 +121,8 @@ describe("doc write -> read round trip", () => {
 
   it("preserves bullet and numbered lists", () => {
     const html = docToHtml(htmlToDoc("<ul><li>a</li><li>b</li></ul><ol><li>x</li><li>y</li></ol>"));
-    expect(html).toMatch(/<ul><li>a<\/li><li>b<\/li><\/ul>/);
-    expect(html).toMatch(/<ol><li>x<\/li><li>y<\/li><\/ol>/);
+    expect(html).toMatch(/<ul><li[^>]*>a<\/li><li[^>]*>b<\/li><\/ul>/);
+    expect(html).toMatch(/<ol><li[^>]*>x<\/li><li[^>]*>y<\/li><\/ol>/);
   });
 
   it("preserves tables", () => {

@@ -1,5 +1,6 @@
 import { readCfb } from "./cfb";
 import { parseFib, parsePieceTable, readPieceText, FC, type Piece } from "./fib";
+import { ListNumberer, parseDocLists, type DocLists } from "./lists";
 import { mtefToMathml } from "./mtef";
 import { bytesToBase64 } from "../../core/util";
 import type { CommentThread, Note, PageGeometry } from "../../core/types";
@@ -71,54 +72,6 @@ const HIGHLIGHT: Record<number, string> = {
 
 // Parse the font table (Sttbfffn) into a name-by-index array. Each entry is an FFN whose
 // name (UTF-16, null-terminated) sits at offset 40 after the 1-byte cbFfnM1.
-/**
- * Which numbering each list uses, so an ordered list is not read back as a bulleted one.
- * A .doc paragraph says only "list N, level L" (sprmPIlfo / sprmPIlvl); what the marker
- * looks like lives in these two tables. Returns a lookup from ilfo (1-based) and level to
- * true when that level is numbered rather than bulleted.
- */
-function parseListTables(
-  table: Uint8Array,
-  lst: { fc: number; lcb: number },
-  lfo: { fc: number; lcb: number },
-): (ilfo: number, ilvl: number) => boolean {
-  const bullet = () => false;
-  if (!lst.lcb || !lfo.lcb) return bullet;
-  try {
-    const dv = new DataView(table.buffer, table.byteOffset, table.byteLength);
-    // PlfLst: cLst, then an LSTF each, then every list's levels back to back.
-    const cLst = dv.getInt16(lst.fc, true);
-    if (cLst <= 0) return bullet;
-    const lstf: { lsid: number; simple: boolean }[] = [];
-    for (let i = 0; i < cLst; i++) {
-      const at = lst.fc + 2 + i * 28;
-      lstf.push({ lsid: dv.getInt32(at, true), simple: (table[at + 26]! & 0x01) !== 0 });
-    }
-    // The LVLs follow, one per level: LVLF (28 bytes, nfc at offset 4, the two property-group
-    // sizes at 24 and 25), then those groups, then the number text as an Xst.
-    const numberedByLsid = new Map<number, boolean[]>();
-    let at = lst.fc + 2 + cLst * 28;
-    for (const l of lstf) {
-      const levels: boolean[] = [];
-      for (let k = 0; k < (l.simple ? 1 : 9); k++) {
-        const nfc = table[at + 4]!;
-        const cbChpx = table[at + 24]!;
-        const cbPapx = table[at + 25]!;
-        levels.push(nfc !== 23 && nfc !== 255); // 23 = bullet, 255 = no number
-        at += 28 + cbPapx + cbChpx;
-        at += 2 + dv.getUint16(at, true) * 2; // the Xst
-      }
-      numberedByLsid.set(l.lsid, levels);
-    }
-    // PlfLfo: lfoMac, then an LFO each; a paragraph's ilfo indexes this array.
-    const lfoMac = dv.getInt32(lfo.fc, true);
-    const byIlfo: (boolean[] | undefined)[] = [];
-    for (let i = 0; i < lfoMac; i++) byIlfo.push(numberedByLsid.get(dv.getInt32(lfo.fc + 4 + i * 16, true)));
-    return (ilfo, ilvl) => byIlfo[ilfo - 1]?.[Math.min(ilvl, 8)] ?? false;
-  } catch {
-    return bullet; // a table we cannot make sense of is not worth failing the whole read for
-  }
-}
 
 /**
  * Bookmarks: their names (SttbfBkmk) and the character positions they open and close at
@@ -985,6 +938,28 @@ function parseFloats(wd: Uint8Array, table: Uint8Array, fib: ReturnType<typeof p
   return floats;
 }
 
+/** A source document's list definitions and font names, for the writer to carry them over. */
+export interface ListSource {
+  lists: DocLists;
+  fonts: string[];
+}
+
+export function docListSource(bytes: Uint8Array): ListSource | undefined {
+  try {
+    const cfb = readCfb(bytes);
+    const wd = cfb.get("WordDocument");
+    if (!wd) return undefined;
+    const fib = parseFib(wd);
+    const table = cfb.get(fib.tableStream);
+    if (!table) return undefined;
+    const lists = parseDocLists(table, fib.fc(FC.plfLst), fib.fc(FC.plfLfo));
+    const sttb = fib.fc(FC.sttbfffn);
+    return lists ? { lists, fonts: parseFontTable(table, sttb.fc, sttb.lcb) } : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export function docToParts(bytes: Uint8Array): DocParts {
   const cfb = readCfb(bytes);
   const wd = cfb.get("WordDocument");
@@ -1001,7 +976,7 @@ export function docToParts(bytes: Uint8Array): DocParts {
 
   const sttb = fib.fc(FC.sttbfffn);
   const fonts = parseFontTable(table, sttb.fc, sttb.lcb);
-  const listFmt = parseListTables(table, fib.fc(FC.plfLst), fib.fc(FC.plfLfo));
+  const docLists = parseDocLists(table, fib.fc(FC.plfLst), fib.fc(FC.plfLfo));
   const bookmarks = parseBookmarks(table, fib.fc(FC.sttbfBkmk), fib.fc(FC.plcfBkf), fib.fc(FC.plcfBkl));
   const chpxPlc = fib.fc(FC.plcfBteChpx);
   const papxPlc = fib.fc(FC.plcfBtePapx);
@@ -1088,7 +1063,7 @@ export function docToParts(bytes: Uint8Array): DocParts {
   const rmAuthors = parseSttbStrings(table, rmFc.fc, rmFc.lcb);
   const floats = parseFloats(wd, table, fib);
   return {
-    body: buildHtml(text, cpToFc, charSpans, paraSpans, refMap, cmtRefMap, imageAt, rmAuthors, sectionBreaks, textboxes, { mathml: equationMathml, present: !!eqNative }, floats, listFmt, bookmarks, cmtRanges),
+    body: buildHtml(text, cpToFc, charSpans, paraSpans, refMap, cmtRefMap, imageAt, rmAuthors, sectionBreaks, textboxes, { mathml: equationMathml, present: !!eqNative }, floats, docLists, bookmarks, cmtRanges),
     page,
     notes: notes.length ? notes : undefined,
     comments: comments.length ? comments : undefined,
@@ -1165,12 +1140,13 @@ function buildHtml(
   textboxes: string[] = [],
   equation: { mathml: string | null; present: boolean } = { mathml: null, present: false },
   floats: DocFloat[] = [],
-  /** Whether a given list and level is numbered rather than bulleted. */
-  listFmt: (ilfo: number, ilvl: number) => boolean = () => false,
+  /** The document's list definitions, for each list paragraph's real marker. */
+  docLists: DocLists | null = null,
   bookmarks: { starts: Map<number, string[]>; ends: Map<number, string[]> } = { starts: new Map(), ends: new Map() },
   cmtRanges: { open: Map<number, string>; close: Map<number, string> } = { open: new Map(), close: new Map() },
 ): string {
-  const blocks: { tag: string; attr: string; inner: string }[] = [];
+  const blocks: Block[] = [];
+  const numberer = docLists ? new ListNumberer(docLists) : null;
   // Floating drawings by their anchor CP; the first image already shown inline (a shape that is also
   // an inline/textbox picture) is skipped so it does not appear twice.
   const floatsByCp = new Map<number, DocFloat[]>();
@@ -1237,10 +1213,6 @@ function buildHtml(
     tableRowHdr = [];
   };
 
-  // Running number per list level, so an ordered list reads back as 1., 2., 3. A plain
-  // paragraph between two lists starts the next one over, which is what Word shows.
-  const listCounters = new Map<string, number>();
-
   const flushRun = (): void => {
     if (!curText) return;
     const body = esc(curText).replace(/\n/g, "<br>");
@@ -1278,21 +1250,20 @@ function buildHtml(
       return;
     }
     flushTable();
-    // A list-formatted paragraph (sprmPIlfo) gets the marker the list grouping recognises,
-    // numbered or bulleted according to the document's own list definition. Deeper levels
-    // add an indent.
-    if (pp?.ilfo && pp.ilfo > 0 && curHeading < 1 && !pp.inTable) {
-      const key = `${pp.ilfo}:${pp.ilvl ?? 0}`;
-      if (listFmt(pp.ilfo, pp.ilvl ?? 0)) {
-        const n = (listCounters.get(key) ?? 0) + 1;
-        listCounters.set(key, n);
-        runHtml = `${n}.\t${runHtml}`;
-      } else {
-        listCounters.delete(key);
-        runHtml = `•\t${runHtml}`;
+    // A list paragraph (sprmPIlfo) keeps its list and level for the writer and shows the
+    // marker Word computes from the document's own definitions.
+    let list: Block["list"];
+    let listAttr = "";
+    const label = pp?.ilfo && pp.ilfo > 0 && !pp.inTable ? numberer?.next(pp.ilfo, pp.ilvl ?? 0) : null;
+    if (label && pp?.ilfo) {
+      const ilvl = pp.ilvl ?? 0;
+      listAttr = ` data-doc-ilfo="${pp.ilfo}" data-doc-ilvl="${ilvl}"`;
+      if (curHeading >= 1) runHtml = `<span class="doc-numlabel" contenteditable="false">${esc(label.text)}${label.follow === 2 ? "" : " "}</span>${runHtml}`;
+      else {
+        list = { ordered: label.ordered, label: label.text + (label.follow === 2 ? "" : " "), ilfo: pp.ilfo };
+        if (ilvl && !pp.indentTwips) styles.push(`margin-left:${ilvl * 24}px`);
       }
-      if (pp.ilvl) styles.push(`margin-left:${pp.ilvl * 24}px`);
-    } else if (listCounters.size) listCounters.clear(); // a non-list paragraph ends the run
+    }
     // A paragraph flagged "page break before" starts a new page: an inline manual-break marker the
     // paginator honours (it breaks before a block that contains one).
     if (pp?.pageBreakBefore) runHtml = `<span class="docx-pagebreak" contenteditable="false" data-docx-pagebreak="manual"></span>${runHtml}`;
@@ -1302,9 +1273,9 @@ function buildHtml(
     paraFloatReserve = 0;
     const cls = paraHasFloat ? ' class="docx-float-anchor"' : "";
     paraHasFloat = false;
-    const attr = cls + (styles.length ? ` style="${styles.join(";")}"` : "") + secAttr;
+    const attr = cls + (styles.length ? ` style="${styles.join(";")}"` : "") + secAttr + listAttr;
     const tag = curHeading >= 1 && curHeading <= 6 ? `h${curHeading}` : "p";
-    blocks.push({ tag, attr, inner: runHtml || "<br>" });
+    blocks.push({ tag, attr, inner: runHtml || "<br>", list });
     // A text box anchored in this paragraph renders as a bordered block right after it (its
     // float position is not modelled; on save it degrades to a plain paragraph).
     for (const box of pendingTextboxes)
@@ -1534,10 +1505,33 @@ function listMarker(inner: string): { kind: "ul" | "ol"; rest: string } | null {
   return null;
 }
 
-function blocksToHtml(blocks: { tag: string; attr: string; inner: string }[]): string {
+interface Block {
+  tag: string;
+  attr: string;
+  inner: string;
+  list?: { ordered: boolean; label: string; ilfo: number }; // a paragraph of a real .doc list
+}
+
+// The marker as a CSS string, so the editor shows "2.3.1" or "a)" without it entering the text.
+const cssLabel = (s: string): string => `'${s.replace(/\\/g, "\\\\").replace(/'/g, "\\'").replace(/\t/g, " ").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/"/g, "&quot;")}'`;
+
+function blocksToHtml(blocks: Block[]): string {
   const out: string[] = [];
   let i = 0;
   while (i < blocks.length) {
+    if (blocks[i].list) {
+      const tag = blocks[i].list!.ordered ? "ol" : "ul";
+      const items: string[] = [];
+      const ilfo = blocks[i].list!.ilfo;
+      for (; i < blocks.length && blocks[i].list?.ilfo === ilfo; i++) {
+        const b = blocks[i];
+        const ls = `list-style-type:${b.list!.label.trim() ? cssLabel(b.list!.label) : "none"}`;
+        const attr = /style="/.test(b.attr) ? b.attr.replace(/style="/, `style="${ls};`) : `${b.attr} style="${ls}"`;
+        items.push(`<li${attr}>${b.inner}</li>`);
+      }
+      out.push(`<${tag}>${items.join("")}</${tag}>`);
+      continue;
+    }
     const m = blocks[i].tag === "p" ? listMarker(blocks[i].inner) : null;
     if (m) {
       const kind = m.kind;

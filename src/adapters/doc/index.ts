@@ -65,7 +65,7 @@ export function createDocAdapter(bytes: Uint8Array): Adapter {
       const comments = rebuildComments(original, bodyHtml, edits);
       const partBy = (path: string) => editedParts.find((p) => p.path === path)?.html;
       const hf = { header: partBy("header"), footer: partBy("footer") };
-      return htmlToDoc(bodyHtml, page, notes, comments, hf);
+      return htmlToDoc(bodyHtml, page, notes, comments, hf, { source: original });
     },
     newCommentMarkers(meta: NewCommentMeta): CommentMarkers {
       const cmark = (): HTMLElement => {
