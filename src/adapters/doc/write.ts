@@ -427,6 +427,9 @@ function parseHtml(bodyHtml: string): Para[] {
         }
         paras.push({ align: 0, runs: [], istd: 0, endChar: 0x07, table: { ttp: true, cols: cells.length, shd: shd.some((c) => c != null) ? shd : undefined, header: inHead || undefined } });
       }
+      else if ((tag === "div" || tag === "blockquote") && Array.from(child.children).some((c) => blockTags.has(c.tagName.toLowerCase()) || /^(table|ul|ol)$/i.test(c.tagName))) {
+        walk(child, list); // a container of paragraphs (e.g. a text box): keep them apart
+      }
       else if (blockTags.has(tag)) {
         const hMatch = /^h([1-6])$/.exec(tag);
         const level = hMatch ? Number(hMatch[1]) : 0;

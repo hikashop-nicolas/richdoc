@@ -218,6 +218,11 @@ describe("doc write -> read round trip", () => {
     expect(parts.header).toMatch(/<td[^>]*>Left<\/td><td[^>]*>Right<\/td>/);
   });
 
+  it("keeps the paragraphs of a text box apart", () => {
+    const html = docToHtml(htmlToDoc('<p>x</p><div class="docx-textbox"><p>one</p><p>two</p></div>'));
+    expect(html).toMatch(/<p>one<\/p><p>two<\/p>/);
+  });
+
   it("preserves table cell shading (sprmTDefTableShd)", () => {
     const html = docToHtml(htmlToDoc('<table><tr><td style="background-color:#800000">H</td><td style="background-color:#800000">I</td></tr><tr><td>a</td><td>b</td></tr></table>'));
     // header cells keep the fill; the data row stays unshaded
