@@ -1204,6 +1204,7 @@ function buildHtml(
   let tableRowHdr: boolean[] = [];
   let tableRowShd: (string | null)[][] = []; // per-row, per-cell background colour (parallel to tableRows)
   let rowCells: string[] = [];
+  let cellParas: string[] = []; // finished paragraphs of the current cell
   const flushTable = (): void => {
     if (!tableRows.length) return;
     const row = (cells: string[], r: number): string => `<tr>${cells.map((c, i) => {
@@ -1246,17 +1247,32 @@ function buildHtml(
     if (pp?.spaceBeforeTw) styles.push(`margin-top:${Math.round(pp.spaceBeforeTw / 15)}px`);
     if (pp?.spaceAfterTw) styles.push(`margin-bottom:${Math.round(pp.spaceAfterTw / 15)}px`);
     if (pp?.inTable) {
-      if (pp.ttp) {
+      // A list paragraph in a cell shows its marker inline and keeps its list for the writer.
+      const cellLabel = pp.ilfo && pp.ilfo > 0 && !pp.ttp ? numberer?.next(pp.ilfo, pp.ilvl ?? 0) : null;
+      let pAttr = styles.filter((x) => x.startsWith("text-align")).map((x) => ` style="${x}"`).join("");
+      if (cellLabel) {
+        pAttr += ` data-doc-ilfo="${pp.ilfo}" data-doc-ilvl="${pp.ilvl ?? 0}"`;
+        runHtml = `<span class="doc-numlabel" contenteditable="false">${esc(cellLabel.text)}${cellLabel.follow === 2 ? "" : " "}</span>${runHtml}`;
+      }
+      // A cell of several paragraphs (or a list one) holds a <p> per paragraph; a plain one stays inline.
+      const cellHtml = (): string => {
+        const html = cellParas.length || pAttr ? cellParas.join("") + `<p${pAttr}>${runHtml || "<br>"}</p>` : runHtml;
+        cellParas = [];
+        return html;
+      };
+      if (!pp.ttp && text.charCodeAt(cp) === PARA) {
+        cellParas.push(`<p${pAttr}>${runHtml || "<br>"}</p>`);
+      } else if (pp.ttp) {
         // The row terminator: Word/LibreOffice put the last cell's content on the ttp
         // paragraph itself (no separate row mark), so add it before closing the row. Our
         // own writer emits an empty ttp paragraph, which contributes no extra cell.
-        if (runHtml) rowCells.push(runHtml);
+        if (runHtml || cellParas.length) rowCells.push(cellHtml());
         tableRows.push(rowCells);
         tableRowHdr.push(!!pp.tableHeader);
         tableRowShd.push(pp.cellShd ?? []);
         rowCells = [];
       } else {
-        rowCells.push(runHtml);
+        rowCells.push(cellHtml());
       }
       runHtml = "";
       curStyle = null;

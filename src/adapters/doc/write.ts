@@ -368,6 +368,37 @@ function emitToc(el: HTMLElement, paras: Para[]): void {
   });
 }
 
+const CELL_BLOCKS = new Set(["p", "div", "h1", "h2", "h3", "h4", "h5", "h6", "li", "blockquote", "pre"]);
+/** A cell's paragraphs: one per block it holds, the last ending in the cell mark (0x07). */
+function cellParas(td: Element): Para[] {
+  const F: Fmt = { b: false, i: false, u: false, strike: false };
+  const blocks: Element[] = [];
+  const flat = (el: Element): boolean => {
+    for (const n of Array.from(el.childNodes)) {
+      if (n.nodeType === 3) { if (n.textContent?.trim()) return false; continue; }
+      if (n.nodeType !== 1) continue;
+      const t = (n as Element).tagName.toLowerCase();
+      if (t === "ul" || t === "ol") { if (!flat(n as Element)) return false; }
+      else if (CELL_BLOCKS.has(t)) blocks.push(n as Element);
+      else return false;
+    }
+    return true;
+  };
+  if (!flat(td) || !blocks.length) {
+    const cr: Run[] = [];
+    collectRuns(td, F, cr);
+    return [{ align: 0, runs: cr, istd: 0, endChar: 0x07, table: { cell: true } }];
+  }
+  return blocks.map((b, i) => {
+    const runs: Run[] = [];
+    collectRuns(b, F, runs);
+    const ilfo = Number(b.getAttribute("data-doc-ilfo")) || 0;
+    const list = ilfo > 0 ? { ordered: true, ilvl: Math.min(8, Number(b.getAttribute("data-doc-ilvl")) || 0), ilfo }
+      : b.tagName === "LI" ? { ordered: b.parentElement?.tagName === "OL", ilvl: 0 } : undefined;
+    return { align: blockAlign(b), runs, istd: 0, list, endChar: i === blocks.length - 1 ? 0x07 : undefined, table: { cell: true } };
+  });
+}
+
 function parseHtml(bodyHtml: string): Para[] {
   const doc = new DOMParser().parseFromString(`<body>${bodyHtml}</body>`, "text/html");
   const paras: Para[] = [];
@@ -384,9 +415,7 @@ function parseHtml(bodyHtml: string): Para[] {
         const cells = Array.from(child.children).filter((c) => /^t[dh]$/.test(c.tagName.toLowerCase()));
         const shd: (number | null)[] = [];
         for (const td of cells) {
-          const cr: Run[] = [];
-          collectRuns(td, { b: false, i: false, u: false, strike: false }, cr);
-          paras.push({ align: 0, runs: cr, istd: 0, endChar: 0x07, table: { cell: true } });
+          for (const cp of cellParas(td)) paras.push(cp);
           const bg = (td as HTMLElement).style.backgroundColor || (td.getAttribute("style")?.match(/background(?:-color)?:\s*([^;]+)/i)?.[1] ?? "");
           shd.push(bg ? (parseColor(bg) ?? null) : null);
         }

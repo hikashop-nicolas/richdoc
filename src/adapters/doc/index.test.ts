@@ -170,6 +170,14 @@ describe("doc write -> read round trip", () => {
     expect(docToHtml(htmlToDoc("<p>d<br><br></p>"))).toContain("d<br><br>");
   });
 
+  it("keeps a cell's paragraphs apart, and its list items", () => {
+    const html = docToHtml(htmlToDoc("<table><tr><td><p>one</p><p>two</p></td><td><ol><li>a</li><li>b</li></ol></td><td>x</td></tr></table>"));
+    const row = /<tr>(.*?)<\/tr>/.exec(html)![1]!;
+    expect(row.match(/<td/g)!.length).toBe(3);
+    expect(row).toMatch(/<td[^>]*><p>one<\/p><p>two<\/p><\/td>/);
+    expect(row).toMatch(/<p data-doc-ilfo="\d+" data-doc-ilvl="0"><span class="doc-numlabel"[^>]*>1\. <\/span>a<\/p><p [^>]*><span [^>]*>2\. <\/span>b<\/p>/);
+  });
+
   it("preserves table cell shading (sprmTDefTableShd)", () => {
     const html = docToHtml(htmlToDoc('<table><tr><td style="background-color:#800000">H</td><td style="background-color:#800000">I</td></tr><tr><td>a</td><td>b</td></tr></table>'));
     // header cells keep the fill; the data row stays unshaded
