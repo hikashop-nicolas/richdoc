@@ -945,7 +945,13 @@ function revisionHtml(el: Element, ctx: RenderCtx): string {
   const author = el.getAttribute("w:author") ?? "";
   const date = el.getAttribute("w:date") ?? "";
   let inner = "";
-  for (const r of Array.from(el.getElementsByTagName("w:r"))) inner += hasDrawing(r) ? imageHtml(r, ctx) : runToHtml(r);
+  const run = (r: Element) => (inner += hasDrawing(r) ? imageHtml(r, ctx) : runToHtml(r));
+  for (const ch of Array.from(el.children)) {
+    if (ch.tagName === "w:r") run(ch);
+    // A deletion inside an insertion (someone removed part of another's insert) stays a deletion.
+    else if (ch.tagName === "w:ins" || ch.tagName === "w:del") inner += revisionHtml(ch, ctx);
+    else for (const r of Array.from(ch.getElementsByTagName("w:r"))) run(r);
+  }
   if (!inner) return "";
   const title = author ? `${author}${date ? " – " + date.slice(0, 10) : ""}` : "";
   return `<${tag} class="docx-${tag}" data-author="${escapeAttr(author)}" data-date="${escapeAttr(date)}" title="${escapeAttr(title)}">${inner}</${tag}>`;
@@ -1296,7 +1302,10 @@ function renderBlocks(container: Element, ctx: RenderCtx): string {
       continue;
     }
     const info = paragraphInfo(node, ctx.numbering, ctx.numLevels);
-    const inner = inlineToHtml(node, ctx);
+    // A real trailing line break needs a second <br> to show (and to survive the writer's
+    // placeholder-<br> drop); an empty paragraph gets the placeholder.
+    const raw = inlineToHtml(node, ctx);
+    const inner = /<br>(?:<\/[a-z]+>)*$/.test(raw) ? raw + "<br>" : raw;
     if (info.isList) {
       // A top-level item of another list (another numId) starts a new list rather than joining.
       const top = listBuf.find((i) => i.level === 0);

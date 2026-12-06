@@ -989,8 +989,26 @@ function makeParagraph(ctx: DocxCtx, src: HTMLElement, opts: { heading?: number;
     if (pprStash) mergePPr(ctx, pPr, pprStash);
     p.appendChild(pPr);
   }
+  dropPlaceholderBr(src);
   appendInline(ctx, src, p, FMT0);
   return p;
+}
+
+const INLINE_TAGS = new Set(["span", "b", "strong", "i", "em", "u", "s", "strike", "a", "font", "sub", "sup", "mark", "small", "big", "code"]);
+
+/** Remove a block's trailing <br>: the editor's placeholder that keeps an empty line open. Saved as
+    w:br it made every empty paragraph two lines tall (the odt writer has the same guard). */
+function dropPlaceholderBr(el: Element): void {
+  let n: Node | null = el.lastChild;
+  while (n) {
+    if (n.nodeType === 3 && !(n.textContent ?? "")) { n = n.previousSibling; continue; }
+    if (n.nodeType !== 1) return;
+    const e = n as Element;
+    const tag = e.tagName.toLowerCase();
+    if (tag === "br") { e.remove(); return; }
+    if (!INLINE_TAGS.has(tag) || e.hasAttribute("data-docx-xml") || e.getAttribute("contenteditable") === "false" || !e.lastChild) return;
+    n = e.lastChild;
+  }
 }
 
 // Modeled pPr children (owned by the DOM state and rebuilt in makeParagraph);
@@ -1035,7 +1053,8 @@ function mergePPr(ctx: DocxCtx, pPr: Element, stashXml: string): void {
 function rebuildTable(ctx: DocxCtx, tableEl: HTMLElement, stash: string): Element | null {
   const tbl = importPassthrough(ctx, stash);
   if (!tbl || tbl.tagName !== "w:tbl") return tbl;
-  const cells = Array.from(tableEl.querySelectorAll(".docx-cell"));
+  // Only this table's own cells: a nested table's cells belong to its own rebuild.
+  const cells = Array.from(tableEl.querySelectorAll(".docx-cell")).filter((c) => c.closest(".docx-table") === tableEl);
   let i = 0;
   for (const tr of Array.from(tbl.children)) {
     if (tr.tagName !== "w:tr") continue;
