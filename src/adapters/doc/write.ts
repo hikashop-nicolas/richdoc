@@ -5,7 +5,10 @@ import { B64, b64 } from "./templates";
 import type { Note, PageGeometry } from "../../core/types";
 import { blockBorders, type BlockBorderSide } from "../../core/util";
 import { blocksFromBody } from "../docx/shapes";
-import { buildShapeRaw } from "./shape-records";
+import { buildShapeRaw, placeArtRaw } from "./shape-records";
+import { frameBytes } from "./frames";
+import { splitRaw } from "./shape-html";
+import { readShape } from "./shapes";
 import { defaultLevel, isStyledTree, nfcOf, treeLevels, type LevelSpec } from "../../core/liststyle";
 
 // A comment reduced to what the binary stores: an author name plus plain-text body.
@@ -258,12 +261,25 @@ const writeCtx: { ole: (id: number) => CfbStorage | null; used: Set<number>; hea
 // A shape of the editor's (a carried .doc shape, or a new one): its anchor run, its text box
 // story with it. Untouched, it keeps its source bytes; edited or new, its records are rebuilt.
 function shapeRuns(el: HTMLElement, f: Fmt): Run[] {
+  // A drawing the editor only places: as stored, under a new anchor once moved, sized or rewrapped.
+  if (el.hasAttribute("data-doc-art")) {
+    const raw = b64Bytes(el.getAttribute("data-doc-shape") ?? "");
+    const dirty = el.getAttribute("data-shape-dirty") ?? "";
+    const shape = /\b(look|pos|wrap)\b/.test(dirty) ? placeArtRaw(el, { colW: writeCtx.colW }, raw) : raw;
+    if (/\bz\b/.test(dirty)) writeCtx.reorder = true;
+    return shape && shape.length > 34 ? [{ ...mkRun("\x08", f), special: true, shape, z: Number(el.getAttribute("data-shape-z")) || undefined }] : [];
+  }
   const body = el.querySelector<HTMLElement>(":scope > .docx-shape-box > .docx-shape-body");
-  const hasText = !!body && writeCtx.storyDepth === 0;
   const dirty = el.getAttribute("data-shape-dirty") ?? "";
   const src = el.getAttribute("data-doc-shape");
-  const keep = !!src && !el.hasAttribute("data-shape-new") && !/\b(look|pos|wrap|adj)\b/.test(dirty);
-  const shape = keep ? b64Bytes(src!) : buildShapeRaw(el, { colW: writeCtx.colW }, hasText);
+  const srcRaw = src ? b64Bytes(src) : undefined;
+  const parts = srcRaw ? splitRaw(srcRaw) : null;
+  const srcText = !!parts && !!readShape(parts.c)?.props.has(0x0080);
+  // An empty body on a shape that had no text (or a new drawn shape) stores no text box.
+  const empty = !!body && !(body.textContent ?? "").trim() && !body.querySelector("img");
+  const hasText = !!body && writeCtx.storyDepth === 0 && !(empty && (src ? !srcText : el.hasAttribute("data-shape-prst")));
+  const keep = !!src && !el.hasAttribute("data-shape-new") && !/\b(look|pos|wrap|adj)\b/.test(dirty) && (!parts || hasText === srcText);
+  const shape = keep ? srcRaw! : buildShapeRaw(el, { colW: writeCtx.colW }, hasText);
   if (!shape) return [];
   if (/\bz\b/.test(dirty)) writeCtx.reorder = true;
   let txbx: Para[][] | undefined;
@@ -611,6 +627,9 @@ function colgroupEdges(table: Element, cols: number): number[] | null {
   return edges;
 }
 
+const frameShape = (el: Element): HTMLElement | null =>
+  /^(P|H[1-6])$/.test(el.tagName) ? el.querySelector<HTMLElement>(":scope > .docx-shape[data-doc-frame]") : null;
+
 function parseHtml(bodyHtml: string, txbx = false): Para[] {
   const doc = new DOMParser().parseFromString(`<body>${bodyHtml}</body>`, "text/html");
   const paras: Para[] = [];
@@ -642,6 +661,21 @@ function parseHtml(bodyHtml: string, txbx = false): Para[] {
         }
       }
       else if (tag === "table") paras.push(...tableParas(child, 1));
+      else if (frameShape(child)) {
+        // A frame shape: its paragraphs go back to the body, each carrying the frame.
+        const sh = frameShape(child)!;
+        const body = sh.querySelector(":scope > .docx-shape-box > .docx-shape-body");
+        const from = paras.length;
+        const div = child.ownerDocument.createElement("div");
+        if (body) div.appendChild(blocksFromBody(body));
+        walk(div, null);
+        const frame = frameBytes(sh, writeCtx.colW);
+        for (let k = from; k < paras.length; k++) paras[k]!.frame = frame;
+        // Text typed beside the frame, in its anchor paragraph, stays a paragraph of its own.
+        const rest = child.cloneNode(true) as Element;
+        rest.querySelector(":scope > .docx-shape[data-doc-frame]")?.remove();
+        if ((rest.textContent ?? "").trim() || rest.querySelector("img")) { div.replaceChildren(rest); walk(div, list); }
+      }
       else if (txbx && groupTaken.has(child)) continue;
       else if (txbx && tag === "div" && child.classList.contains("docx-textbox") && child.getAttribute("data-doc-shape") && txbxStories(child)) {
         // A text box read with its shape: anchored at the end of the paragraph before it, its

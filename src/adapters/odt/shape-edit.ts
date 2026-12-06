@@ -2,6 +2,8 @@
 // size, its place and its fill / outline. Kept on the shape element as data-shape-edit (JSON)
 // and applied to a copy of the original element, both to redraw it and to save it.
 
+import { ooxmlGeometryXml } from "./ooxml-shape";
+
 const SVG = "urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0";
 const DRAW = "urn:oasis:names:tc:opendocument:xmlns:drawing:1.0";
 const STYLE = "urn:oasis:names:tc:opendocument:xmlns:style:1.0";
@@ -22,6 +24,8 @@ export interface OdtShapeEdit {
    *  their number among its custom shapes. */
   mods?: number[];
   memberMods?: Record<number, number[]>;
+  /** A custom shape given another type: the Word preset its geometry is now drawn from. */
+  prst?: string;
 }
 
 export function editOf(shape: HTMLElement): OdtShapeEdit {
@@ -132,8 +136,20 @@ function resize(el: Element, w: number | undefined, h: number | undefined): void
   if (h !== undefined) setLen(el, "svg:height", h);
 }
 
+/** Draw a custom shape from a Word preset, as LibreOffice keeps one (its enhanced geometry). */
+function setPreset(el: Element, prst: string): void {
+  const xml = ooxmlGeometryXml(prst);
+  if (!xml) return;
+  const g = new DOMParser().parseFromString(`<r xmlns:draw="${DRAW}" xmlns:svg="${SVG}" xmlns:drawooo="http://openoffice.org/2010/draw">${xml}</r>`, "application/xml").documentElement.firstElementChild;
+  const old = Array.from(el.children).find((c) => c.tagName === "draw:enhanced-geometry");
+  if (!g) return;
+  const fresh = el.ownerDocument.importNode(g, true);
+  if (old) old.replaceWith(fresh); else el.appendChild(fresh);
+}
+
 /** Apply the size, place, anchor and order of an edit to a drawing element. */
 export function applyGeometry(el: Element, e: OdtShapeEdit): void {
+  if (e.prst && el.tagName === "draw:custom-shape") setPreset(el, e.prst);
   if (e.w !== undefined || e.h !== undefined) resize(el, e.w, e.h);
   if (e.wrap === "inline") {
     // In line: anchored as a character, its place is the text's. A line or a group keeps its own

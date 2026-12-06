@@ -26,6 +26,7 @@ export interface ShapeEditDeps {
 }
 
 const TYPE_ICON = '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" aria-hidden="true"><circle cx="5" cy="5" r="3"/><rect x="8.5" y="8.5" width="5.5" height="5.5" rx=".5"/><path d="M11.25 1.5 14 6H8.5z"/></svg>';
+const TEXTBOX_ICON = '<svg width="28" height="20" viewBox="0 0 28 20" fill="none" stroke="currentColor" aria-hidden="true"><rect x="2.5" y="2.5" width="23" height="15" rx="1"/><path d="M7 7.5h14M7 10.5h14M7 13.5h9"/></svg>';
 const BLOCK_SEL = "[class^='docx-tb-p'], [class^='docx-tb-h'], .docx-tb-li, .docx-tb-div";
 
 /** A new shape's markup: the box (size, look) with an editable text body. */
@@ -231,7 +232,9 @@ export function setupShapeEdit(deps: ShapeEditDeps) {
   typePanel.className = "rdoc-pop-body rdoc-shape-types";
   const buildTypes = () => {
     if (typePanel.childElementCount || !hooks?.gallery) return;
-    for (const g of hooks.gallery()) {
+    // A text box first, when the format has them: a shape turns into one and back.
+    const groups = hooks.textBox ? [{ group: t("shapeTextBox"), items: [{ id: "textbox", label: t("shapeTextBox"), icon: TEXTBOX_ICON }] }, ...hooks.gallery()] : hooks.gallery();
+    for (const g of groups) {
       const head = document.createElement("div");
       head.className = "docxedit-shape-gallery-head";
       head.textContent = g.group;
@@ -298,7 +301,8 @@ export function setupShapeEdit(deps: ShapeEditDeps) {
   };
   // A group's members are boxes of their own; its look is theirs, edited all at once.
   const members = (b: HTMLElement) => Array.from(b.querySelectorAll<HTMLElement>(".docx-shape-box")).filter((m) => !m.querySelector(":scope > .docx-shape-box, :scope > img"));
-  const isGroup = (b: HTMLElement) => !!b.querySelector(":scope > .docx-shape-box, :scope > img");
+  // A group, or a drawing the bar cannot paint (.rdoc-shape-art): it moves and sizes only.
+  const isGroup = (b: HTMLElement) => !!b.querySelector(":scope > .docx-shape-box, :scope > img, :scope > .rdoc-shape-art");
   const lookOf = (b: HTMLElement) => {
     const bg = b.style.backgroundColor;
     const bw = parseFloat(b.style.borderTopWidth || "0");
@@ -327,6 +331,8 @@ export function setupShapeEdit(deps: ShapeEditDeps) {
         const first = ms.find((m) => lookOf(m).fill) ?? ms[0];
         return { ...(first ? lookOf(first) : { fill: null, line: null, lineW: 0 }), w: b.offsetWidth, h: b.offsetHeight, group: true, groupLook: ms.length > 0 };
       }
+      // A box with no look of its own (data-shape-plain, e.g. a .doc frame): it moves, sizes and wraps.
+      if (s.hasAttribute("data-shape-plain")) return { fill: null, line: null, lineW: 0, w: b.offsetWidth, h: b.offsetHeight, group: true, groupLook: false };
       return { ...lookOf(b), w: b.offsetWidth, h: b.offsetHeight };
     },
     set(s, patch) {
@@ -468,11 +474,13 @@ export function setupShapeEdit(deps: ShapeEditDeps) {
   };
 
   // Resize handles: the selected shape's corners and sides, dragged (or focused and moved with
-  // the arrow keys) to size it. A shape in the text flow grows right and down only.
+  // the arrow keys) to size it. A shape in the text flow grows right and down only. On a turned
+  // shape they sit on its turned outline and pull along its own axes.
   const DIRS = ["nw", "n", "ne", "e", "se", "s", "sw", "w"] as const;
   type Dir = (typeof DIRS)[number];
   let rdrag: { dir: Dir; id: number; x0: number; y0: number; w0: number; h0: number; pos?: { left: number; top: number }; moved: boolean } | null = null;
-  const turned = (s: HTMLElement) => /rotate\(\s*-?[1-9]/.test(boxOf(s)?.style.transform ?? "");
+  const turnOf = (s: HTMLElement) => (Number(/rotate\(\s*(-?[\d.]+)deg/.exec(boxOf(s)?.style.transform ?? "")?.[1]) || 0) * Math.PI / 180;
+  const turnPt = (x: number, y: number, a: number) => ({ x: x * Math.cos(a) - y * Math.sin(a), y: x * Math.sin(a) + y * Math.cos(a) });
   // Its size: as laid out, else as styled (before layout).
   const sizeOf = (s: HTMLElement) => {
     const lk = modelOf(s).get(s), b = boxOf(s);
@@ -480,25 +488,33 @@ export function setupShapeEdit(deps: ShapeEditDeps) {
   };
   const dirsFor = (s: HTMLElement): Dir[] => {
     const sz = sizeOf(s);
-    if (!sz || sz.fixed || turned(s)) return [];
+    if (!sz || sz.fixed) return [];
     const all: Dir[] = floating(s) ? [...DIRS] : ["e", "se", "s"];
     return sz.h < 1 ? all.filter((d) => d === "e" || d === "w") : all; // a flat line: its ends only
   };
-  /** Size the shape from a pull of (dx, dy) on a handle, from its size (and place) at the start. */
-  const resizeBy = (s: HTMLElement, dir: Dir, dx: number, dy: number, w0: number, h0: number, pos: { left: number; top: number } | undefined, ratio: boolean) => {
+  /** Size the shape from a pull of (dx, dy) on a handle, from its size (and place) at the start.
+   *  The pull is in page axes, or the shape's own when `own` (the arrow keys). */
+  const resizeBy = (s: HTMLElement, dir: Dir, dx: number, dy: number, w0: number, h0: number, pos: { left: number; top: number } | undefined, ratio: boolean, own = false) => {
+    const a = turnOf(s);
+    if (a && !own) ({ x: dx, y: dy } = turnPt(dx, dy, -a));
     const sx = dir.includes("e") ? 1 : dir.includes("w") ? -1 : 0, sy = dir.includes("s") ? 1 : dir.includes("n") ? -1 : 0;
     let w = sx ? Math.max(8, w0 + sx * dx) : w0, h = sy ? Math.max(h0 < 1 ? 0 : 8, h0 + sy * dy) : h0;
     if (ratio && sx && sy && w0 > 0 && h0 > 0) { const k = Math.max(w / w0, h / h0); w = w0 * k; h = h0 * k; }
     const m = modelOf(s);
     m.set(s, { ...(sx ? { w } : {}), ...(sy && h ? { h } : {}) });
     const el = m.posEl(s);
-    if (pos && el && (sx < 0 || sy < 0)) { setShapePos(el, Math.round(pos.left + (sx < 0 ? w0 - w : 0)), Math.round(pos.top + (sy < 0 ? h0 - h : 0))); m.moved(s); }
+    if (pos && el && (sx < 0 || sy < 0 || a)) {
+      // The opposite side stays put: the centre moves half the growth along the shape's axes.
+      const dw = w - w0, dh = h - h0, c = turnPt((sx * dw) / 2, (sy * dh) / 2, a);
+      setShapePos(el, Math.round(pos.left + c.x - dw / 2), Math.round(pos.top + c.y - dh / 2));
+      m.moved(s);
+    }
     layout();
     place();
   };
   const resized = (s: HTMLElement, dir: Dir) => {
     markShapeDirty(s, "look");
-    if (floating(s) && (dir.includes("n") || dir.includes("w"))) markShapeDirty(s, "pos");
+    if (floating(s) && (dir.includes("n") || dir.includes("w") || turnOf(s))) markShapeDirty(s, "pos");
     mark();
     sync();
   };
@@ -522,7 +538,7 @@ export function setupShapeEdit(deps: ShapeEditDeps) {
       e.stopPropagation();
       const k = e.shiftKey ? 10 : 1;
       const { w0, h0, pos } = startOf(shape);
-      resizeBy(shape, dir, e.key === "ArrowLeft" ? -k : e.key === "ArrowRight" ? k : 0, e.key === "ArrowUp" ? -k : e.key === "ArrowDown" ? k : 0, w0, h0, pos, false);
+      resizeBy(shape, dir, e.key === "ArrowLeft" ? -k : e.key === "ArrowRight" ? k : 0, e.key === "ArrowUp" ? -k : e.key === "ArrowDown" ? k : 0, w0, h0, pos, false, true);
       resized(shape, dir);
     });
     h.addEventListener("pointerdown", (e) => {
@@ -555,11 +571,16 @@ export function setupShapeEdit(deps: ShapeEditDeps) {
     const dirs = new Set(shape ? dirsFor(shape) : []);
     const box = shape ? (shape.querySelector<HTMLElement>(":scope > .odt-shape-box, :scope > .docx-shape-box") ?? shape) : null;
     const r = box?.getBoundingClientRect(), wr = wrap.getBoundingClientRect();
+    // The layout size times the zoom; a turned box's bounds are wider than the box itself.
+    const sz = (shape && sizeOf(shape)) || { w: 0, h: 0 }, a = shape ? turnOf(shape) : 0, z = zoom();
+    if (r && !a && sz.w * z === 0) { sz.w = r.width / z; sz.h = r.height / z; }
     for (const [dir, h] of resizeEls) {
       h.hidden = !dirs.has(dir) || !r;
       if (h.hidden || !r) continue;
-      const x = dir.includes("w") ? r.left : dir.includes("e") ? r.right : (r.left + r.right) / 2;
-      const y = dir.includes("n") ? r.top : dir.includes("s") ? r.bottom : (r.top + r.bottom) / 2;
+      // From the centre, along the shape's own (turned) axes.
+      const sx = dir.includes("e") ? 1 : dir.includes("w") ? -1 : 0, sy = dir.includes("s") ? 1 : dir.includes("n") ? -1 : 0;
+      const p = turnPt((sx * sz.w * z) / 2, (sy * sz.h * z) / 2, a);
+      const x = (r.left + r.right) / 2 + p.x, y = (r.top + r.bottom) / 2 + p.y;
       h.style.left = `${x - wr.left}px`;
       h.style.top = `${y - wr.top}px`;
     }
@@ -592,7 +613,8 @@ export function setupShapeEdit(deps: ShapeEditDeps) {
     move.hidden = !floating(shape) && !wrapped(shape);
     fillBtn.disabled = lineBtn.disabled = !!lk.group && !lk.groupLook;
     sizeBtn.disabled = !!lk.fixedSize;
-    typeBtn.hidden = !hooks?.retype || !hooks.gallery || !shape.hasAttribute("data-shape-prst");
+    const tb = boxOf(shape);
+    typeBtn.hidden = !hooks?.retype || !hooks.gallery || !tb || isGroup(tb) || shape.hasAttribute("data-shape-plain") || !(shape.hasAttribute("data-shape-prst") || hooks.retypable?.(shape) || (hooks.textBox && tb.querySelector(":scope > .docx-shape-body")));
     const w = wrapOf(shape), can = new Set(m.wraps(shape));
     layoutBtn.innerHTML = WRAP_ICONS[w];
     for (const [k, b] of wrapItems) {

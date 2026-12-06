@@ -71,7 +71,6 @@ export function docShapeHtml(raw: Uint8Array, o: DocShapeOpts): string | null {
   if (s.props.has(0x0104) || s.props.has(0x0186)) return null; // a picture or picture fill
   const { fspa } = parts;
   const xl = fspa.getInt32(4, true), yt = fspa.getInt32(8, true), xr = fspa.getInt32(12, true), yb = fspa.getInt32(16, true);
-  const fl = fspa.getUint16(20, true);
   const rot = ((s.props.get(0x0004) ?? 0) | 0) / 65536;
   // Turned by 45 to 135 degrees (or 225 to 315), Word stores the anchor turned a quarter.
   const turn = ((rot % 360) + 360) % 360, quarter = (turn >= 45 && turn < 135) || (turn >= 225 && turn < 315);
@@ -99,14 +98,15 @@ export function docShapeHtml(raw: Uint8Array, o: DocShapeOpts): string | null {
   if (rot) css.push(`transform:rotate(${r2(rot)}deg)`);
 
   let body = "";
-  if (o.text !== undefined) {
+  // A shape read without text still gets an (empty) body, so text can be typed into it.
+  if (o.text !== undefined || !isLine) {
     // Insets (EMU; Word's defaults 0.1" across, 0.05" down) and the text's vertical anchor.
     const ins = (id: number, d: number) => r2((s.props.get(id) ?? d) / 9525);
     const bcss = [`padding:${ins(0x82, 45720)}px ${ins(0x83, 91440)}px ${ins(0x84, 45720)}px ${ins(0x81, 91440)}px`];
     const anchor = s.props.get(0x87) ?? 0;
     if (anchor === 1 || anchor === 4 || anchor === 6 || anchor === 8) bcss.push("justify-content:center");
     else if (anchor === 2 || anchor === 5 || anchor === 7 || anchor === 9) bcss.push("justify-content:flex-end");
-    body = `<span class="docx-shape-body" contenteditable="true" style="${bcss.join(";")}">${inlineBlocks(o.text) || '<span class="docx-tb-p"><br></span>'}</span>`;
+    body = `<span class="docx-shape-body" contenteditable="true" style="${bcss.join(";")}">${inlineBlocks(o.text ?? "") || `<span class="docx-tb-p"${isBox ? "" : ' style="text-align:center"'}><br></span>`}</span>`;
   }
 
   const attrs: string[] = [`data-doc-shape="${bytesToBase64(raw)}"`];
@@ -114,13 +114,34 @@ export function docShapeHtml(raw: Uint8Array, o: DocShapeOpts): string | null {
   if (head) attrs.push(`data-shape-head="${head}"`);
   if (tail) attrs.push(`data-shape-tail="${tail}"`);
   if (s.flipH || s.flipV) attrs.push(`data-shape-flip="${s.flipH ? "h" : ""}${s.flipV ? "v" : ""}"`);
+  attrs.push(...placeAttrs(fspa, s.props, w, left, top, o));
+  return `<span class="docx-shape" contenteditable="false" ${attrs.join(" ")}><span class="docx-shape-box"${geom ? " data-geom" : ""} style="${css.join(";")}">${geom ?? ""}${body}</span></span>`;
+}
+
+/** A drawing the editor cannot paint (a group, a picture shape, a custom outline) as shape
+ *  markup all the same, drawn by `svg`: it moves, sizes, wraps and deletes like a shape. */
+export function docArtHtml(raw: Uint8Array, svg: string, o: DocShapeOpts): string | null {
+  if (raw.length < 26 + 8) return null;
+  const fspa = new DataView(raw.buffer, raw.byteOffset, 26);
+  const xl = fspa.getInt32(4, true), yt = fspa.getInt32(8, true);
+  const w = r2(Math.max(1, (fspa.getInt32(12, true) - xl) / 15)), h = r2(Math.max(1, (fspa.getInt32(16, true) - yt) / 15));
+  const art = svg.replace(/^<svg\b([^>]*?) style="[^"]*"/, "<svg$1");
+  const attrs = [`data-doc-shape="${bytesToBase64(raw)}"`, 'data-doc-art="1"', ...placeAttrs(fspa, new Map(), w, xl / 15, yt / 15, o)];
+  return `<span class="docx-shape" contenteditable="false" ${attrs.join(" ")}><span class="docx-shape-box" style="width:${w}px;height:${h}px"><span class="rdoc-shape-art">${art}</span></span></span>`;
+}
+
+/** Where a shape sits: in line, or wrapped (aligned across the column), or floating from
+ *  its references (posrelh / posrelv when set, else the FSPA's bx / by). */
+function placeAttrs(fspa: DataView, props: Map<number, number>, w: number, left: number, top: number, o: DocShapeOpts): string[] {
+  const fl = fspa.getUint16(20, true);
+  const attrs: string[] = [];
   if (o.inline) attrs.push('data-doc-inline="1"');
   else {
     // FSPA wr: 1 no text beside, 3 no wrap (in front of or behind the text), 4 / 5 tight, else square.
     const wr = (fl >> 5) & 0xf;
     const wrap = wr === 1 ? "topbottom" : wr === 3 ? ((fl & 0x4000) !== 0 ? "behind" : "front") : wr === 4 || wr === 5 ? "tight" : "square";
     const x = r2(left), y = r2(top);
-    const bx = s.props.get(0x390) ?? (fl >> 1) & 3, by = s.props.get(0x392) ?? (fl >> 3) & 3;
+    const bx = props.get(0x390) ?? (fl >> 1) & 3, by = props.get(0x392) ?? (fl >> 3) & 3;
     let align = "left";
     if (wrap !== "behind" && wrap !== "front" && o.colW) {
       const mid = (x - (bx === 1 ? o.marginL ?? 0 : 0) + w / 2) / o.colW;
@@ -133,5 +154,5 @@ export function docShapeHtml(raw: Uint8Array, o: DocShapeOpts): string | null {
       attrs.push(`data-shape-relh="${bx === 1 ? "page" : "margin"}"`, `data-shape-relv="${relv}"`, `data-shape-x="${x}"`, `data-shape-y="${y}"`, `style="left:${x}px;top:${y}px"`);
     }
   }
-  return `<span class="docx-shape" contenteditable="false" ${attrs.join(" ")}><span class="docx-shape-box"${geom ? " data-geom" : ""} style="${css.join(";")}">${geom ?? ""}${body}</span></span>`;
+  return attrs;
 }

@@ -233,3 +233,79 @@ describe("doc shape client records", () => {
     expect(recTypes(shapesOf(d)[0]!)).toEqual(expect.arrayContaining([0xf010, 0xf00d]));
   });
 });
+
+describe("doc shape text", () => {
+  it("gives a read shape without text an empty body that saves no text box while it stays empty", () => {
+    const { before, after } = edit(bytes, () => {});
+    const rect = shapesOf(before)[0]!;
+    expect(rect.querySelector(".docx-shape-body")?.textContent).toBe("");
+    expect(noIds(rawOf(shapesOf(after)[0]!))).toBe(noIds(rawOf(rect)));
+    expect(shapesOf(before)[1]!.querySelector(".docx-shape-body")).toBeNull(); // a line takes no text
+  });
+
+  it("writes text typed into a shape that had none, keeping its type", () => {
+    const { after } = edit(bytes, (d) => {
+      const rect = shapesOf(d)[0]!;
+      rect.querySelector(".docx-tb-p")!.textContent = "Typed in";
+      rect.setAttribute("data-shape-dirty", "text");
+    });
+    const rect = shapesOf(after)[0]!;
+    expect(rect.getAttribute("data-shape-prst")).toBe("rect");
+    expect(rect.querySelector(".docx-shape-body")!.textContent).toBe("Typed in");
+    expect(after.textContent).toContain("Rectangle here.");
+  });
+});
+
+describe("doc text box and shape", () => {
+  it("turns a shape into a text box and a text box into a shape, and saves each", async () => {
+    const { docShapeHooks } = await import("./shape-hooks");
+    const { after } = edit(bytes, (d) => {
+      const [rect, line] = shapesOf(d);
+      docShapeHooks.retype!(rect!, "textbox");
+      rect!.querySelector(".docx-tb-p")!.textContent = "Now a box";
+      rect!.setAttribute("data-shape-dirty", "look text");
+      docShapeHooks.retype!(line!, "textbox"); // a line made a text box gets a body
+      line!.querySelector(".docx-tb-p")!.textContent = "Was a line";
+      line!.setAttribute("data-shape-dirty", "look text");
+    });
+    const [box, box2] = shapesOf(after);
+    expect([sptOf(box!), box!.hasAttribute("data-shape-prst"), box!.querySelector(".docx-shape-body")!.textContent]).toEqual([202, false, "Now a box"]);
+    expect([sptOf(box2!), box2!.querySelector(".docx-shape-body")!.textContent]).toEqual([202, "Was a line"]);
+    expect(boxOf(box!).style.backgroundColor).toBe("rgb(255, 0, 0)");
+
+    const { after: back } = edit(gunzip(TEXTBOX_DOC_GZ_B64), (d) => {
+      const s = shapesOf(d).find((x) => x.querySelector(".docx-shape-body"))!;
+      docShapeHooks.retype!(s, "ellipse");
+      s.setAttribute("data-shape-dirty", "look");
+    });
+    const e = shapesOf(back).find((x) => x.getAttribute("data-shape-prst") === "ellipse")!;
+    expect(sptOf(e)).toBe(3);
+    expect(e.querySelector(".docx-shape-body")!.textContent!.length).toBeGreaterThan(0);
+  });
+});
+
+describe("doc groups", () => {
+  it("moves and sizes a group by its anchor, its members as stored", async () => {
+    const { GROUP_SHAPES_DOC_GZ_B64 } = await import("./objects.fixture");
+    const src = gunzip(GROUP_SHAPES_DOC_GZ_B64);
+    const groupOf = (d: HTMLElement) => d.querySelector<HTMLElement>(".docx-shape[data-doc-art]")!;
+    const { before, after } = edit(src, (d) => {
+      const g = groupOf(d);
+      boxOf(g).style.width = "300px";
+      boxOf(g).style.height = "100px";
+      Object.entries({ "data-shape-wrap": "front", "data-shape-relh": "page", "data-shape-relv": "page", "data-shape-x": "120", "data-shape-y": "240", "data-shape-dirty": "look pos wrap" }).forEach(([k, v]) => g.setAttribute(k, v));
+    });
+    const g0 = groupOf(before), g1 = groupOf(after);
+    expect(rawOf(g1).subarray(26 + 8).length).toBe(rawOf(g0).subarray(26 + 8).length);
+    expect([boxOf(g1).style.width, boxOf(g1).style.height]).toEqual(["300px", "100px"]);
+    expect(["wrap", "relh", "x", "y"].map((k) => g1.getAttribute(`data-shape-${k}`))).toEqual(["front", "page", "120", "240"]);
+    expect(g1.querySelector(".rdoc-shape-art svg")).not.toBeNull();
+  });
+
+  it("drops a deleted group", async () => {
+    const { GROUP_SHAPES_DOC_GZ_B64 } = await import("./objects.fixture");
+    const { after } = edit(gunzip(GROUP_SHAPES_DOC_GZ_B64), (d) => d.querySelector(".docx-shape[data-doc-art]")!.remove());
+    expect(after.querySelector("[data-doc-art]")).toBeNull();
+    expect(after.textContent).toContain("Group here.");
+  });
+});

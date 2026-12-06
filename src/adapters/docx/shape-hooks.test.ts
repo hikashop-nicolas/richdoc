@@ -104,4 +104,33 @@ describe("docx shape hooks", () => {
     expect((back.match(/data-geom/g) ?? []).length).toBe(2);
     expect((back.match(/data-head=/g) ?? []).length).toBe(2);
   });
+
+  it("changes a read shape's type, saved as its new preset, line ends and text box", () => {
+    const NS = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"';
+    const sp = '<wps:wsp><wps:cNvSpPr/><wps:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="952500" cy="952500"/></a:xfrm><a:prstGeom prst="ellipse"><a:avLst/></a:prstGeom><a:solidFill><a:srgbClr val="FF0000"/></a:solidFill><a:ln w="9525"><a:solidFill><a:srgbClr val="000000"/></a:solidFill></a:ln></wps:spPr><wps:bodyPr/></wps:wsp>';
+    const d = zipSync({
+      "[Content_Types].xml": strToU8("<Types/>"), "_rels/.rels": strToU8("<Relationships/>"),
+      "word/document.xml": strToU8(`<?xml version="1.0"?><w:document ${NS}><w:body><w:p><w:r><w:drawing><wp:inline><wp:extent cx="952500" cy="952500"/><wp:docPr id="1" name="s"/><a:graphic><a:graphicData uri="http://schemas.microsoft.com/office/word/2010/wordprocessingShape">${sp}</a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p><w:sectPr/></w:body></w:document>`),
+      "word/_rels/document.xml.rels": strToU8(`<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"/>`),
+    });
+    const save = (to: string) => {
+      document.body.innerHTML = docxToParts(d).body;
+      const s = document.querySelector<HTMLElement>(".docx-shape")!;
+      expect(docxShapeHooks.retypable!(s)).toBe(true);
+      docxShapeHooks.retype!(s, to);
+      s.setAttribute("data-shape-dirty", "look");
+      return strFromU8(unzipSync(htmlToDocx(document.body.innerHTML, d))["word/document.xml"]!);
+    };
+    const star = save("star5");
+    expect(star).toMatch(/<a:prstGeom prst="star5"><a:avLst\/><\/a:prstGeom>/);
+    expect(star).not.toContain("ellipse");
+    expect(star).toContain('<a:srgbClr val="FF0000"/>'); // its look stays
+    const arrow = save("arrowLine");
+    expect(arrow).toMatch(/<a:prstGeom prst="straightConnector1">/);
+    expect(arrow).toMatch(/<a:tailEnd type="triangle" w="med" len="med"\/>/);
+    const box = save("textbox");
+    expect(box).toMatch(/<wps:cNvSpPr txBox="1"\/>/);
+    expect(box).toMatch(/<a:prstGeom prst="rect">/);
+    expect(box).toContain("<wps:txbx><w:txbxContent>");
+  });
 });

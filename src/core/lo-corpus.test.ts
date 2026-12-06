@@ -11,11 +11,12 @@ import { roundTrip } from "./corpus-roundtrip";
 const editShapes = (html: string, change: (s: HTMLElement) => void): string => {
   const root = document.createElement("div");
   root.innerHTML = html;
-  root.querySelectorAll<HTMLElement>(".docx-shape[data-doc-shape]").forEach(change);
+  root.querySelectorAll<HTMLElement>(".docx-shape[data-doc-shape], .docx-shape[data-doc-frame]").forEach(change);
   return root.innerHTML;
 };
-const rebuildShapes = (s: HTMLElement) => s.setAttribute("data-shape-dirty", "look text");
-const newShapes = (s: HTMLElement) => { s.removeAttribute("data-doc-shape"); s.setAttribute("data-shape-new", "1"); };
+// A frame (data-doc-frame) is rebuilt with its size and wrap written again; it is never new.
+const rebuildShapes = (s: HTMLElement) => s.setAttribute("data-shape-dirty", s.hasAttribute("data-doc-frame") ? "look wrap" : "look text");
+const newShapes = (s: HTMLElement) => { if (s.hasAttribute("data-doc-frame")) return; s.removeAttribute("data-doc-shape"); s.setAttribute("data-shape-new", "1"); };
 
 const CORPUS = join(__dirname, "../../test-corpus");
 const OUT = join(process.cwd(), ".cache", "lo-corpus");

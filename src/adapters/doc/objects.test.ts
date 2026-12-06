@@ -155,9 +155,9 @@ describe("doc vector shapes", () => {
 
 describe("doc grouped and page-placed shapes", () => {
   const bytes = gunzip(GROUP_SHAPES_DOC_GZ_B64);
-  const shapeIn = (html: string, text: string) => new RegExp(`<span class="doc-shape" data-doc-shape="([^"]+)" contenteditable="false">(<svg(?:(?!</svg>).)*</svg>)</span>${text}`).exec(html);
+  const shapeIn = (html: string, text: string) => new RegExp(`<span class="docx-shape" contenteditable="false" data-doc-shape="([^"]+)" data-doc-art="1"[^>]*><span class="docx-shape-box"[^>]*><span class="rdoc-shape-art">(<svg(?:(?!</svg>).)*</svg>)</span></span></span>${text}`).exec(html);
 
-  it("carries a group of shapes on save and draws each member in the group's frame", () => {
+  it("reads a group of shapes as a shape that moves and sizes, carried on save, each member drawn in the group's frame", () => {
     const body = docToParts(bytes).body;
     const m = shapeIn(body, "Group here\\.");
     expect(m).toBeTruthy();
@@ -170,7 +170,7 @@ describe("doc grouped and page-placed shapes", () => {
 
   it("takes a wrapped page-relative shape's alignment from its place in the text column", () => {
     const body = docToParts(bytes).body;
-    expect(body).toMatch(/<span class="docx-shape"[^>]*data-shape-wrap="topbottom" data-shape-align="center"[^>]*><span class="docx-shape-box" style="width:75\.53px;height:37\.73px;background-color:#ffcc00[^"]*"><\/span><\/span>Page shape\./);
+    expect(body).toMatch(/<span class="docx-shape"[^>]*data-shape-wrap="topbottom" data-shape-align="center"[^>]*><span class="docx-shape-box" style="width:75\.53px;height:37\.73px;background-color:#ffcc00[^"]*"><span class="docx-shape-body"[^>]*><span class="docx-tb-p"[^>]*><br><\/span><\/span><\/span><\/span>Page shape\./);
   });
 });
 

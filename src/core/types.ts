@@ -330,6 +330,8 @@ export interface ShapeHooks {
   /** Turn a drawn shape (data-shape-prst) into gallery shape `id`, keeping its size, look and
    *  text; the shape bar then offers its type among the gallery's. */
   retype?(shape: HTMLElement, id: string): void;
+  /** Whether a shape without data-shape-prst can change type all the same (a read one). */
+  retypable?(shape: HTMLElement): boolean;
 }
 
 /** The irreducible per-format layer: parse, serialize, comment markers, feature flags. */

@@ -822,4 +822,5 @@
 /* A drawn outline (arrow, star, callout ...): the SVG paints it; the box's fill and border stay as the model. */
 .docx-shape-box[data-geom] { overflow: visible; background-color: transparent !important; border-color: transparent !important; }
 .docx-shape-box[data-geom] > .rdoc-shape-geom { position: absolute; overflow: visible; pointer-events: none; }
+.docx-shape-box > .rdoc-shape-art, .docx-shape-box > .rdoc-shape-art > svg { display: block; width: 100%; height: 100%; overflow: visible; pointer-events: none; }
 .docx-shape-box[data-geom] > .docx-shape-body { position: relative; }
