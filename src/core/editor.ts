@@ -12,6 +12,7 @@ import { setupImages } from "./feature/images";
 import { setupImageLayout } from "./feature/image-layout";
 import { setupShapeEdit } from "./feature/shape-edit";
 import { setupChartEdit } from "./feature/chart-edit";
+import { setupFormFields } from "./feature/form-fields";
 import { setupPageView } from "./feature/page-view";
 import { setupToolbar } from "./feature/toolbar";
 import { setupTableEdit } from "./feature/table-edit";
@@ -2068,6 +2069,8 @@ export function createRichEditor(container: HTMLElement, adapter: Adapter, optio
   const shapeEdit = caps.shapes ? setupShapeEdit({ wrap, regions, mark, getActiveEl: () => activeEl, getZoom: effectiveZoom, hooks: adapter.shapes }) : null;
   // Charts: double-click to edit; Insert > Chart adds one (when the adapter supports charts).
   const chartEdit = adapter.charts ? setupChartEdit({ wrap, regions, mark, getActiveEl: () => activeEl, hooks: adapter.charts }) : null;
+  // Form fields and content controls: filled in place; Insert > Forms adds them.
+  const formFields = setupFormFields({ wrap, regions, mark, getActiveEl: () => activeEl });
   // External clipboard HTML is normalized onto the editor vocabulary (see feature/paste.ts).
   setupPaste({ wrap, regions, mark });
 
@@ -2202,6 +2205,7 @@ export function createRichEditor(container: HTMLElement, adapter: Adapter, optio
     shapeGallery: adapter.shapes?.gallery ? () => adapter.shapes!.gallery!() : undefined,
     shapeTextBox: !adapter.shapes?.gallery || !!adapter.shapes.textBox,
     insertChart: chartEdit?.insert,
+    insertFormField: caps.formFields?.length ? formFields.insert : undefined,
     editBand: paginated && caps.headerFooter ? (kind) => editBand(kind) : undefined,
   });
   // Find/replace lives at the right end of the top toolbar (its own margin
@@ -2373,6 +2377,7 @@ export function createRichEditor(container: HTMLElement, adapter: Adapter, optio
       imageLayout?.teardown();
       shapeEdit?.teardown();
       chartEdit?.teardown();
+      formFields.teardown();
       outline.teardown();
       findReplace.teardown();
       assist?.teardown();

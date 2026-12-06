@@ -16,6 +16,7 @@ import { setupSymbols } from "../symbols";
 import { setupFontPicker } from "./font-picker";
 import { setupTouchBar } from "./touch-bar";
 import { fitX } from "../popover";
+import type { FieldKind } from "../form-fields";
 import { LIST_PRESETS, applyListPreset, labelStyledLists, shiftItemLevel, styleNewSublist, type ListPreset } from "../../liststyle";
 import {
   alignIcon, indentIcon, bulletIcon, numberIcon, linkIcon, pbIcon, imgIcon, cmtIcon,
@@ -52,6 +53,7 @@ export interface ToolbarDeps {
   shapeGallery?: () => { group: string; items: { id: string; label: string; icon: string }[] }[];
   shapeTextBox?: boolean; // whether Insert > Shape offers a text box
   insertChart?: () => void; // insert a chart and open its dialog
+  insertFormField?: (kind: FieldKind) => void; // insert a form field / content control
   editBand?: (kind: "header" | "footer") => void; // go to (or start) the header / footer
 }
 
@@ -59,7 +61,7 @@ export function setupToolbar(deps: ToolbarDeps) {
   const {
     toolbar, wrap, doc, regions, caps, options, parts, adapter, getActiveEl, mark, undo, redo, positionCards,
     addThreadCard, setActiveComment, allocId, freshParaId, insertImage, styleBar,
-    newStyles, newStyleCss, vertical, insertSectionBreak, insertNote, insertShape, shapeGallery, shapeTextBox = true, insertChart, editBand,
+    newStyles, newStyleCss, vertical, insertSectionBreak, insertNote, insertShape, shapeGallery, shapeTextBox = true, insertChart, editBand, insertFormField,
   } = deps;
 
   // An element counts as an editing host when it is inside the body/header/footer regions, or
@@ -1244,6 +1246,13 @@ export function setupToolbar(deps: ToolbarDeps) {
         [captionIcon, t("insCaption"), openCaptionDialog],
         [xrefIcon, t("insXref"), openXrefDialog],
       ]],
+      [t("insForms"), insertFormField ? [
+        caps.formFields?.includes("checkbox") && [I.ffCheck, t("insFfCheckbox"), () => insertFormField("checkbox")],
+        caps.formFields?.includes("dropdown") && [I.ffDropdown, t("insFfDropdown"), () => insertFormField("dropdown")],
+        caps.formFields?.includes("combo") && [I.ffCombo, t("insFfCombo"), () => insertFormField("combo")],
+        caps.formFields?.includes("text") && [I.ffText, t("insFfText"), () => insertFormField("text")],
+        caps.formFields?.includes("date") && [I.ffDate, t("insFfDate"), () => insertFormField("date")],
+      ] : []],
       [t("insFields"), caps.fields ? [
         [fieldIcon, t("fieldPageNumber"), () => insertField("PAGE")],
         [fieldIcon, t("fieldPageCount"), () => insertField("NUMPAGES")],

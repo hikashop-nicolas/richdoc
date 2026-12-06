@@ -1,6 +1,7 @@
 // odt WRITE: rebuild an .odt archive from edited HTML, preserving every untouched part.
 // Pure HTML -> XML (body, styles, header/footer, comments, tracked changes, page margins);
 // the read half lives in ./read.
+import { fieldOf, textOf, type FieldInfo } from "../../core/feature/form-fields";
 import { ARROW_MARKER, applyGeometry, editOf, editedGraphicStyle, editedTextStyle, hasLook, type OdtShapeEdit } from "./shape-edit";
 import { isShapeTag } from "./shapes";
 import { strFromU8, strToU8, unzipSync, zipSync, type AsyncZippable } from "fflate";
@@ -238,6 +239,113 @@ interface OdfCtx {
   done: Map<string, boolean>; // resolve state keyed by comment paraId
   changes: { id: string; type: "insertion" | "deletion"; author: string; date: string; deleted?: string }[]; // tracked changes to emit
   notesById?: Map<string, Note>; // footnote/endnote bodies, to rebuild inline text:note from refs
+  forms?: Element | null; // office:forms as read (form controls), made when a new control needs it
+}
+
+// --- form fields ---------------------------------------------------------------------------
+const FORM = "urn:oasis:names:tc:opendocument:xmlns:form:1.0";
+const IMPL: Record<string, string> = { checkbox: "CheckBox", listbox: "ListBox", combobox: "ComboBox", date: "DateField", text: "TextField" };
+
+/** A form field: its draw:control (its control in office:forms filled in), or the text field
+ *  text:drop-down / text:text-input. Insert makes controls for checkboxes, combo boxes and dates. */
+function formFieldOdf(el: HTMLElement, ctx: OdfCtx): Element | null {
+  const info = fieldOf(el);
+  const props = /\bprops\b/.test(el.getAttribute("data-field-dirty") ?? "") || el.hasAttribute("data-field-new");
+  const d = ctx.doc;
+  const ctl = el.getAttribute("data-odt-control");
+  if (ctl) {
+    const c = ctx.forms ? Array.from(ctx.forms.getElementsByTagName("*")).find((e) => (e.getAttribute("form:id") ?? e.getAttribute("xml:id")) === ctl) : undefined;
+    if (c) fillControl(c, info, el, props);
+    const draw = el.getAttribute("data-odt-draw");
+    return draw ? importPassthrough(d, draw) : null;
+  }
+  const field = el.getAttribute("data-odt-field") ?? (info.kind === "text" ? "text-input" : info.kind === "dropdown" ? "drop-down" : "");
+  if (field) {
+    const stash = el.getAttribute("data-odt-field-xml");
+    const out = (stash ? importPassthrough(d, stash) : null) ?? d.createElementNS(NS.text, `text:${field}`);
+    while (out.firstChild) out.removeChild(out.firstChild);
+    if (field === "text-input") {
+      if (props || !stash) out.setAttributeNS(NS.text, "text:description", info.name);
+      out.appendChild(d.createTextNode(textOf(el)));
+      return out;
+    }
+    if (props || !stash) out.setAttributeNS(NS.text, "text:name", info.name);
+    for (const o of info.options) {
+      const l = d.createElementNS(NS.text, "text:label");
+      l.setAttributeNS(NS.text, "text:value", o);
+      if (o === info.value) l.setAttributeNS(NS.text, "text:current-selected", "true");
+      out.appendChild(l);
+    }
+    out.appendChild(d.createTextNode(info.value));
+    return out;
+  }
+  // A new control, in the document's form (made if it has none).
+  const local = info.kind === "checkbox" ? "checkbox" : info.kind === "date" ? "date" : "combobox";
+  if (!ctx.forms) {
+    ctx.forms = d.createElementNS(NS.office, "office:forms");
+    ctx.forms.setAttributeNS(FORM, "form:automatic-focus", "false");
+    ctx.forms.setAttributeNS(FORM, "form:apply-design-mode", "false");
+  }
+  let form = Array.from(ctx.forms.children).find((c) => c.localName === "form" && c.namespaceURI === FORM);
+  if (!form) {
+    form = d.createElementNS(FORM, "form:form");
+    form.setAttributeNS(FORM, "form:name", "Form");
+    form.setAttributeNS(FORM, "form:control-implementation", "ooo:com.sun.star.form.component.Form");
+    ctx.forms.appendChild(form);
+  }
+  const taken = new Set(Array.from(ctx.forms.getElementsByTagName("*")).map((e) => e.getAttribute("form:id")));
+  let n = 1;
+  while (taken.has(`control${n}`)) n++;
+  const id = `control${n}`;
+  const c = d.createElementNS(FORM, `form:${local}`);
+  c.setAttributeNS(FORM, "form:name", info.name);
+  c.setAttributeNS(FORM, "form:control-implementation", `ooo:com.sun.star.form.component.${IMPL[local]}`);
+  c.setAttributeNS(FORM, "form:id", id);
+  if (local === "combobox" || local === "date") c.setAttributeNS(FORM, "form:dropdown", "true");
+  form.appendChild(c);
+  fillControl(c, info, el, true);
+  const dc = d.createElementNS(NS.draw, "draw:control");
+  dc.setAttributeNS(NS.text, "text:anchor-type", "as-char");
+  const [w, h] = local === "checkbox" ? ["0.45cm", "0.45cm"] : local === "date" ? ["3cm", "0.6cm"] : ["4cm", "0.6cm"];
+  dc.setAttributeNS(NS.svg, "svg:width", w);
+  dc.setAttributeNS(NS.svg, "svg:height", h);
+  dc.setAttributeNS(NS.draw, "draw:control", id);
+  return dc;
+}
+
+/** Write a field's state (and, when its properties changed, its name and entries) on its control. */
+function fillControl(c: Element, info: FieldInfo, el: HTMLElement, props: boolean): void {
+  const d = c.ownerDocument;
+  if (props) c.setAttributeNS(FORM, "form:name", info.name);
+  const items = (tag: string, make: (o: string) => Element) => {
+    for (const e of Array.from(c.children)) if (e.tagName === tag) e.remove();
+    for (const o of info.options) c.appendChild(make(o));
+  };
+  switch (c.localName) {
+    case "checkbox":
+      c.setAttributeNS(FORM, "form:current-state", info.checked ? "checked" : "unchecked");
+      if (props) c.setAttributeNS(FORM, "form:state", info.def === "1" ? "checked" : "unchecked");
+      break;
+    case "listbox":
+      if (props) items("form:option", (o) => { const e = d.createElementNS(FORM, "form:option"); e.setAttributeNS(FORM, "form:label", o); e.setAttributeNS(FORM, "form:value", o); return e; });
+      for (const o of Array.from(c.children)) {
+        if (o.tagName !== "form:option") continue;
+        if ((o.getAttribute("form:label") ?? o.getAttribute("form:value")) === info.value) o.setAttributeNS(FORM, "form:current-selected", "true");
+        else o.removeAttribute("form:current-selected");
+      }
+      break;
+    case "combobox":
+      if (props) items("form:item", (o) => { const e = d.createElementNS(FORM, "form:item"); e.setAttributeNS(FORM, "form:label", o); return e; });
+      c.setAttributeNS(FORM, "form:current-value", info.value);
+      break;
+    case "date":
+      if (info.date) c.setAttributeNS(FORM, "form:current-value", info.date);
+      break;
+    case "text":
+    case "formatted-text":
+      c.setAttributeNS(FORM, "form:current-value", textOf(el));
+      break;
+  }
 }
 
 /** Build an office:annotation element for a comment id from its gathered metadata. */
@@ -467,6 +575,11 @@ function htmlInlineToOdf(node: Node, parent: Element, f: Fmt, ctx: OdfCtx, rprSt
     if (tag === "span" && el.classList.contains("docx-eq")) {
       const frame = buildEquationFrame(el, ctx);
       if (frame) parent.appendChild(frame);
+      continue;
+    }
+    if (tag === "span" && el.classList.contains("rdoc-field")) {
+      const n = formFieldOdf(el, ctx);
+      if (n) parent.appendChild(n);
       continue;
     }
     const stash = el.getAttribute("data-odt-xml");
@@ -1433,6 +1546,7 @@ function buildOdtFiles(html: string, original: Uint8Array, opts?: OdtOpts): Reco
   const body = doc.getElementsByTagName("office:text")[0];
   if (!body) throw new Error("not an .odt: office:text missing");
 
+  const forms = Array.from(body.children).find((c) => c.tagName === "office:forms") ?? null;
   while (body.firstChild) body.removeChild(body.firstChild);
   const htmlDoc = new DOMParser().parseFromString(html || "<p><br></p>", "text/html");
   // Gather comment metadata + which ids wrap a range, before serializing.
@@ -1456,7 +1570,7 @@ function buildOdtFiles(html: string, original: Uint8Array, opts?: OdtOpts): Reco
     const m = refMeta.get(e.id);
     if (m) m.text = e.text;
   }
-  const ctx: OdfCtx = { doc, auto: ensureAutoStyles(doc), created: new Map(), files, pics: [], objs: [], refMeta, rangedIds, done: opts?.done ?? new Map(), changes: [], notesById: new Map((opts?.notes ?? []).map((n) => [n.id, n])) };
+  const ctx: OdfCtx = { doc, auto: ensureAutoStyles(doc), created: new Map(), files, pics: [], objs: [], refMeta, rangedIds, done: opts?.done ?? new Map(), changes: [], notesById: new Map((opts?.notes ?? []).map((n) => [n.id, n])), forms };
   for (const node of Array.from(htmlDoc.body.childNodes)) {
     const block = htmlBlockToOdf(node, ctx);
     if (block) body.appendChild(block);
@@ -1464,6 +1578,12 @@ function buildOdtFiles(html: string, original: Uint8Array, opts?: OdtOpts): Reco
   if (!body.firstChild) body.appendChild(doc.createElementNS(NS.text, "text:p"));
   const tc = buildTrackedChanges(ctx); // tracked-changes region goes first in office:text
   if (tc) body.insertBefore(tc, body.firstChild);
+  // The form controls, as read and as filled in, before everything else.
+  for (const old of Array.from(body.children)) if (old.tagName === "office:forms") old.remove();
+  if (ctx.forms) body.insertBefore(ctx.forms, body.firstChild);
+  // Prefixed as readers expect them: a root without these declarations would get ns1-style prefixes.
+  for (const [pre, uri] of [["form", FORM], ["draw", NS.draw], ["svg", NS.svg]] as const)
+    if (!doc.documentElement.hasAttribute(`xmlns:${pre}`)) doc.documentElement.setAttributeNS("http://www.w3.org/2000/xmlns/", `xmlns:${pre}`, uri);
   ensureArrowMarker(files, ctx.auto); // new lines' arrowheads -> styles.xml
   addManifestEntries(files, ctx.pics); // register any images embedded above
   addObjectManifestEntries(files, ctx.objs); // register any formula objects embedded above

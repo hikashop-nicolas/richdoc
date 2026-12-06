@@ -122,4 +122,9 @@ export const INSERT_ICONS = {
   header: ico('<rect x="2.5" y="1.5" width="11" height="13" rx="1"/><path d="M4.5 4h7" stroke-width="2"/>'),
   footer: ico('<rect x="2.5" y="1.5" width="11" height="13" rx="1"/><path d="M4.5 12h7" stroke-width="2"/>'),
   toc: ico('<path d="M2 3.5h8M2 6.5h10M2 9.5h8M2 12.5h10"/><path d="M13 3.5h1M13 9.5h1" stroke-width="2"/>'),
+  ffCheck: ico('<rect x="2.5" y="2.5" width="11" height="11" rx="1.5"/><path d="M5 8l2 2 4-4.5"/>'),
+  ffDropdown: ico('<rect x="1.5" y="4" width="13" height="8" rx="1.5"/><path d="M9.5 7l1.5 1.5L12.5 7"/>'),
+  ffCombo: ico('<rect x="1.5" y="4" width="13" height="8" rx="1.5"/><path d="M4 6.5v3M9.5 7l1.5 1.5L12.5 7"/>'),
+  ffText: ico('<rect x="1.5" y="4" width="13" height="8" rx="1.5"/><path d="M4 6.5v3M3.3 6.5h1.4M3.3 9.5h1.4"/>'),
+  ffDate: ico('<rect x="2" y="3" width="12" height="11" rx="1.5"/><path d="M2 6.5h12M5.5 1.5v3M10.5 1.5v3"/>'),
 };

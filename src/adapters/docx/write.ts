@@ -14,6 +14,7 @@ import type { Fmt } from "./shared";
 import { EMU_PER_PX, makeContainer, wrapElement } from "./image-layout";
 import { mathmlToOmml } from "./omml";
 import { blocksFromBody } from "./shapes";
+import { BOX_OFF, BOX_ON, EMPTY_TEXT, fieldOf, textOf } from "../../core/feature/form-fields";
 import { updateWorkbook } from "./chart-data";
 import { CHART_CT } from "./chart-spec";
 import { ensureTheme } from "./default-theme";
@@ -696,6 +697,111 @@ function newShapeRun(ctx: DocxCtx, el: HTMLElement, body: Element | undefined): 
   return run;
 }
 
+// --- form fields ---------------------------------------------------------------------------
+const W14 = "http://schemas.microsoft.com/office/word/2010/wordml";
+let sdtIds = 0;
+
+/** A form field: a legacy field as read (begin with its w:ffData, instruction, result, end), or
+ *  a content control (read, or new: Insert makes content controls). */
+function formFieldNodes(ctx: DocxCtx, el: HTMLElement, f: Fmt): Element[] {
+  const info = fieldOf(el);
+  const rpr = el.getAttribute("data-docx-rpr");
+  const props = /\bprops\b/.test(el.getAttribute("data-field-dirty") ?? "") || el.hasAttribute("data-field-new");
+  const shown = info.kind === "checkbox" ? (info.checked ? BOX_ON : BOX_OFF) : info.kind === "text" ? textOf(el) : info.value;
+  const d = ctx.doc;
+  const w = (tag: string, val?: string) => { const e = d.createElementNS(W, `w:${tag}`); if (val !== undefined) e.setAttributeNS(W, "w:val", val); return e; };
+  const child = (parent: Element, name: string, ns = W) => Array.from(parent.children).find((c) => c.localName === name && c.namespaceURI === ns);
+  const ffXml = el.getAttribute("data-docx-ff");
+  const ff = ffXml ? importPassthrough(ctx, ffXml) : null;
+  if (ff) {
+    const run = (inner: Element) => { const r = d.createElementNS(W, "w:r"); const p = buildRPr(ctx, f, undefined, rpr); if (p) r.appendChild(p); r.appendChild(inner); return r; };
+    const fc = (type: string) => { const e = w("fldChar"); e.setAttributeNS(W, "w:fldCharType", type); return e; };
+    if (el.hasAttribute("data-field-dirty")) {
+      const set = (parent: Element, name: string, val: string) => { let e = child(parent, name); if (!e) { e = w(name); parent.appendChild(e); } e.setAttributeNS(W, "w:val", val); };
+      if (props) set(ff, "name", info.name);
+      const cb = child(ff, "checkBox"), dd = child(ff, "ddList"), ti = child(ff, "textInput");
+      if (cb) { set(cb, "checked", info.checked ? "1" : "0"); if (props) set(cb, "default", info.def === "1" ? "1" : "0"); }
+      if (dd) {
+        if (props) { for (const e of Array.from(dd.children)) if (e.localName === "listEntry") e.remove(); for (const o of info.options) dd.appendChild(w("listEntry", o)); }
+        const at = info.options.indexOf(info.value);
+        let res = child(dd, "result");
+        if (!res) { res = w("result"); dd.insertBefore(res, dd.firstChild); }
+        res.setAttributeNS(W, "w:val", String(Math.max(0, at)));
+      }
+      if (ti && props) { if (info.kind === "date") set(ti, "format", info.format); else set(ti, "default", info.def); }
+    }
+    const begin = fc("begin");
+    begin.appendChild(ff);
+    const instr = w("instrText");
+    instr.setAttribute("xml:space", "preserve");
+    instr.textContent = ` FORM${info.kind === "checkbox" ? "CHECKBOX" : info.kind === "dropdown" || info.kind === "combo" ? "DROPDOWN" : "TEXT"} `;
+    const out = [run(begin), run(instr)];
+    if (info.kind !== "checkbox") out.push(run(fc("separate")), makeRun(ctx, shown || EMPTY_TEXT, f, false, undefined, rpr));
+    out.push(run(fc("end")));
+    return out;
+  }
+  // A content control.
+  const sdtXml = el.getAttribute("data-docx-sdt");
+  const pr = (sdtXml ? importPassthrough(ctx, sdtXml) : null) ?? d.createElementNS(W, "w:sdtPr");
+  const setVal = (name: string, val: string) => {
+    let e = child(pr, name);
+    if (!val) { e?.remove(); return; }
+    if (!e) { e = w(name); pr.insertBefore(e, pr.firstChild); }
+    e.setAttributeNS(W, "w:val", val);
+  };
+  if (props) { setVal("tag", info.name); setVal("alias", info.name); }
+  if (!child(pr, "id")) pr.appendChild(w("id", String(0x5d000000 + ++sdtIds)));
+  // Typed over its placeholder text, it no longer shows the placeholder.
+  const plc = el.getAttribute("data-docx-plc");
+  if (plc !== null && shown !== plc) child(pr, "showingPlcHdr")?.remove();
+  const typeEl = (name: string, ns = W) => {
+    let e = child(pr, name, ns);
+    if (!e) { e = d.createElementNS(ns, `${ns === W14 ? "w14" : "w"}:${name}`); pr.appendChild(e); }
+    return e;
+  };
+  if (info.kind === "checkbox") {
+    const cb = typeEl("checkbox", W14);
+    let c = child(cb, "checked", W14);
+    if (!c) { c = d.createElementNS(W14, "w14:checked"); cb.insertBefore(c, cb.firstChild); }
+    c.setAttributeNS(W14, "w14:val", info.checked ? "1" : "0");
+    for (const [name, code] of [["checkedState", "2612"], ["uncheckedState", "2610"]] as const) {
+      if (child(cb, name, W14)) continue;
+      const st = d.createElementNS(W14, `w14:${name}`);
+      st.setAttributeNS(W14, "w14:val", code);
+      st.setAttributeNS(W14, "w14:font", "MS Gothic");
+      cb.appendChild(st);
+    }
+  } else if (info.kind === "dropdown" || info.kind === "combo") {
+    const list = typeEl(info.kind === "dropdown" ? "dropDownList" : "comboBox");
+    if (props) {
+      for (const e of Array.from(list.children)) if (e.localName === "listItem") e.remove();
+      for (const o of info.options) { const li = w("listItem"); li.setAttributeNS(W, "w:displayText", o); li.setAttributeNS(W, "w:value", o); list.appendChild(li); }
+    }
+  } else if (info.kind === "date") {
+    const date = typeEl("date");
+    if (info.date) date.setAttributeNS(W, "w:fullDate", `${info.date}T00:00:00Z`);
+    if (props || !child(date, "dateFormat")) {
+      let fmt = child(date, "dateFormat");
+      if (!fmt) { fmt = w("dateFormat"); date.insertBefore(fmt, date.firstChild); }
+      fmt.setAttributeNS(W, "w:val", info.format || "dd/MM/yyyy");
+    }
+  } else typeEl("text");
+  const sdt = d.createElementNS(W, "w:sdt");
+  const content = d.createElementNS(W, "w:sdtContent");
+  const r = makeRun(ctx, shown || (info.kind === "text" ? "" : EMPTY_TEXT), f, false, undefined, rpr);
+  if (info.kind === "checkbox" && !rpr) {
+    // A new box glyph in the font Word draws it with.
+    let rPr = child(r, "rPr");
+    if (!rPr) { rPr = w("rPr"); r.insertBefore(rPr, r.firstChild); }
+    const fonts = w("rFonts");
+    for (const a of ["ascii", "hAnsi", "eastAsia"]) fonts.setAttributeNS(W, `w:${a}`, "MS Gothic");
+    rPr.insertBefore(fonts, rPr.firstChild);
+  }
+  content.appendChild(r);
+  sdt.append(pr, content);
+  return [sdt];
+}
+
 function appendInline(ctx: DocxCtx, node: Node, parent: Element, f: Fmt, del = false, change?: RprChange, rprStash: string | null = null): void {
   for (const child of Array.from(node.childNodes)) {
     if (child.nodeType === 3) {
@@ -766,6 +872,10 @@ function appendInline(ctx: DocxCtx, node: Node, parent: Element, f: Fmt, del = f
       const math = el.querySelector("math");
       const xml = stash0 ?? (math ? mathmlToOmml(math) : null);
       if (xml) { const node = importPassthrough(ctx, xml); if (node) parent.appendChild(node); }
+      continue;
+    }
+    if (tag === "span" && el.classList.contains("rdoc-field")) {
+      for (const n of formFieldNodes(ctx, el, f)) parent.appendChild(n);
       continue;
     }
     const stash = el.getAttribute("data-docx-xml");

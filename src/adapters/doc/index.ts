@@ -111,6 +111,7 @@ export function createDocAdapter(bytes: Uint8Array): Adapter {
     shapes: docShapeHooks,
     capabilities: {
       shapes: true,
+      formFields: ["checkbox", "dropdown", "text", "date"],
       comments: true,
       commentReplies: false,
       commentReactions: false,
