@@ -193,8 +193,11 @@ export function buildShapeRaw(el: HTMLElement, ctx: ShapeWriteCtx, hasText: bool
   const flags = ((oldFlags & ~0xc0) | 0xa00 | (flip.includes("h") ? 0x40 : 0) | (flip.includes("v") ? 0x80 : 0)) >>> 0;
   const fsp = rec(2, spt, 0xf00a, cat([u32(0), u32(flags)]));
   const kept = old.filter((q) => ![0xf00a, 0xf00b, 0xf122, 0xf00d].includes(q.type)).map((q) => cat([header(q.verInst, q.type, q.body.length), q.body]));
-  if (!old.some((q) => q.type === 0xf010)) kept.unshift(rec(0, 0, 0xf010, u32(0x80000000)));
-  const textRec = hasText && body ? rec(0, 0, 0xf00d, u32(0x00010000)) : new Uint8Array(0);
+  // A new shape gets the client records Word writes; an edited one keeps the source's set.
+  const fresh = !parts || el.hasAttribute("data-shape-new");
+  if (fresh) kept.unshift(rec(0, 0, 0xf010, u32(0x80000000)));
+  const hadText = old.some((q) => q.type === 0xf00d);
+  const textRec = hasText && body && (fresh || hadText) ? rec(0, 0, 0xf00d, u32(0x00010000)) : new Uint8Array(0);
   const inner = cat([fsp, optRec(0xf00b, [...primary.values()]), ...(tertiary.size ? [optRec(0xf122, [...tertiary.values()])] : []), ...kept, textRec]);
   return cat([fspa, rec(0xf, 0, 0xf004, inner)]);
 }

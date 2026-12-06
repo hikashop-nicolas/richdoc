@@ -8,6 +8,15 @@ import { roundTrip } from "./corpus-roundtrip";
 // rebuilds the whole file rather than preserving it, so LibreOffice is the only judge it
 // can have, and this is the only corpus that covers it.
 
+const editShapes = (html: string, change: (s: HTMLElement) => void): string => {
+  const root = document.createElement("div");
+  root.innerHTML = html;
+  root.querySelectorAll<HTMLElement>(".docx-shape[data-doc-shape]").forEach(change);
+  return root.innerHTML;
+};
+const rebuildShapes = (s: HTMLElement) => s.setAttribute("data-shape-dirty", "look text");
+const newShapes = (s: HTMLElement) => { s.removeAttribute("data-doc-shape"); s.setAttribute("data-shape-new", "1"); };
+
 const CORPUS = join(__dirname, "../../test-corpus");
 const OUT = join(process.cwd(), ".cache", "lo-corpus");
 
@@ -19,7 +28,21 @@ describe.skipIf(!existsSync(CORPUS))("LibreOffice-oracle corpus", () => {
     for (const name of names) {
       writeFileSync(join(OUT, name), await roundTrip(name, new Uint8Array(readFileSync(join(CORPUS, name)))));
     }
-    expect(readdirSync(OUT).length).toBe(names.length);
+    // A .doc's shapes, written again from the editor's markup: every one rebuilt in place
+    // (~rebuilt), and every one inserted as new (~new), so LibreOffice judges the records the
+    // writer makes, not only the ones it carries.
+    let variants = 0;
+    for (const name of names.filter((n) => n.endsWith(".doc"))) {
+      const bytes = new Uint8Array(readFileSync(join(CORPUS, name)));
+      for (const [tag, change] of [["rebuilt", rebuildShapes], ["new", newShapes]] as const) {
+        let found = false;
+        const out = await roundTrip(name, bytes, (html) => editShapes(html, (s) => { found = true; change(s); }));
+        if (!found) continue;
+        writeFileSync(join(OUT, name.replace(/\.doc$/, `~${tag}.doc`)), out);
+        variants++;
+      }
+    }
+    expect(readdirSync(OUT).length).toBe(names.length + variants);
     // 60s, not vitest's 5s default: these round-trip every fixture, and under the full
     // suite's parallel load that runs past five seconds and fails as a timeout.
   }, 60_000);

@@ -206,3 +206,30 @@ describe("doc shape hooks", () => {
     expect(ids.length).toBeGreaterThan(100);
   });
 });
+
+describe("doc shape client records", () => {
+  // The container's record types after the FSP and property tables.
+  const recTypes = (s: HTMLElement) => {
+    const { c } = splitRaw(rawOf(s))!;
+    const dv = new DataView(c.buffer, c.byteOffset, c.byteLength);
+    const out: number[] = [];
+    for (let q = 8; q + 8 <= c.length; q += 8 + dv.getUint32(q + 4, true)) out.push(dv.getUint16(q + 2, true));
+    return out;
+  };
+
+  it("keeps the source's set of client records on an edited text box (LibreOffice then reads it as the same kind of box)", async () => {
+    const { readFileSync } = await import("node:fs");
+    const src = new Uint8Array(readFileSync("test-corpus/shapes.doc"));
+    const box = (d: HTMLElement) => shapesOf(d).find((s) => s.querySelector(".docx-shape-body"))!;
+    const { before, after } = edit(src, (d) => box(d).setAttribute("data-shape-dirty", "look"));
+    expect(recTypes(box(before))).not.toContain(0xf00d);
+    expect(recTypes(box(after))).toEqual(recTypes(box(before)));
+  });
+
+  it("gives a new text box an anchor and a text box record, as Word writes them", () => {
+    const html = '<p>A.<span class="docx-shape" data-shape-new="textbox" data-shape-wrap="square" data-shape-align="left"><span class="docx-shape-box" style="width:100px;height:40px"><span class="docx-shape-body"><span class="docx-tb-p">T</span></span></span></span></p>';
+    const d = document.createElement("div");
+    d.innerHTML = docToParts(htmlToDoc(html)).body;
+    expect(recTypes(shapesOf(d)[0]!)).toEqual(expect.arrayContaining([0xf010, 0xf00d]));
+  });
+});
