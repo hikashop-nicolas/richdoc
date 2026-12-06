@@ -1583,6 +1583,22 @@ function rebuildNotes(files: Record<string, Uint8Array>, part: "footnotes" | "en
 
 /** Rebuild one part (document.xml or a header/footer) in-place from its edited HTML. For the body,
     bandHtml lets buildSectPr mint per-section header/footer parts. */
+const REV_TAGS = ["w:ins", "w:del", "w:moveFrom", "w:moveTo", "w:rPrChange", "w:pPrChange", "w:sectPrChange", "w:tblPrChange", "w:trPrChange", "w:tcPrChange", "w:cellIns", "w:cellDel", "w:numberingChange"];
+
+/** Give a revision whose id an earlier one already took the next free id. New runs are numbered
+    from 1, so they could collide with the original ids of revisions kept verbatim (paragraph
+    marks, formatting changes). Same input, same ids: repeated saves stay a fixed point. */
+function dedupeRevisionIds(doc: Document): void {
+  const all = Array.from(doc.getElementsByTagName("*")).filter((e) => REV_TAGS.includes(e.tagName) && e.hasAttribute("w:id"));
+  let next = Math.max(0, ...all.map((e) => Number(e.getAttribute("w:id")) || 0)) + 1;
+  const used = new Set<string>();
+  for (const e of all) {
+    const id = e.getAttribute("w:id")!;
+    if (used.has(id)) e.setAttributeNS(W, "w:id", String(next++));
+    else used.add(id);
+  }
+}
+
 function rebuildPart(files: Record<string, Uint8Array>, partPath: string, html: string, bandHtml?: Map<string, string>): void {
   const xml = files[partPath];
   if (!xml) return;
@@ -1629,6 +1645,7 @@ function rebuildPart(files: Record<string, Uint8Array>, partPath: string, html: 
   for (const node of Array.from(htmlDoc.body.childNodes)) appendBlock(ctx, container, node);
   if (!container.firstChild) container.appendChild(doc.createElementNS(W, "w:p"));
   if (sectPr) container.appendChild(sectPr);
+  dedupeRevisionIds(doc);
 
   files[partPath] = strToU8(new XMLSerializer().serializeToString(doc));
   if (ctx.relsAdded && ctx.rels) {

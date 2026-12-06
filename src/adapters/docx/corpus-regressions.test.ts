@@ -46,4 +46,13 @@ describe("corpus regressions", () => {
     expect(xml).toMatch(/<w:ins [^>]*><w:r><w:t[^>]*>AAA<\/w:t><\/w:r><w:del [^>]*w:author="Bob"[^>]*><w:r>(?:<w:rPr\/>)?<w:delText[^>]*>BBB<\/w:delText>/);
     expect(texts(xml)).not.toContain("BBB");
   });
+
+  it("keeps revision ids unique next to a block kept verbatim", () => {
+    const d = 'w:author="A" w:date="2025-01-01T00:00:00Z"';
+    const kept = `<w:sdt><w:sdtContent><w:p><w:pPr><w:rPr><w:del w:id="1" ${d}/></w:rPr></w:pPr><w:r><w:t>Kept</w:t></w:r></w:p></w:sdtContent></w:sdt>`;
+    const body = kept + p("Start") + `<w:p><w:ins w:id="2" ${d}><w:r><w:t>new</w:t></w:r></w:ins></w:p>`;
+    const ids = Array.from(saved(docx(body)).matchAll(/<w:(?:ins|del) [^>]*w:id="(\d+)"/g), (m) => m[1]);
+    expect(ids.length).toBe(2);
+    expect(new Set(ids).size).toBe(2);
+  });
 });
