@@ -52,9 +52,14 @@ describe("shape resize handles", () => {
     expect(box.style.width).toBe("110px");
   });
 
-  it("offers no handles on a turned shape", async () => {
-    const { handle } = await mount(FLOAT.replace("background-color:#ff0000", "background-color:#ff0000;transform:rotate(30deg)"));
-    expect(["nw", "se"].map((d) => handle(d).hidden)).toEqual([true, true]);
+  it("pulls a turned shape along its own axes, its opposite side kept in place", async () => {
+    const { shape, box, handle } = await mount(FLOAT.replace("background-color:#ff0000", "background-color:#ff0000;transform:rotate(90deg)"));
+    expect(["nw", "se"].map((d) => handle(d).hidden)).toEqual([false, false]);
+    // Turned a quarter, its right side faces down: pulling that handle down widens it.
+    pull(handle("e"), 0, 20);
+    expect([box.style.width, box.style.height]).toEqual(["120px", "60px"]);
+    expect([shape.style.left, shape.style.top]).toEqual(["40px", "30px"]);
+    expect(shape.getAttribute("data-shape-dirty")).toMatch(/pos/);
   });
 });
 

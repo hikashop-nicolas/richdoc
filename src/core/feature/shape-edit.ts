@@ -468,11 +468,13 @@ export function setupShapeEdit(deps: ShapeEditDeps) {
   };
 
   // Resize handles: the selected shape's corners and sides, dragged (or focused and moved with
-  // the arrow keys) to size it. A shape in the text flow grows right and down only.
+  // the arrow keys) to size it. A shape in the text flow grows right and down only. On a turned
+  // shape they sit on its turned outline and pull along its own axes.
   const DIRS = ["nw", "n", "ne", "e", "se", "s", "sw", "w"] as const;
   type Dir = (typeof DIRS)[number];
   let rdrag: { dir: Dir; id: number; x0: number; y0: number; w0: number; h0: number; pos?: { left: number; top: number }; moved: boolean } | null = null;
-  const turned = (s: HTMLElement) => /rotate\(\s*-?[1-9]/.test(boxOf(s)?.style.transform ?? "");
+  const turnOf = (s: HTMLElement) => (Number(/rotate\(\s*(-?[\d.]+)deg/.exec(boxOf(s)?.style.transform ?? "")?.[1]) || 0) * Math.PI / 180;
+  const turnPt = (x: number, y: number, a: number) => ({ x: x * Math.cos(a) - y * Math.sin(a), y: x * Math.sin(a) + y * Math.cos(a) });
   // Its size: as laid out, else as styled (before layout).
   const sizeOf = (s: HTMLElement) => {
     const lk = modelOf(s).get(s), b = boxOf(s);
@@ -480,25 +482,33 @@ export function setupShapeEdit(deps: ShapeEditDeps) {
   };
   const dirsFor = (s: HTMLElement): Dir[] => {
     const sz = sizeOf(s);
-    if (!sz || sz.fixed || turned(s)) return [];
+    if (!sz || sz.fixed) return [];
     const all: Dir[] = floating(s) ? [...DIRS] : ["e", "se", "s"];
     return sz.h < 1 ? all.filter((d) => d === "e" || d === "w") : all; // a flat line: its ends only
   };
-  /** Size the shape from a pull of (dx, dy) on a handle, from its size (and place) at the start. */
-  const resizeBy = (s: HTMLElement, dir: Dir, dx: number, dy: number, w0: number, h0: number, pos: { left: number; top: number } | undefined, ratio: boolean) => {
+  /** Size the shape from a pull of (dx, dy) on a handle, from its size (and place) at the start.
+   *  The pull is in page axes, or the shape's own when `own` (the arrow keys). */
+  const resizeBy = (s: HTMLElement, dir: Dir, dx: number, dy: number, w0: number, h0: number, pos: { left: number; top: number } | undefined, ratio: boolean, own = false) => {
+    const a = turnOf(s);
+    if (a && !own) ({ x: dx, y: dy } = turnPt(dx, dy, -a));
     const sx = dir.includes("e") ? 1 : dir.includes("w") ? -1 : 0, sy = dir.includes("s") ? 1 : dir.includes("n") ? -1 : 0;
     let w = sx ? Math.max(8, w0 + sx * dx) : w0, h = sy ? Math.max(h0 < 1 ? 0 : 8, h0 + sy * dy) : h0;
     if (ratio && sx && sy && w0 > 0 && h0 > 0) { const k = Math.max(w / w0, h / h0); w = w0 * k; h = h0 * k; }
     const m = modelOf(s);
     m.set(s, { ...(sx ? { w } : {}), ...(sy && h ? { h } : {}) });
     const el = m.posEl(s);
-    if (pos && el && (sx < 0 || sy < 0)) { setShapePos(el, Math.round(pos.left + (sx < 0 ? w0 - w : 0)), Math.round(pos.top + (sy < 0 ? h0 - h : 0))); m.moved(s); }
+    if (pos && el && (sx < 0 || sy < 0 || a)) {
+      // The opposite side stays put: the centre moves half the growth along the shape's axes.
+      const dw = w - w0, dh = h - h0, c = turnPt((sx * dw) / 2, (sy * dh) / 2, a);
+      setShapePos(el, Math.round(pos.left + c.x - dw / 2), Math.round(pos.top + c.y - dh / 2));
+      m.moved(s);
+    }
     layout();
     place();
   };
   const resized = (s: HTMLElement, dir: Dir) => {
     markShapeDirty(s, "look");
-    if (floating(s) && (dir.includes("n") || dir.includes("w"))) markShapeDirty(s, "pos");
+    if (floating(s) && (dir.includes("n") || dir.includes("w") || turnOf(s))) markShapeDirty(s, "pos");
     mark();
     sync();
   };
@@ -522,7 +532,7 @@ export function setupShapeEdit(deps: ShapeEditDeps) {
       e.stopPropagation();
       const k = e.shiftKey ? 10 : 1;
       const { w0, h0, pos } = startOf(shape);
-      resizeBy(shape, dir, e.key === "ArrowLeft" ? -k : e.key === "ArrowRight" ? k : 0, e.key === "ArrowUp" ? -k : e.key === "ArrowDown" ? k : 0, w0, h0, pos, false);
+      resizeBy(shape, dir, e.key === "ArrowLeft" ? -k : e.key === "ArrowRight" ? k : 0, e.key === "ArrowUp" ? -k : e.key === "ArrowDown" ? k : 0, w0, h0, pos, false, true);
       resized(shape, dir);
     });
     h.addEventListener("pointerdown", (e) => {
@@ -555,11 +565,16 @@ export function setupShapeEdit(deps: ShapeEditDeps) {
     const dirs = new Set(shape ? dirsFor(shape) : []);
     const box = shape ? (shape.querySelector<HTMLElement>(":scope > .odt-shape-box, :scope > .docx-shape-box") ?? shape) : null;
     const r = box?.getBoundingClientRect(), wr = wrap.getBoundingClientRect();
+    // The layout size times the zoom; a turned box's bounds are wider than the box itself.
+    const sz = (shape && sizeOf(shape)) || { w: 0, h: 0 }, a = shape ? turnOf(shape) : 0, z = zoom();
+    if (r && !a && sz.w * z === 0) { sz.w = r.width / z; sz.h = r.height / z; }
     for (const [dir, h] of resizeEls) {
       h.hidden = !dirs.has(dir) || !r;
       if (h.hidden || !r) continue;
-      const x = dir.includes("w") ? r.left : dir.includes("e") ? r.right : (r.left + r.right) / 2;
-      const y = dir.includes("n") ? r.top : dir.includes("s") ? r.bottom : (r.top + r.bottom) / 2;
+      // From the centre, along the shape's own (turned) axes.
+      const sx = dir.includes("e") ? 1 : dir.includes("w") ? -1 : 0, sy = dir.includes("s") ? 1 : dir.includes("n") ? -1 : 0;
+      const p = turnPt((sx * sz.w * z) / 2, (sy * sz.h * z) / 2, a);
+      const x = (r.left + r.right) / 2 + p.x, y = (r.top + r.bottom) / 2 + p.y;
       h.style.left = `${x - wr.left}px`;
       h.style.top = `${y - wr.top}px`;
     }
