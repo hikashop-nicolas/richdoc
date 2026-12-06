@@ -69,7 +69,7 @@ interface Para {
   spaceAfterTw?: number; // space below the paragraph (twips) -> sprmPDyaAfter
   endChar?: number; // paragraph terminator (0x0D normally, 0x07 for table cells/rows)
   // depth: nesting level (1 = top table); a nested cell/row ends on 0x0D with the inner flags.
-  table?: { cell?: boolean; ttp?: boolean; cols?: number; shd?: (number | null)[]; header?: boolean; depth?: number; width?: number };
+  table?: { cell?: boolean; ttp?: boolean; cols?: number; shd?: (number | null)[]; header?: boolean; depth?: number; width?: number; tc?: TcLayout[] };
   noteBoundary?: SubKind; // first para of a note/comment (or its subdoc's trailing mark)
   hddStory?: number; // first paragraph of header/footer story slot 0..5 (even/odd/first)
   boxStory?: { part: 0 | 1; k: number }; // first paragraph of text box story k (k = count: the closing mark); part 1 = headers
@@ -443,7 +443,8 @@ function emitToc(el: HTMLElement, paras: Para[]): void {
 
 const CELL_BLOCKS = new Set(["p", "div", "h1", "h2", "h3", "h4", "h5", "h6", "li", "blockquote", "pre"]);
 /** A cell's paragraphs: one per block it holds, the last ending in the cell mark. */
-function cellParas(td: Element, depth = 1, width = 8640): Para[] {
+function cellParas(cellEl: Element, depth = 1, width = 8640): Para[] {
+  const td = cellEl.querySelector(":scope > .docx-cell") ?? cellEl; // an editor table's cell body
   const F: Fmt = { b: false, i: false, u: false, strike: false };
   const end = depth > 1 ? undefined : 0x07; // a nested cell ends on a paragraph mark
   const blocks: Element[] = [];
@@ -467,7 +468,7 @@ function cellParas(td: Element, depth = 1, width = 8640): Para[] {
   for (const b of blocks) {
     if (b.tagName === "TABLE") {
       const from = out.length;
-      for (const tr of Array.from(b.querySelectorAll(":scope > tr, :scope > tbody > tr, :scope > thead > tr"))) out.push(...rowParas(tr, depth + 1, false, width - 216));
+      out.push(...tableParas(b, depth + 1, width - 216));
       const tp = b.getAttribute("data-doc-tpos");
       if (tp) for (let k = from; k < out.length; k++) if (out[k]!.table?.ttp && out[k]!.table!.depth === depth + 1) out[k]!.frame = Uint8Array.from(atob(tp), (ch) => ch.charCodeAt(0));
       continue;
@@ -497,25 +498,86 @@ function cellParas(td: Element, depth = 1, width = 8640): Para[] {
   return out;
 }
 
-/** A row's paragraphs: each cell's, then the row-end mark carrying the row's geometry. */
-function rowParas(tr: Element, depth: number, header?: boolean, width = 8640): Para[] {
-  const cells = Array.from(tr.children).filter((c) => /^t[dh]$/.test(c.tagName.toLowerCase()));
-  const shd: (number | null)[] = [];
+/** One cell of a written row: its edges (twips), vertical merge (0, 1 = continues the cell
+    above, 3 = starts a merge) and vertical alignment (0 top, 1 middle, 2 bottom). */
+interface TcLayout { l: number; r: number; vm: number; va: number }
+
+const rowCellsOf = (tr: Element): Element[] => Array.from(tr.children).filter((c) => /^t[dh]$/.test(c.tagName.toLowerCase()));
+const tableRowsOf = (t: Element): Element[] => Array.from(t.querySelectorAll(":scope > tr, :scope > tbody > tr, :scope > thead > tr"));
+
+/** A table's paragraphs, row by row. Cells sit on one grid: a colspan spans grid columns and
+    a rowspan writes the cell as the start of a vertical merge and continuation cells below. */
+function tableParas(table: Element, depth: number, width = 8640): Para[] {
+  const rows = tableRowsOf(table);
+  const span = (td: Element, a: string): number => Math.max(1, Number(td.getAttribute(a)) || 1);
+  // Grid columns: where every cell starts, with rowspans from rows above taken into account.
+  const taken: number[][] = rows.map(() => []);
+  const place = rows.map((tr, r) => {
+    let c = 0;
+    return rowCellsOf(tr).map((td) => {
+      while (taken[r]!.includes(c)) c++;
+      const cs = span(td, "colspan"), rs = span(td, "rowspan");
+      for (let dr = 1; dr < rs && r + dr < rows.length; dr++) for (let k = 0; k < cs; k++) taken[r + dr]!.push(c + k);
+      const at = { col: c, cs, rs };
+      c += cs;
+      return at;
+    });
+  });
+  const cols = Math.max(1, ...place.map((row, r) => Math.max(0, ...row.map((p) => p.col + p.cs), ...taken[r]!.map((k) => k + 1))));
+  // Edges: the source's own grid when it still fits, else the width shared out evenly.
+  const src = (table.getAttribute("data-doc-grid") ?? "").split(",").map(Number).filter((n) => Number.isFinite(n));
+  const edges = src.length === cols + 1 && !table.querySelector(":scope > colgroup") ? src
+    : colgroupEdges(table, cols) ?? Array.from({ length: cols + 1 }, (_, k) => Math.round((k * width) / cols));
   const out: Para[] = [];
-  for (const td of cells) {
-    out.push(...cellParas(td, depth, Math.round(width / cells.length)));
-    const bg = (td as HTMLElement).style.backgroundColor || (td.getAttribute("style")?.match(/background(?:-color)?:\s*([^;]+)/i)?.[1] ?? "");
-    shd.push(bg ? (parseColor(bg) ?? null) : null);
-  }
-  out.push({ align: 0, runs: [], istd: 0, endChar: depth > 1 ? undefined : 0x07, table: { ttp: true, cols: cells.length, shd: shd.some((c) => c != null) ? shd : undefined, header: header || undefined, depth, width } });
+  const open = new Map<number, { cs: number; left: number }>(); // grid column -> rows a merge still covers
+  rows.forEach((tr, r) => {
+    const cells = rowCellsOf(tr);
+    const tc: TcLayout[] = [];
+    const shd: (number | null)[] = [];
+    const cont = (c: number): void => {
+      const o = open.get(c)!;
+      out.push({ align: 0, runs: [], istd: 0, endChar: depth > 1 ? undefined : 0x07, table: { cell: true, depth } });
+      tc.push({ l: edges[c]!, r: edges[c + o.cs]!, vm: 1, va: 0 });
+      shd.push(null);
+      if (--o.left <= 0) open.delete(c);
+    };
+    let k = 0;
+    for (let c = 0; c < cols;) {
+      if (open.has(c)) { const cs = open.get(c)!.cs; cont(c); c += cs; continue; }
+      const td = cells[k], p = place[r]![k];
+      if (!td || !p) break;
+      while (c < p.col) { if (open.has(c)) { const cs = open.get(c)!.cs; cont(c); c += cs; } else c++; }
+      k++;
+      out.push(...cellParas(td, depth, Math.max(1, edges[p.col + p.cs]! - edges[p.col]!)));
+      const el = td as HTMLElement;
+      const bg = el.style.backgroundColor || (td.getAttribute("style")?.match(/background(?:-color)?:\s*([^;]+)/i)?.[1] ?? "");
+      shd.push(bg && !/transparent/i.test(bg) ? (parseColor(bg) ?? null) : null);
+      const va = el.style.verticalAlign;
+      tc.push({ l: edges[p.col]!, r: edges[p.col + p.cs]!, vm: p.rs > 1 ? 3 : 0, va: va === "middle" ? 1 : va === "bottom" ? 2 : 0 });
+      if (p.rs > 1) open.set(p.col, { cs: p.cs, left: p.rs - 1 });
+      c = p.col + p.cs;
+    }
+    const header = tr.parentElement?.tagName.toLowerCase() === "thead";
+    out.push({ align: 0, runs: [], istd: 0, endChar: depth > 1 ? undefined : 0x07, table: { ttp: true, cols: tc.length, shd: shd.some((c) => c != null) ? shd : undefined, header: header || undefined, depth, width, tc } });
+  });
   return out;
+}
+
+/** Grid edges from a resized table's <colgroup> (px widths), or null. */
+function colgroupEdges(table: Element, cols: number): number[] | null {
+  const cg = table.querySelector(":scope > colgroup");
+  const w = cg ? Array.from(cg.children).map((c) => parseFloat((c as HTMLElement).style.width) || 0) : [];
+  if (w.length !== cols || w.some((x) => x <= 0)) return null;
+  const edges = [0];
+  for (const x of w) edges.push(edges[edges.length - 1]! + Math.round(x * 15)); // px -> twips
+  return edges;
 }
 
 function parseHtml(bodyHtml: string, txbx = false): Para[] {
   const doc = new DOMParser().parseFromString(`<body>${bodyHtml}</body>`, "text/html");
   const paras: Para[] = [];
   const blockTags = new Set(["p", "h1", "h2", "h3", "h4", "h5", "h6", "li", "div", "blockquote", "pre"]);
-  const walk = (el: Element, list: { ordered: boolean; depth: number } | null, inHead = false): void => {
+  const walk = (el: Element, list: { ordered: boolean; depth: number } | null): void => {
     for (const child of Array.from(el.children)) {
       const tag = child.tagName.toLowerCase();
       if (child.classList.contains("docx-field-toc")) emitToc(child as HTMLElement, paras);
@@ -525,7 +587,7 @@ function parseHtml(bodyHtml: string, txbx = false): Para[] {
         // A table in a positioned frame: every paragraph of it carries the frame. A floating
         // table: its row marks carry the position.
         const from = paras.length;
-        walk(child, list);
+        paras.push(...tableParas(child, 1));
         const bytes = (a: string) => { const v = child.getAttribute(a); return v ? Uint8Array.from(atob(v), (ch) => ch.charCodeAt(0)) : undefined; };
         const frame = bytes("data-doc-frame"), tpos = bytes("data-doc-tpos");
         for (let k = from; k < paras.length; k++) {
@@ -534,9 +596,7 @@ function parseHtml(bodyHtml: string, txbx = false): Para[] {
           if (tpos && q.table?.ttp && (q.table.depth ?? 1) === 1) q.frame = q.frame ? Uint8Array.from([...q.frame, ...tpos]) : tpos;
         }
       }
-      else if (tag === "table" || tag === "tbody") walk(child, list);
-      else if (tag === "thead") walk(child, list, true);
-      else if (tag === "tr") paras.push(...rowParas(child, 1, inHead));
+      else if (tag === "table") paras.push(...tableParas(child, 1));
       else if (txbx && groupTaken.has(child)) continue;
       else if (txbx && tag === "div" && child.classList.contains("docx-textbox") && child.getAttribute("data-doc-shape") && txbxStories(child)) {
         // A text box read with its shape: anchored at the end of the paragraph before it, its
@@ -722,7 +782,7 @@ function papxGrpprl(p: Para, textTw = 8640): Uint8Array {
   if (p.table?.ttp) {
     if (depth === 1) add(0x2417, (b) => b.u8(1)); // sprmPFTtp
     if (p.table.header) add(0x3404, (b) => b.u8(1)); // sprmTFTableHeader: repeats each page
-    const operand = buildTDef(p.table.cols || 1, p.table.width);
+    const operand = buildTDef(p.table.tc ?? evenCells(p.table.cols || 1, p.table.width));
     add(0xd608, (b) => { // sprmTDefTable (2-byte length prefix)
       b.u16(operand.length + 1); // Word counts one more than the operand it writes
       b.bytes(operand);
@@ -757,15 +817,20 @@ function buildTableShd(shd: (number | null)[], cols: number): Uint8Array {
   return b.done();
 }
 
-// sprmTDefTable operand: itcMac + rgdxaCenter (column boundaries, twips) + a TC80 per
-// column (single-line borders), spanning a 6" (8640-twip) table width, or a nested table's cell.
-function buildTDef(cols: number, total = 8640): Uint8Array {
+const evenCells = (cols: number, total = 8640): TcLayout[] =>
+  Array.from({ length: cols }, (_, i) => ({ l: Math.round((i * total) / cols), r: Math.round(((i + 1) * total) / cols), vm: 0, va: 0 }));
+
+// sprmTDefTable operand: itcMac + rgdxaCenter (cell edges, twips) + a TC80 per cell
+// (single-line borders). TCGRF: vertMerge in bits 5-6, vertAlign in bits 7-8, ftsWidth 3 (twips).
+function buildTDef(cells: TcLayout[]): Uint8Array {
   const b = new Buf();
+  const cols = cells.length;
   b.u8(cols); // itcMac
-  for (let i = 0; i <= cols; i++) b.u16(Math.round((i * total) / cols)); // rgdxaCenter
+  for (let i = 0; i <= cols; i++) b.u16((i < cols ? cells[i]!.l : cells[cols - 1]!.r) & 0xffff); // rgdxaCenter
   for (let i = 0; i < cols; i++) {
-    b.u16(0x0680); // TC80 grfcotc
-    b.u16(0); // wWidth
+    const c = cells[i]!;
+    b.u16((3 << 9) | ((c.va & 3) << 7) | ((c.vm & 3) << 5)); // TC80 grfcotc
+    b.u16(Math.max(0, c.r - c.l)); // wWidth
     for (let brc = 0; brc < 4; brc++) {
       b.u8(0x08); // dptLineWidth
       b.u8(0x01); // brcType single
