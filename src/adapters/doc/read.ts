@@ -1607,6 +1607,7 @@ function buildHtml(
   drawShape: (raw: Uint8Array, cp: number) => string | null = (raw) => docShapeSvg(raw),
 ): string {
   let inShapeResult = false; // in a SHAPE field's result: its 0x01 fallback picture shows the drawing
+  let shapeBoxShown = false; // ...unless the drawing was a text box, kept as one
   const blocks: Block[] = [];
   // An embedded OLE object (EMBED field whose separator is marked fOle2): its preview PICFs.
   let pendingOle: PendingOle | null = null;
@@ -1878,6 +1879,7 @@ function buildHtml(
       const kind = fieldKind(instr);
       flushRun();
       inShapeResult = /^\s*SHAPE\b/i.test(instr);
+      shapeBoxShown = false;
       const sepProps = lookup(charSpans, cpToFc(cp));
       if (sepProps?.ole && sepProps.picOffset !== undefined && /^\s*EMBED\b/i.test(instr)) {
         pendingOle = { instr, id: sepProps.picOffset >>> 0, pics: [] };
@@ -1913,6 +1915,7 @@ function buildHtml(
     }
     if (c === FIELD_END) {
       inShapeResult = false;
+      shapeBoxShown = false;
       if (pendingOle && !inInstr) {
         flushRun();
         runHtml += emitOle(pendingOle);
@@ -2025,7 +2028,7 @@ function buildHtml(
     if (c === 0x01) {
       // A picture placeholder: its CHPX carries the Data-stream offset of the image.
       const pp = lookup(charSpans, cpToFc(cp));
-      const off = pp?.fData ? undefined : pp?.picOffset;
+      const off = pp?.fData || shapeBoxShown ? undefined : pp?.picOffset;
       if (off !== undefined) {
         const img = imageAt(off);
         if (img) { flushRun(); runHtml += img; }
@@ -2062,6 +2065,7 @@ function buildHtml(
         // shape on the first of its boxes, with how many follow.
         const stories = shape.txids.map((t) => (t >>> 16) - 1).filter((k) => k >= 0 && k < textboxes.length && !usedBoxes.has(k));
         const whole = !!shape.raw && stories.length === shape.txids.length;
+        if (inShapeResult && stories.length) shapeBoxShown = true;
         stories.forEach((k, i) => {
           const div = boxDiv(k, whole && i === 0 ? shape.raw : undefined, inShapeField(cp));
           pendingTextboxes.push(whole && i === 0 && !shape.txid ? div.replace('<div class="docx-textbox"', `<div class="docx-textbox" data-doc-group="${stories.length}"`) : div);

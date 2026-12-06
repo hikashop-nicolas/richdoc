@@ -497,6 +497,43 @@ describe("doc write -> read round trip", () => {
     expect(g).toMatch(/<div class="docx-textbox" data-doc-group="2" data-doc-shape="[^"]+"><p>ONE<\/p><\/div><div class="docx-textbox"><p>TWO<\/p><\/div>/);
   });
 
+  it("shows an inline text box once, not again as its SHAPE field's fallback picture", () => {
+    const bytes = gunzipSync(Uint8Array.from(atob(TEXTBOX_DOC_GZ_B64), (c) => c.charCodeAt(0)));
+    const raw = /data-doc-shape="([^"]+)"/.exec(docToParts(bytes).body)![1];
+    const png = "iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAYAAADED76LAAAAFElEQVR42mP8z8BQz0AEYBxVSF+FAP5FDvcfRYWgAAAAAElFTkSuQmCC";
+    const html = `<p>x<img src="data:image/png;base64,${png}" style="width:16px;height:16px"></p><div class="docx-textbox" data-doc-inline="1" data-doc-shape="${raw}"><p>BOX</p></div>`;
+    const s = readCfb(htmlToDoc(html));
+    const wd = s.get("WordDocument")!.slice();
+    const fib = parseFib(wd);
+    const table = s.get(fib.tableStream)!.slice();
+    // Move the picture character to the end of the SHAPE field result, its run and the anchor with it.
+    const spa = fib.fc(FC.plcfspaMom);
+    const sdv = new DataView(table.buffer, spa.fc, spa.lcb);
+    sdv.setUint32(0, sdv.getUint32(0, true) - 1, true);
+    const t = new TextDecoder("utf-16le").decode(wd);
+    const fcB = t.indexOf("x\x01\x13") * 2 + 2, fcG = t.indexOf("\x08\x15", fcB / 2) * 2 + 2;
+    wd.copyWithin(fcB, fcB + 2, fcG); wd[fcG - 2] = 0x01; wd[fcG - 1] = 0;
+    const { fc, lcb } = fib.fc(FC.plcfBteChpx);
+    const n = (lcb - 4) / 8, bt = new DataView(table.buffer, table.byteOffset + fc, lcb);
+    for (let k = 0; k < n; k++) {
+      const p = bt.getUint32((n + 1) * 4 + k * 4, true) * 512, dv = new DataView(wd.buffer, p, 512), crun = wd[p + 511]!;
+      const runs = [...Array(crun).keys()];
+      const at = runs.find((r) => dv.getUint32(r * 4, true) === fcB);
+      if (at === undefined) continue;
+      const end = runs.find((r) => dv.getUint32(r * 4, true) === fcG)!;
+      const rgb = (r: number) => p + (crun + 1) * 4 + r;
+      const first = wd[rgb(at)]!;
+      for (let r = at; r < end - 1; r++) wd[rgb(r)] = wd[rgb(r + 1)]!;
+      wd[rgb(end - 1)] = first;
+      for (let r = at + 1; r < end; r++) dv.setUint32(r * 4, dv.getUint32(r * 4, true) - 2, true);
+      dv.setUint32(at * 4, fcB, true);
+    }
+    const out = writeCfb([...s].map(([name, data]) => ({ name, data: name === "WordDocument" ? wd : name === fib.tableStream ? table : data })));
+    const read = docToParts(out).body;
+    expect(read).toMatch(/<div class="docx-textbox"[^>]*data-doc-inline="1"[^>]*><p>BOX<\/p>/);
+    expect(read).not.toContain("<img");
+  });
+
   it("keeps floating tables, in the body and inside a cell, and framed header paragraphs", () => {
     const tp = btoa(String.fromCharCode(0x0d, 0x36, 0x60, 0x0e, 0x94, 0xb4, 0x00));
     const fr = btoa(String.fromCharCode(0x1b, 0x26, 0x20, 0x18, 0x84, 0x15, 0x00));
