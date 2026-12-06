@@ -115,6 +115,7 @@ const ico = (body: string) => `<svg width="16" height="16" viewBox="0 0 16 16" f
 export const INSERT_ICONS = {
   endnote: ico('<path d="M3 2.5h7l3 3v8H3z"/><path d="M5.5 10.5h5M5.5 12.5h3"/>'),
   chart: '<svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><rect x="2" y="8" width="3" height="6" rx=".5"/><rect x="6.5" y="4" width="3" height="10" rx=".5"/><rect x="11" y="6" width="3" height="8" rx=".5"/></svg>',
+  textbox: ico('<rect x="1.5" y="2.5" width="13" height="11" rx="1"/><path d="M5 6h6M8 6v5"/>'),
   shape: ico('<rect x="1.5" y="1.5" width="8" height="6" rx="1"/><circle cx="10.5" cy="10.5" r="4"/>'),
   hr: ico('<path d="M1.5 8h13"/><path d="M3 4.5h6M3 11.5h8" stroke-opacity=".5"/>'),
   section: ico('<path d="M2 7h12M2 9h12" stroke-dasharray="2 1.5"/><path d="M3 2.5h10v2.5M3 13.5h10V11"/>'),

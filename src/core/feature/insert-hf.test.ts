@@ -112,6 +112,37 @@ describe("Insert menu", () => {
   }
 });
 
+describe("Insert menu shapes", () => {
+  for (const f of FORMATS) {
+    it(`inserts a text box and a shape that save in ${f.name}`, async () => {
+      const m = mount(f);
+      // The odt adapter keeps text boxes as they are but cannot make one.
+      const boxes = f.name === "odt" ? 0 : 1;
+      expect(!!m.entry("Text box")).toBe(boxes === 1);
+      m.caretInBody();
+      if (boxes) {
+        m.entry("Text box")!.click();
+        const box = m.doc.querySelector<HTMLElement>(".docx-shape .docx-shape-body");
+        expect(box, "a text box in the body").toBeTruthy();
+        box!.textContent = "Boxed";
+        box!.dispatchEvent(new Event("input", { bubbles: true }));
+        m.caretInBody();
+      }
+      m.entry("Shape")!.click();
+      const panel = m.host.querySelector<HTMLElement>(".docxedit-shape-gallery, .docxedit-menu:not(.docxedit-insert-menu):not([hidden])")!;
+      expect(panel.hidden).toBe(false);
+      expect(Array.from(panel.querySelectorAll("button")).some((b) => /text box/i.test(b.getAttribute("aria-label") ?? b.textContent ?? ""))).toBe(false);
+      panel.querySelector<HTMLButtonElement>("button")!.click();
+      const shapes = ".docx-shape, .odt-shape";
+      expect(m.doc.querySelectorAll(shapes).length).toBe(boxes + 1);
+      const out = new DOMParser().parseFromString((await m.saved()).body, "text/html");
+      expect(out.querySelectorAll(shapes).length).toBe(boxes + 1);
+      if (boxes) expect(out.body.textContent).toContain("Boxed");
+      m.done();
+    });
+  }
+});
+
 describe("header/footer bar", () => {
   for (const f of FORMATS) {
     it(`shows while editing a header, inserts page numbers and closes in ${f.name}`, async () => {

@@ -852,7 +852,8 @@ export function setupToolbar(deps: ToolbarDeps) {
     restoreSel();
     insertShape?.(kind);
   };
-  const basics = shapeGallery ? (shapeTextBox ? ([["textbox", t("shapeTextBox")]] as const) : []) : ([["textbox", t("shapeTextBox")], ["rect", t("shapeRect")], ["roundRect", t("shapeRoundRect")], ["ellipse", t("shapeEllipse")]] as const);
+  // The text box has its own Insert entry, so the shape panel leaves it out.
+  const basics = shapeGallery ? [] : ([["rect", t("shapeRect")], ["roundRect", t("shapeRoundRect")], ["ellipse", t("shapeEllipse")]] as const);
   for (const [kind, label] of basics) {
     const b = document.createElement("button");
     b.type = "button";
@@ -1230,7 +1231,7 @@ export function setupToolbar(deps: ToolbarDeps) {
         caps.tables && [tableIcon, t("insTable"), () => { openBelow(tablePicker); highlight(-1, -1); }],
         insertChart && [I.chart, t("insChart"), () => { restoreSel(); insertChart(); }],
         equation && [equationIcon, t("insEquation"), () => equation.openDialog()],
-        // Shapes and text boxes come from the format's shape hooks (none for .doc yet).
+        insertShape && shapeTextBox && [I.textbox, t("insTextBox"), () => insertShape("textbox")],
         insertShape && [I.shape, t("insShape"), () => { buildGallery(); openBelow(shapesMenu); }],
         [I.hr, t("insHr"), insertHr],
       ]],
