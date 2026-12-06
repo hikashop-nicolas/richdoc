@@ -77,7 +77,7 @@ describe("undo/redo history", () => {
     r.collapse(false);
     sel.removeAllRanges();
     sel.addRange(r);
-    const open = [...host.querySelectorAll("button")].find((b) => b.title === "Insert special character") as HTMLButtonElement;
+    const open = [...host.querySelectorAll(".docxedit-insert-item")].find((b) => b.getAttribute("aria-label") === "Special character") as HTMLButtonElement;
     open.click();
     ([...host.querySelectorAll(".docxedit-symbol")].find((b) => b.textContent === "→") as HTMLButtonElement).click();
     open.click();

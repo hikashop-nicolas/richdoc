@@ -19,6 +19,7 @@ import { setupOutline } from "./feature/outline";
 import { setupFindReplace } from "./feature/find-replace";
 import { setupAssist } from "./feature/assist";
 import { setupFields } from "./feature/fields";
+import { setupHFBar } from "./feature/hf-bar";
 import { setupHistory } from "./feature/history";
 import { setupPaste } from "./feature/paste";
 import { BID, assignBlockIds, blockSnapshot, changedBlocks, stripBlockIds, topLevelBlocks } from "./feature/block-ids";
@@ -294,6 +295,9 @@ export function createRichEditor(container: HTMLElement, adapter: Adapter, optio
   // A band counts as empty when it has no text and no image, so an abandoned new one
   // (created by a double-click but never typed in) is dropped instead of being saved.
   // a field (a page number shows no text until laid out) or an object still makes a band
+  // Bands emptied with the header/footer bar's Remove: saved empty, so the file's own part is cleared.
+  const removedBands = new WeakSet<HTMLElement>();
+  const removedDefault = new Set<"header" | "footer">();
   const isBandEmpty = (el: HTMLElement): boolean => !el.textContent?.trim() && !el.querySelector("img, .docx-field, .doc-pic, .doc-shape, .doc-ole, .docx-textbox");
 
   // Paginated view: one continuous editable body (doc) on top of a layer of page-card
@@ -585,6 +589,44 @@ export function createRichEditor(container: HTMLElement, adapter: Adapter, optio
     mark();
     reflow();
   };
+  // Back to the body from a band (pages are not re-laid while a band is being edited).
+  const leaveBand = () => {
+    (document.activeElement as HTMLElement | null)?.closest?.(".docxedit-hf-clone") && (document.activeElement as HTMLElement).blur();
+    editingBand = null;
+    activeEl = doc;
+    doc.focus();
+  };
+  const hfBar = caps.headerFooter ? setupHFBar({
+    wrap, hflayer,
+    editing: (clone) => {
+      const info = cloneInfo.get(clone);
+      if (!info) return null;
+      const b = info.boundaryEl;
+      const attr = `data-rdoc-sec${info.role}key`;
+      return { clone, src: info.src, role: info.role, link: b ? { linked: !b.getAttribute(attr), toggle: () => toggleSectionBand(b, info.role) } : undefined };
+    },
+    variant: (v) => !!(v === "first" ? geometry.titlePage : geometry.evenOdd),
+    toggleVariant: (v, on) => toggleHFVariant(v, on),
+    remove: (e) => {
+      // The document's own header/footer goes; a first/even or section band is emptied.
+      if (e.src === header || e.src === footer) {
+        removedDefault.add(e.src === header ? "header" : "footer");
+        // The same band also read as the first section's own (odt's default master): empty it too.
+        for (const { el } of secBands.values()) if (el.innerHTML === e.src.innerHTML) { el.innerHTML = "<p><br></p>"; removedBands.add(el); }
+        if (e.src === header) header = null; else footer = null;
+        e.src.remove();
+      } else {
+        e.src.innerHTML = "<p><br></p>";
+        e.clone.innerHTML = "<p><br></p>";
+        removedBands.add(e.src);
+      }
+      delete e.src.dataset.pending;
+      mark();
+      leaveBand();
+      reflow();
+    },
+    close: () => leaveBand(),
+  }) : null;
   const { applyZoom, effectiveZoom, setZoom, zoomSlider, zoomLabel, pageSetupBtn, sectionBreakBtn, teardown: teardownPageView } = setupPageView({
     page, pagebox, canvas, leftSpacer, rightArea, scroll, geometry, options, caps,
     getVertical: () => isVertical(),
@@ -834,12 +876,14 @@ export function createRichEditor(container: HTMLElement, adapter: Adapter, optio
   // Editable clone of a header/footer band, positioned by posCss (top/left/right/width). Clicking
   // it places the caret natively; edits sync into the canonical band (the save source); on blur the
   // pages re-clone. Shared by horizontal and vertical pagination.
-  const mkClone = (src: HTMLElement, posCss: string): HTMLElement => {
+  const cloneInfo = new WeakMap<HTMLElement, { src: HTMLElement; role: "header" | "footer"; boundaryEl?: HTMLElement }>();
+  const mkClone = (src: HTMLElement, posCss: string, role: "header" | "footer", boundaryEl?: HTMLElement): HTMLElement => {
     const c = src.cloneNode(true) as HTMLElement;
+    cloneInfo.set(c, { src, role, boundaryEl });
     c.removeAttribute("role");
     c.removeAttribute("aria-label");
     c.classList.add("docxedit-hf-clone");
-    c.contentEditable = "true";
+    c.setAttribute("contenteditable", "true");
     c.spellcheck = false;
     c.style.cssText = posCss;
     c.title = t("editHeaderFooter");
@@ -906,9 +950,9 @@ export function createRichEditor(container: HTMLElement, adapter: Adapter, optio
   // the given positioning. Shared by every paginate path so first/even variants render everywhere.
   const cloneHF = (p: number, total: number, headerCss: string, footerCss: string): void => {
     const hSrc = pickHF("header", p);
-    if (hSrc) { const hc = mkClone(hSrc, headerCss); setCloneFields(hc, p + 1, total); hflayer.appendChild(hc); }
+    if (hSrc) { const hc = mkClone(hSrc, headerCss, "header"); setCloneFields(hc, p + 1, total); hflayer.appendChild(hc); }
     const fSrc = pickHF("footer", p);
-    if (fSrc) { const fc = mkClone(fSrc, footerCss); setCloneFields(fc, p + 1, total); hflayer.appendChild(fc); }
+    if (fSrc) { const fc = mkClone(fSrc, footerCss, "footer"); setCloneFields(fc, p + 1, total); hflayer.appendChild(fc); }
   };
   // Computed-field decoration (page numbers, caption sequences, cross-refs, TOC) is its own module.
   const { decorateFields } = setupFields({ doc, scheduleReflow: () => scheduleReflow(), formatPage });
@@ -1500,14 +1544,14 @@ export function createRichEditor(container: HTMLElement, adapter: Adapter, optio
       const fSrc = footerEl === footer ? pickHF("footer", i) : footerEl;
       if (hSrc && !isBandEmpty(hSrc)) {
         const top = dy + box.offsetTop + g.mt;
-        const hc = mkClone(hSrc, `top:${top}px;left:${left}px;width:${cw}px`);
+        const hc = mkClone(hSrc, `top:${top}px;left:${left}px;width:${cw}px`, "header", boundaryEl ?? undefined);
         setCloneFields(hc, i + 1, total);
         hflayer.appendChild(hc);
         if (boundaryEl) hflayer.appendChild(mkLinkChip("header", boundaryEl, `top:${top}px;left:${left + cw - 18}px`));
       }
       if (fSrc && !isBandEmpty(fSrc)) {
         const top = dy + box.offsetTop + g.h - g.mb - fH;
-        const fc = mkClone(fSrc, `top:${top}px;left:${left}px;width:${cw}px`);
+        const fc = mkClone(fSrc, `top:${top}px;left:${left}px;width:${cw}px`, "footer", boundaryEl ?? undefined);
         setCloneFields(fc, i + 1, total);
         hflayer.appendChild(fc);
         if (boundaryEl) hflayer.appendChild(mkLinkChip("footer", boundaryEl, `top:${top}px;left:${left + cw - 18}px`));
@@ -1959,6 +2003,16 @@ export function createRichEditor(container: HTMLElement, adapter: Adapter, optio
     const sel = `.docxedit-hf-clone.docxedit-${kind}`;
     (hflayer.querySelector(sel) as HTMLElement | null)?.focus();
   };
+  // Insert > Header / Footer: into the first page's band, starting one if there is none.
+  const editBand = (kind: "header" | "footer") => {
+    // Leave a band being edited first: pages are not re-laid while one is.
+    const active = document.activeElement as HTMLElement | null;
+    if (active?.classList.contains("docxedit-hf-clone")) { active.blur(); editingBand = null; }
+    const clone = hflayer.querySelector<HTMLElement>(`.docxedit-hf-clone.docxedit-${kind}`);
+    if (!clone) return createBand(kind);
+    clone.focus();
+    placeCaret(clone, clone.textContent?.length ?? 0);
+  };
   if (paginated && caps.headerFooter) {
     page.addEventListener("dblclick", (e) => {
       if ((e.target as HTMLElement).closest(".docxedit-hf-clone")) return; // editing an existing band
@@ -2148,6 +2202,7 @@ export function createRichEditor(container: HTMLElement, adapter: Adapter, optio
     shapeGallery: adapter.shapes?.gallery ? () => adapter.shapes!.gallery!() : undefined,
     shapeTextBox: !adapter.shapes?.gallery || !!adapter.shapes.textBox,
     insertChart: chartEdit?.insert,
+    editBand: paginated && caps.headerFooter ? (kind) => editBand(kind) : undefined,
   });
   // Find/replace lives at the right end of the top toolbar (its own margin
   // pushes it past the layout-managed items; the overflow logic ignores it).
@@ -2175,6 +2230,10 @@ export function createRichEditor(container: HTMLElement, adapter: Adapter, optio
       const editedParts: { path: string; html: string }[] = [];
       // Use the band's own part path when it came from the file; a band created in-editor
       // has none, so fall back to the "header"/"footer" sentinel the adapters create from.
+      const keep = (b: HTMLElement) => !isBandEmpty(b) || removedBands.has(b);
+      // A removed header/footer from the file is saved empty, so it shows on no page.
+      if (!header && removedDefault.has("header") && parts.headerPath) editedParts.push({ path: parts.headerPath, html: "<p></p>" });
+      if (!footer && removedDefault.has("footer") && parts.footerPath) editedParts.push({ path: parts.footerPath, html: "<p></p>" });
       if (header && !isBandEmpty(header)) editedParts.push({ path: parts.headerPath ?? "header", html: header.innerHTML });
       if (footer && !isBandEmpty(footer)) editedParts.push({ path: parts.footerPath ?? "footer", html: footer.innerHTML });
       // First/even variants: saved whenever their flag is on (toggling off drops them), even when
@@ -2184,7 +2243,7 @@ export function createRichEditor(container: HTMLElement, adapter: Adapter, optio
       if (geometry.titlePage && footerFirst) editedParts.push({ path: parts.footerFirst?.path ?? "footer:first", html: footerFirst.innerHTML });
       if (geometry.evenOdd && headerEven) editedParts.push({ path: parts.headerEven?.path ?? "header:even", html: headerEven.innerHTML });
       if (geometry.evenOdd && footerEven) editedParts.push({ path: parts.footerEven?.path ?? "footer:even", html: footerEven.innerHTML });
-      for (const { el, path } of secBands.values()) if (!isBandEmpty(el)) editedParts.push({ path, html: el.innerHTML }); // distinct per-section bands
+      for (const { el, path } of secBands.values()) if (keep(el)) editedParts.push({ path, html: el.innerHTML }); // distinct per-section bands
       // Footnote / endnote bodies still referenced in the body, in document order.
       const refIds = new Set(Array.from(doc.querySelectorAll(".docx-fnref")).map((r) => noteKey(r.getAttribute("data-fn-kind") === "endnote" ? "endnote" : "footnote", r.getAttribute("data-fn-id") ?? "")));
       const notes: Note[] = [];
@@ -2193,6 +2252,9 @@ export function createRichEditor(container: HTMLElement, adapter: Adapter, optio
       // The page-wide font/size set on the surface (a new document's default) is stored as the
       // document default, so the file opens in the font it was written in.
       const docDefaults = { font: firstFontFamily(doc.style.fontFamily), sizeHalfPt: fontSizeToHalfPt(doc.style.fontSize) };
+      // A removed band's part may also be listed as a section's band: the removal wins.
+      const gone = new Set([removedDefault.has("header") && !header ? parts.headerPath : null, removedDefault.has("footer") && !footer ? parts.footerPath : null].filter(Boolean));
+      if (gone.size) for (let i = editedParts.length - 1; i >= 0; i--) if (gone.has(editedParts[i]!.path) && editedParts[i]!.html !== "<p></p>") editedParts.splice(i, 1);
       return adapter.write(cleanBody(true), editedParts, getEdits(), geometryDirty ? geometry : undefined, newStyles, notes, docDefaults.font || docDefaults.sizeHalfPt ? docDefaults : undefined);
     },
     undo() {
@@ -2315,6 +2377,7 @@ export function createRichEditor(container: HTMLElement, adapter: Adapter, optio
       findReplace.teardown();
       assist?.teardown();
       teardownPageView();
+      hfBar?.teardown();
       wrap.remove();
     },
   };

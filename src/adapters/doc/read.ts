@@ -219,6 +219,8 @@ interface ParaProps {
   ilvl?: number; // sprmPIlvl: list nesting level (0-based)
   pageBreakBefore?: boolean; // sprmPFPageBreakBefore: start this paragraph on a new page
   spaceBeforeTw?: number; // sprmPDyaBefore: space above the paragraph (twips)
+  borders?: Partial<Record<"top" | "left" | "bottom" | "right", string>>; // paragraph borders as CSS
+  brcFull?: Set<string>; // sides set by the full-colour border sprm
   spaceAfterTw?: number; // sprmPDyaAfter: space below the paragraph (twips)
   cellShd?: (string | null)[]; // per-cell background colour (#rrggbb) from sprmTDefTableShd, on a ttp
   tdef?: TDef; // sprmTDefTable: the row's cell boundaries and per-cell merge / vertical alignment
@@ -366,6 +368,20 @@ const FRAME_SPRMS = new Set([0x261b, 0x8418, 0x8419, 0x841a, 0x442b, 0x2423, 0x8
 // A floating table's anchor, position and distance from text (on its row marks).
 const TPOS_SPRMS = new Set([0x360d, 0x940e, 0x940f, 0x9410, 0x9411, 0x941e, 0x941f, 0x3465]);
 
+// Paragraph border sprms come top, left, bottom, right; a border is CSS "<px>px <style> #rrggbb".
+const BRC_SIDE = ["top", "left", "bottom", "right"] as const;
+const BRC_STYLE: Record<number, string> = { 3: "double", 6: "dotted", 7: "dashed", 22: "dashed" };
+const ICO_HEX = ["000000", "000000", "0000ff", "00ffff", "00ff00", "ff00ff", "ff0000", "ffff00", "ffffff", "000080", "008080", "008000", "800080", "800000", "808000", "808080", "c0c0c0"];
+const brcPart = (w: number, type: number, hex: string): string => (type === 0 || type === 0xff || !w ? "none" : `${Math.max(1, Math.round(w / 6))}px ${BRC_STYLE[type] ?? "solid"} #${hex}`);
+function brc80Css(v: Uint8Array): string {
+  return brcPart(v[0] ?? 0, v[1] ?? 0, ICO_HEX[v[2] ?? 0] ?? "000000");
+}
+function brcCss(v: Uint8Array): string {
+  const auto = v[3] === 0xff;
+  const hex = auto ? "000000" : [v[0], v[1], v[2]].map((x) => (x ?? 0).toString(16).padStart(2, "0")).join("");
+  return brcPart(v[4] ?? 0, v[5] ?? 0, hex);
+}
+
 function decodeParaSprms(g: Uint8Array): ParaProps {
   const dv = new DataView(g.buffer, g.byteOffset, g.byteLength);
   const p: ParaProps = {};
@@ -405,6 +421,9 @@ function decodeParaSprms(g: Uint8Array): ParaProps {
     else if (op === 0x2407) p.pageBreakBefore = v[0] !== 0; // sprmPFPageBreakBefore
     else if (op === 0xa413) p.spaceBeforeTw = dv.getUint16(i - len, true); // sprmPDyaBefore
     else if (op === 0xa414) p.spaceAfterTw = dv.getUint16(i - len, true); // sprmPDyaAfter
+    // Paragraph borders: the full-colour form wins over the Word 97 palette form.
+    else if (op >= 0x6424 && op <= 0x6427) { const side = BRC_SIDE[op - 0x6424]!; if (!p.borders?.[side] || !p.brcFull?.has(side)) (p.borders ??= {})[side] = brc80Css(v); }
+    else if (op >= 0xc64e && op <= 0xc651 && v.length >= 8) { const side = BRC_SIDE[op - 0xc64e]!; (p.borders ??= {})[side] = brcCss(v); (p.brcFull ??= new Set()).add(side); }
     // sprmTDefTableShd (and its raw twin 0xd670): per-cell background shading on the row terminator.
     else if ((op === 0xd612 || op === 0xd670) && !p.cellShd) p.cellShd = parseCellShd(v);
   }
@@ -1714,7 +1733,7 @@ function readParts(bytes: Uint8Array): DocParts {
     comments: comments.length ? comments : undefined,
     header: header || undefined,
     footer: footer || undefined,
-    hfExtra: hfExtra ? { ...hfExtra, titlePage: !!sections[0]?.titlePage } : undefined,
+    hfExtra: hfExtra || sections[0]?.titlePage ? { ...(hfExtra ?? {}), titlePage: !!sections[0]?.titlePage } : undefined,
   };
 }
 
@@ -1940,6 +1959,7 @@ function buildHtml(
     else if (al === 3) styles.push("text-align:justify");
     if (pp?.indentTwips && pp.indentTwips > 0) styles.push(`margin-left:${Math.round(pp.indentTwips / 15)}px`);
     if (pp?.spaceBeforeTw) styles.push(`margin-top:${Math.round(pp.spaceBeforeTw / 15)}px`);
+    for (const [side, css] of Object.entries(pp?.borders ?? {})) if (css && css !== "none") styles.push(`border-${side}:${css}`);
     if (pp?.spaceAfterTw) styles.push(`margin-bottom:${Math.round(pp.spaceAfterTw / 15)}px`);
     if (pp?.inTable) {
       // A list paragraph in a cell shows its marker inline and keeps its list for the writer.
@@ -2311,7 +2331,8 @@ function buildHtml(
   }
   if (curText || runHtml || pendingTextboxes.length) flushPara(text.length);
   flushTable();
-  while (blocks.length > 1 && blocks[blocks.length - 1].inner === "<br>" && blocks[blocks.length - 1].tag === "p")
+  // Trailing empty paragraphs go, except a bordered one (a horizontal line).
+  while (blocks.length > 1 && blocks[blocks.length - 1].inner === "<br>" && blocks[blocks.length - 1].tag === "p" && !/border-/.test(blocks[blocks.length - 1].attr))
     blocks.pop();
   // Any textbox whose anchor we could not place (e.g. anchored outside the main story) is
   // appended so its content is never silently dropped.
