@@ -88,4 +88,17 @@ describe("shape type", () => {
     expect(typeBtn((await mount(FLOAT, hooks)).wrap).hidden).toBe(true);
     expect(typeBtn((await mount(FLOAT.replace('data-shape-wrap', 'data-shape-prst="rect" data-shape-wrap'))).wrap).hidden).toBe(true);
   });
+
+  it("offers a text box, and the gallery for a text box, when the format has text boxes", async () => {
+    const withBox: ShapeHooks = { ...hooks, textBox: true };
+    const box = FLOAT.replace("></span></span>", '><span class="docx-shape-body" contenteditable="true"><span class="docx-tb-p">Hi</span></span></span></span>');
+    const { wrap } = await mount(box, withBox);
+    const b = typeBtn(wrap);
+    expect(b.hidden).toBe(false);
+    b.click();
+    const first = wrap.querySelector<HTMLButtonElement>(".rdoc-shape-types .docxedit-shape-gallery-item")!;
+    expect(first.title).toBe("Text box");
+    first.click();
+    expect(typed.at(-1)).toBe("textbox");
+  });
 });

@@ -255,3 +255,31 @@ describe("doc shape text", () => {
     expect(after.textContent).toContain("Rectangle here.");
   });
 });
+
+describe("doc text box and shape", () => {
+  it("turns a shape into a text box and a text box into a shape, and saves each", async () => {
+    const { docShapeHooks } = await import("./shape-hooks");
+    const { after } = edit(bytes, (d) => {
+      const [rect, line] = shapesOf(d);
+      docShapeHooks.retype!(rect!, "textbox");
+      rect!.querySelector(".docx-tb-p")!.textContent = "Now a box";
+      rect!.setAttribute("data-shape-dirty", "look text");
+      docShapeHooks.retype!(line!, "textbox"); // a line made a text box gets a body
+      line!.querySelector(".docx-tb-p")!.textContent = "Was a line";
+      line!.setAttribute("data-shape-dirty", "look text");
+    });
+    const [box, box2] = shapesOf(after);
+    expect([sptOf(box!), box!.hasAttribute("data-shape-prst"), box!.querySelector(".docx-shape-body")!.textContent]).toEqual([202, false, "Now a box"]);
+    expect([sptOf(box2!), box2!.querySelector(".docx-shape-body")!.textContent]).toEqual([202, "Was a line"]);
+    expect(boxOf(box!).style.backgroundColor).toBe("rgb(255, 0, 0)");
+
+    const { after: back } = edit(gunzip(TEXTBOX_DOC_GZ_B64), (d) => {
+      const s = shapesOf(d).find((x) => x.querySelector(".docx-shape-body"))!;
+      docShapeHooks.retype!(s, "ellipse");
+      s.setAttribute("data-shape-dirty", "look");
+    });
+    const e = shapesOf(back).find((x) => x.getAttribute("data-shape-prst") === "ellipse")!;
+    expect(sptOf(e)).toBe(3);
+    expect(e.querySelector(".docx-shape-body")!.textContent!.length).toBeGreaterThan(0);
+  });
+});

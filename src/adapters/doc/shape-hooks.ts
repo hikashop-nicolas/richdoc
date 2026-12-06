@@ -42,6 +42,9 @@ export const docShapeHooks: ShapeHooks = {
     const box = shape.querySelector<HTMLElement>(":scope > .docx-shape-box"), fbox = fresh.querySelector<HTMLElement>(":scope > .docx-shape-box");
     if (!box || !fbox) return;
     box.querySelector(":scope > svg.rdoc-shape-geom")?.remove();
+    // A text box holds text: one made from a line gets a body.
+    const fbody = fbox.querySelector(":scope > .docx-shape-body");
+    if (fbody && !box.querySelector(":scope > .docx-shape-body")) box.appendChild(fbody);
     // Drawn from its outline, or a CSS box (a rectangle, a rounded one, an ellipse).
     if (fbox.hasAttribute("data-geom")) { box.setAttribute("data-geom", ""); box.style.borderRadius = ""; }
     else { box.removeAttribute("data-geom"); box.style.borderRadius = fbox.style.borderRadius; }

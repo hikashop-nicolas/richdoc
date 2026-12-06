@@ -26,6 +26,7 @@ export interface ShapeEditDeps {
 }
 
 const TYPE_ICON = '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" aria-hidden="true"><circle cx="5" cy="5" r="3"/><rect x="8.5" y="8.5" width="5.5" height="5.5" rx=".5"/><path d="M11.25 1.5 14 6H8.5z"/></svg>';
+const TEXTBOX_ICON = '<svg width="28" height="20" viewBox="0 0 28 20" fill="none" stroke="currentColor" aria-hidden="true"><rect x="2.5" y="2.5" width="23" height="15" rx="1"/><path d="M7 7.5h14M7 10.5h14M7 13.5h9"/></svg>';
 const BLOCK_SEL = "[class^='docx-tb-p'], [class^='docx-tb-h'], .docx-tb-li, .docx-tb-div";
 
 /** A new shape's markup: the box (size, look) with an editable text body. */
@@ -231,7 +232,9 @@ export function setupShapeEdit(deps: ShapeEditDeps) {
   typePanel.className = "rdoc-pop-body rdoc-shape-types";
   const buildTypes = () => {
     if (typePanel.childElementCount || !hooks?.gallery) return;
-    for (const g of hooks.gallery()) {
+    // A text box first, when the format has them: a shape turns into one and back.
+    const groups = hooks.textBox ? [{ group: t("shapeTextBox"), items: [{ id: "textbox", label: t("shapeTextBox"), icon: TEXTBOX_ICON }] }, ...hooks.gallery()] : hooks.gallery();
+    for (const g of groups) {
       const head = document.createElement("div");
       head.className = "docxedit-shape-gallery-head";
       head.textContent = g.group;
@@ -607,7 +610,8 @@ export function setupShapeEdit(deps: ShapeEditDeps) {
     move.hidden = !floating(shape) && !wrapped(shape);
     fillBtn.disabled = lineBtn.disabled = !!lk.group && !lk.groupLook;
     sizeBtn.disabled = !!lk.fixedSize;
-    typeBtn.hidden = !hooks?.retype || !hooks.gallery || !shape.hasAttribute("data-shape-prst");
+    const tb = boxOf(shape);
+    typeBtn.hidden = !hooks?.retype || !hooks.gallery || !tb || isGroup(tb) || !(shape.hasAttribute("data-shape-prst") || (hooks.textBox && tb.querySelector(":scope > .docx-shape-body")));
     const w = wrapOf(shape), can = new Set(m.wraps(shape));
     layoutBtn.innerHTML = WRAP_ICONS[w];
     for (const [k, b] of wrapItems) {
