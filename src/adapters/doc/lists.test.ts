@@ -26,7 +26,8 @@ describe("ListNumberer", () => {
   });
 });
 
-// A .doc whose numbered list is lower roman: our writer's numbered LVL, patched to nfc 2.
+// A .doc whose numbered list is lower roman: the first level of the list our writer gives the
+// <ol> (after its shared bulleted and numbered lists), patched to nfc 2.
 function romanListDoc(): Uint8Array {
   const s = readCfb(htmlToDoc("<ol><li>one</li><li>two</li></ol>"));
   const wd = s.get("WordDocument")!;
@@ -35,7 +36,8 @@ function romanListDoc(): Uint8Array {
   const lst = fib.fc(FC.plfLst);
   const lists = parseDocLists(table, lst, fib.fc(FC.plfLfo))!;
   const cLst = lists.lists.length;
-  const numbered = lst.fc + 2 + cLst * 28 + lists.lists[0]!.levels[0]!.raw.length; // after the bullet LVL
+  const lvlBytes = (k: number) => lists.lists[k]!.levels.reduce((n, l) => n + l.raw.length, 0);
+  const numbered = lst.fc + 2 + cLst * 28 + lvlBytes(0) + lvlBytes(1); // the <ol>'s own list
   table[numbered + 4] = 2; // nfc: lower roman
   return writeCfb([...s].map(([name, data]) => ({ name, data: name === fib.tableStream ? table : data })));
 }

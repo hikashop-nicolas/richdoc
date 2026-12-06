@@ -14,6 +14,7 @@ import { setupReferences } from "./references";
 import { setupEquation } from "../equation";
 import { setupSymbols } from "../symbols";
 import { setupFontPicker } from "./font-picker";
+import { LIST_PRESETS, applyListPreset, labelStyledLists, shiftItemLevel, styleNewSublist, type ListPreset } from "../../liststyle";
 import {
   alignIcon, indentIcon, bulletIcon, numberIcon, linkIcon, pbIcon, imgIcon, cmtIcon,
   supIcon, subIcon, lineSpacingIcon, tableIcon, fieldIcon, furiganaIcon, footnoteIcon, bookmarkIcon, xrefIcon, captionIcon, equationIcon, symbolIcon, borderIcon, undoIcon, redoIcon, caret, styleGroupSvg, insertGroupSvg,
@@ -453,8 +454,10 @@ export function setupToolbar(deps: ToolbarDeps) {
     if (!sub || (sub.tagName !== "UL" && sub.tagName !== "OL")) {
       sub = li.ownerDocument.createElement(parentTag);
       prev.appendChild(sub);
+      styleNewSublist(sub);
     }
     sub.appendChild(li);
+    shiftItemLevel(li, 1);
   };
   const outdentLi = (li: HTMLElement) => {
     const parentList = li.parentElement as HTMLElement | null;
@@ -474,6 +477,7 @@ export function setupToolbar(deps: ToolbarDeps) {
     }
     outerList.insertBefore(li, grandLi.nextElementSibling);
     if (!parentList.children.length) parentList.remove();
+    shiftItemLevel(li, -1);
   };
   const adjustIndent = (dir: 1 | -1) => {
     getActiveEl().focus();
@@ -909,10 +913,13 @@ export function setupToolbar(deps: ToolbarDeps) {
 
   // --- Ordered-list numbering: restart / continue / start-at on the list at the caret -------
   const currentOl = (): HTMLOListElement | null => {
-    const n = window.getSelection()?.anchorNode as Node | null;
-    const el = n ? (n.nodeType === 3 ? n.parentElement : (n as Element)) : null;
-    const ol = el?.closest?.("ol") as HTMLOListElement | null;
-    return ol && regions.some((r) => r.contains(ol)) ? ol : null;
+    // The caret, or where it was when the list menu opened (its number field takes focus).
+    for (const n of [window.getSelection()?.anchorNode, listRange?.startContainer]) {
+      const el = n ? (n.nodeType === 3 ? n.parentElement : (n as Element)) : null;
+      const ol = el?.closest?.("ol") as HTMLOListElement | null;
+      if (ol && regions.some((r) => r.contains(ol))) return ol;
+    }
+    return null;
   };
   const setListStart = (ol: HTMLOListElement, start: number): void => {
     if (start > 1) ol.setAttribute("start", String(start));
@@ -934,42 +941,113 @@ export function setupToolbar(deps: ToolbarDeps) {
     const prevCount = Array.from(prev.children).filter((c) => c.tagName === "LI").length;
     setListStart(ol, prevStart + prevCount);
   };
-  const startAtList = () => {
-    const ol = currentOl();
-    if (!ol) return;
-    const v = prompt(t("listStartPrompt"), ol.getAttribute("start") || "1");
-    if (v === null) return;
-    const n = parseInt(v, 10);
-    setListStart(ol, Number.isFinite(n) && n > 0 ? n : 1);
+  // The list menu: bullet, number and multilevel styles, then restart / continue / start at.
+  const currentList = (): HTMLElement | null => {
+    const n = window.getSelection()?.anchorNode as Node | null;
+    const el = n ? (n.nodeType === 3 ? n.parentElement : (n as Element)) : null;
+    const list = el?.closest?.("ul, ol") as HTMLElement | null;
+    return list && regions.some((r) => r.contains(list)) ? list : null;
+  };
+  let listRange: Range | null = null; // the caret when the menu opened: focus moves into the menu
+  const pickStyle = (preset: ListPreset) => {
+    getActiveEl().focus();
+    if (listRange) { const s = window.getSelection(); s?.removeAllRanges(); s?.addRange(listRange); }
+    let list = currentList();
+    if (!list) {
+      // Not in a list yet: make one of the right kind first.
+      document.execCommand(preset.levels[0]!.fmt === "bullet" ? "insertUnorderedList" : "insertOrderedList");
+      list = currentList();
+    }
+    if (!list) return;
+    const sel = window.getSelection();
+    const r = sel && sel.rangeCount ? sel.getRangeAt(0).cloneRange() : null;
+    applyListPreset(list, preset);
+    if (r && sel) { sel.removeAllRanges(); sel.addRange(r); }
+    labelStyledLists(getActiveEl());
+    mark();
+    syncToolbarState();
   };
   const listMenu = document.createElement("div");
-  listMenu.className = "docxedit-menu";
+  listMenu.className = "docxedit-menu docxedit-list-menu";
+  listMenu.setAttribute("role", "dialog");
+  listMenu.setAttribute("aria-label", t("listMenu"));
   listMenu.hidden = true;
-  for (const it of [
-    { label: t("listRestart"), fn: restartList },
-    { label: t("listContinue"), fn: continueList },
-    { label: t("listStartAt"), fn: startAtList },
-  ]) {
+  const closeListMenu = (focusBtn = false) => {
+    listMenu.hidden = true;
+    listNumBtn.setAttribute("aria-expanded", "false");
+    if (focusBtn) listNumBtn.focus();
+  };
+  const menuItem = (label: string, fn: () => void, cls = "docxedit-menu-item", aria?: string): HTMLButtonElement => {
     const b = document.createElement("button");
     b.type = "button";
-    b.className = "docxedit-menu-item";
-    b.textContent = it.label;
+    b.className = cls;
+    b.textContent = label;
+    if (aria) { b.setAttribute("aria-label", aria); b.title = aria; }
     b.addEventListener("mousedown", (e) => e.preventDefault());
     b.addEventListener("click", (e) => {
       e.stopPropagation();
-      it.fn();
-      listMenu.hidden = true;
+      fn();
+      closeListMenu();
     });
-    listMenu.appendChild(b);
+    return b;
+  };
+  for (const [kind, key] of [["bullet", "listBullets"], ["number", "listNumbers"], ["multi", "listMultilevel"]] as const) {
+    const head = document.createElement("div");
+    head.className = "docxedit-list-head";
+    head.textContent = t(key);
+    const grid = document.createElement("div");
+    grid.className = `docxedit-list-grid is-${kind}`;
+    grid.setAttribute("role", "group");
+    grid.setAttribute("aria-label", t(key));
+    for (const p of LIST_PRESETS.filter((x) => x.kind === kind)) grid.appendChild(menuItem(p.label, () => pickStyle(p), "docxedit-list-swatch", `${t(key)}: ${p.label}`));
+    listMenu.append(head, grid);
   }
-  const listNumBtn = iconBtn(numberIcon + caret, t("listNumbering"), () => {});
+  const numHead = document.createElement("div");
+  numHead.className = "docxedit-list-head";
+  numHead.textContent = t("listNumbering");
+  listMenu.append(numHead, menuItem(t("listRestart"), restartList), menuItem(t("listContinue"), continueList));
+  // Start at: a number field instead of a prompt box.
+  const startRow = document.createElement("label");
+  startRow.className = "docxedit-list-start";
+  const startLabel = document.createElement("span");
+  startLabel.textContent = t("listStartAtLabel");
+  const startIn = document.createElement("input");
+  startIn.type = "number";
+  startIn.min = "1";
+  startIn.step = "1";
+  startIn.setAttribute("aria-label", t("listStartAtLabel"));
+  const applyStart = () => {
+    const ol = currentOl();
+    const n = parseInt(startIn.value, 10);
+    if (ol) setListStart(ol, Number.isFinite(n) && n > 0 ? n : 1);
+  };
+  startIn.addEventListener("change", applyStart);
+  startIn.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") { e.preventDefault(); applyStart(); closeListMenu(true); }
+  });
+  startRow.append(startLabel, startIn);
+  listMenu.appendChild(startRow);
+  listMenu.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); closeListMenu(true); }
+  });
+  const listNumBtn = iconBtn(numberIcon + caret, t("listMenu"), () => {});
+  listNumBtn.setAttribute("aria-haspopup", "dialog");
+  listNumBtn.setAttribute("aria-expanded", "false");
   listNumBtn.addEventListener("click", (e) => {
     e.stopPropagation();
+    if (!listMenu.hidden) return closeListMenu();
     const r = listNumBtn.getBoundingClientRect();
     const wr = wrap.getBoundingClientRect();
-    listMenu.style.left = `${r.left - wr.left}px`;
+    const sel = window.getSelection();
+    listRange = sel && sel.rangeCount && currentList() ? sel.getRangeAt(0).cloneRange() : null;
+    const ol = currentOl();
+    startIn.value = ol?.getAttribute("start") || "1";
+    startIn.disabled = !ol;
+    listMenu.hidden = false;
+    listNumBtn.setAttribute("aria-expanded", "true");
+    listMenu.style.left = `${Math.max(4, Math.min(r.left - wr.left, wr.width - listMenu.offsetWidth - 4))}px`;
     listMenu.style.top = `${r.bottom - wr.top + 2}px`;
-    listMenu.hidden = !listMenu.hidden;
+    if (e.detail === 0) listMenu.querySelector<HTMLElement>("button")?.focus(); // keyboard: into the menu
   });
 
   // Reflect the caret's formatting in the controls: the font / size pickers track the text
@@ -1184,7 +1262,7 @@ export function setupToolbar(deps: ToolbarDeps) {
     if (!lineSpacingMenu.hidden && !lineSpacingMenu.contains(e.target as Node) && !lineSpacingBtn.contains(e.target as Node)) lineSpacingMenu.hidden = true;
     if (!fieldsMenu.hidden && !fieldsMenu.contains(e.target as Node) && !fieldsBtn.contains(e.target as Node)) fieldsMenu.hidden = true;
     if (!shapesMenu.hidden && !shapesMenu.contains(e.target as Node) && !shapesBtn?.contains(e.target as Node)) shapesMenu.hidden = true;
-    if (!listMenu.hidden && !listMenu.contains(e.target as Node) && !listNumBtn.contains(e.target as Node)) listMenu.hidden = true;
+    if (!listMenu.hidden && !listMenu.contains(e.target as Node) && !listNumBtn.contains(e.target as Node)) closeListMenu();
     if (!borderMenu.hidden && !borderMenu.contains(e.target as Node) && !borderBtn.contains(e.target as Node)) borderMenu.hidden = true;
   };
   document.addEventListener("click", closeOverflow);
@@ -1231,7 +1309,13 @@ export function setupToolbar(deps: ToolbarDeps) {
 
   // The floating formatting bar and the keyboard shortcuts each live in a sibling module.
   const floatBar = setupFloatBar({ wrap, regions, inEditingHost, getActiveEl, beginFormatChange, exec, queryState, withSc, vertical });
-  const shortcuts = setupShortcuts({ wrap, inEditingHost, caps, getActiveEl, exec, beginFormatChange, styleSel, selectedBlocks, mark, syncToolbarState, insertLink, insertFurigana, insertSectionBreak });
+  const shortcuts = setupShortcuts({ wrap, inEditingHost, caps, getActiveEl, exec, beginFormatChange, styleSel, selectedBlocks, mark, syncToolbarState, insertLink, insertFurigana, insertSectionBreak, listIndent: (li, dir) => {
+    const sel = window.getSelection();
+    const r = sel && sel.rangeCount ? sel.getRangeAt(0).cloneRange() : null;
+    if (dir === 1) indentLi(li); else outdentLi(li);
+    if (r && sel) { sel.removeAllRanges(); sel.addRange(r); } // moving the item drops the caret
+    labelStyledLists(getActiveEl());
+  } });
 
   const teardown = () => {
     toolbarObserver.disconnect();

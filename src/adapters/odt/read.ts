@@ -4,8 +4,9 @@ import { strFromU8, unzipSync } from "fflate";
 import { bytesToBase64, imageLayoutAttrs } from "../../core/util";
 import { t } from "../../core/i18n";
 import type { CommentThread, PageBorder, PageGeometry } from "../../core/types";
+import { defaultLevel, type LevelSpec, type LvlFmt } from "../../core/liststyle";
 import { collectShapeStyles, isShapeTag, shapeHtml, type ShapeCtx } from "./shapes";
-import { ODF_ALIGN, escapeHtml, escapeAttr, inlinePass, blockPass, passthroughAttr, serializePassthrough, FMT0, IMG_MIME } from "./shared";
+import { ODF_ALIGN, escapeHtml, escapeAttr, inlinePass, blockPass, passthroughAttr, serializePassthrough, FMT0, IMG_MIME, odtTableRows } from "./shared";
 import type { Fmt, PFmt } from "./shared";
 import { collectGraphicStyles, readOdtLayout } from "./image-layout";
 import type { GraphicStyleInfo } from "./image-layout";
@@ -60,6 +61,8 @@ interface CellBorders {
   r: string | null;
   b: string | null;
   l: string | null;
+  bg?: string | null; // fo:background-color, shown on the cell
+  va?: string | null; // style:vertical-align
 }
 
 interface RCtx {
@@ -67,6 +70,7 @@ interface RCtx {
   styles: Map<string, Fmt>;
   paras: Map<string, PFmt>;
   cellStyles: Map<string, CellBorders>;
+  listSpecs?: Map<string, (LevelSpec | null)[]>;
   tableMargins: Map<string, number>; // table style-name -> left indent (px)
   listStyles: Map<string, boolean[]>; // list style-name -> per-level ordered flag
   namedStyles: Set<string>; // ids of named paragraph styles (from styles.xml)
@@ -448,8 +452,9 @@ function collectCellStyles(doc: Document): Map<string, CellBorders> {
     const cp = st.getElementsByTagName("style:table-cell-properties")[0];
     const all = cp?.getAttribute("fo:border") ?? undefined;
     const side = (a: string): string | null => parseOdtBorder(cp?.getAttribute(a) ?? all);
+    const bg = cp?.getAttribute("fo:background-color");
     raw.set(name, {
-      own: { t: side("fo:border-top"), r: side("fo:border-right"), b: side("fo:border-bottom"), l: side("fo:border-left") },
+      own: { t: side("fo:border-top"), r: side("fo:border-right"), b: side("fo:border-bottom"), l: side("fo:border-left"), bg: bg && /^#[0-9a-f]{6}$/i.test(bg) ? bg.toLowerCase() : bg === "transparent" ? "transparent" : null, va: cp?.getAttribute("style:vertical-align") || null },
       parent: st.getAttribute("style:parent-style-name") ?? undefined,
     });
   }
@@ -459,7 +464,7 @@ function collectCellStyles(doc: Document): Map<string, CellBorders> {
     if (!e || seen.has(name)) return empty;
     seen.add(name);
     const base = e.parent ? resolve(e.parent, seen) : empty;
-    return { t: e.own.t ?? base.t, r: e.own.r ?? base.r, b: e.own.b ?? base.b, l: e.own.l ?? base.l };
+    return { t: e.own.t ?? base.t, r: e.own.r ?? base.r, b: e.own.b ?? base.b, l: e.own.l ?? base.l, bg: e.own.bg ?? base.bg, va: e.own.va ?? base.va };
   };
   const map = new Map<string, CellBorders>();
   for (const name of raw.keys()) map.set(name, resolve(name, new Set()));
@@ -477,6 +482,37 @@ function collectListStyles(doc: Document): Map<string, boolean[]> {
     for (const lvl of Array.from(ls.children)) {
       const n = Number(lvl.getAttribute("text:level")) || levels.length + 1;
       levels[n - 1] = lvl.tagName === "text:list-level-style-number";
+    }
+    map.set(name, levels);
+  }
+  return map;
+}
+
+const ODF_FMT: Record<string, LvlFmt> = { "1": "decimal", a: "lowerLetter", A: "upperLetter", i: "lowerRoman", I: "upperRoman" };
+const PLAIN_BULLETS = new Set(["•", "◦", "▪", "–", "➢", "✓", "○", "■", "●", "-", "*", "‣", "◆", "→"]);
+/** Map list-style-name -> each level's format and label in Word's lvlText form, where the
+    editor can show it (a number format it knows, a bullet glyph any font has). */
+function collectListSpecs(doc: Document): Map<string, (LevelSpec | null)[]> {
+  const map = new Map<string, (LevelSpec | null)[]>();
+  for (const ls of Array.from(doc.getElementsByTagName("text:list-style"))) {
+    const name = ls.getAttribute("style:name");
+    if (!name) continue;
+    const levels: (LevelSpec | null)[] = [];
+    for (const lvl of Array.from(ls.children)) {
+      const n = Number(lvl.getAttribute("text:level")) || levels.length + 1;
+      let spec: LevelSpec | null = null;
+      if (lvl.tagName === "text:list-level-style-number") {
+        const fmt = ODF_FMT[lvl.getAttribute("style:num-format") ?? ""];
+        const shown = Math.max(1, Math.min(n, Number(lvl.getAttribute("text:display-levels")) || 1));
+        const marks = Array.from({ length: shown }, (_, k) => `%${n - shown + k + 1}`).join(".");
+        // No prefix nor suffix: taken as unstated (minimal writers), so the usual label shows.
+        const bare = !lvl.hasAttribute("style:num-prefix") && !lvl.hasAttribute("style:num-suffix");
+        if (fmt && !bare) spec = { fmt, text: `${lvl.getAttribute("style:num-prefix") ?? ""}${marks}${lvl.getAttribute("style:num-suffix") ?? ""}` };
+      } else if (lvl.tagName === "text:list-level-style-bullet") {
+        const ch = lvl.getAttribute("text:bullet-char") ?? "";
+        if (PLAIN_BULLETS.has(ch)) spec = { fmt: "bullet", text: ch };
+      }
+      levels[n - 1] = spec;
     }
     map.set(name, levels);
   }
@@ -867,15 +903,19 @@ function listToHtml(el: Element, ctx: RCtx, level = 1, styleName = ""): string {
     items += `<li>${inner || "<br>"}</li>`;
   }
   const tag = ordered ? "ol" : "ul";
-  return `<${tag}${startAttr}>${items}</${tag}>`;
+  // The level's format and label, when not the usual one, shown and saved as an editor list style.
+  const spec = ctx.listSpecs?.get(style)?.[level - 1];
+  const plain = spec && defaultLevel(ordered, level - 1);
+  const specAttr = spec && (spec.fmt === "bullet") === !ordered && !(plain!.fmt === spec.fmt && plain!.text === spec.text) ? ` data-rdoc-lfmt="${spec.fmt}" data-rdoc-ltext="${escapeAttr(spec.text)}"` : "";
+  return `<${tag}${startAttr}${specAttr}>${items}</${tag}>`;
 }
 
 /** Render a table:table to an editable HTML table (cells editable, structure locked and
     preserved as passthrough), mirroring the docx adapter so the engine treats both alike. */
 function odtTableHtml(el: Element, ctx: RCtx): string {
   let rows = "";
-  for (const tr of Array.from(el.children)) {
-    if (tr.tagName !== "table:table-row") continue;
+  let thead = "";
+  for (const tr of odtTableRows(el)) {
     let cells = "";
     for (const tc of Array.from(tr.children)) {
       if (tc.tagName !== "table:table-cell") continue; // skip table:covered-table-cell (covered by a span)
@@ -891,10 +931,17 @@ function odtTableHtml(el: Element, ctx: RCtx): string {
       const cb = cstyle ? ctx.cellStyles.get(cstyle) : undefined;
       const bAttr = (k: string, spec: string | null | undefined): string => (spec ? ` data-rdoc-b${k}="${spec}"` : "");
       const borders = cb ? bAttr("t", cb.t) + bAttr("r", cb.r) + bAttr("b", cb.b) + bAttr("l", cb.l) : "";
-      cells += `<td${cs}${rs}${cellStyle}${borders}><div class="docx-cell" contenteditable="true">${inner || "<br>"}</div></td>`;
+      const css: string[] = [];
+      if (cb?.bg && cb.bg !== "transparent") css.push(`background-color:${cb.bg}`);
+      if (cb?.va === "middle" || cb?.va === "bottom") css.push(`vertical-align:${cb.va}`);
+      const look = css.length ? ` style="${css.join(";")}"` : "";
+      cells += `<td${cs}${rs}${cellStyle}${look}${borders}><div class="docx-cell" contenteditable="true">${inner || "<br>"}</div></td>`;
     }
-    rows += `<tr>${cells}</tr>`;
+    // Rows of table:table-header-rows repeat on each page: the <thead>.
+    if (!rows && tr.parentElement?.tagName === "table:table-header-rows") thead += `<tr>${cells}</tr>`;
+    else rows += `<tr>${cells}</tr>`;
   }
+  if (thead) rows = `<thead>${thead}</thead><tbody>${rows}</tbody>`;
   // Preserve the table style-name and the column declarations so a structural edit keeps styling.
   const tstyle = el.getAttribute("table:style-name");
   const tableStyle = tstyle ? ` data-odt-tablestyle="${escapeAttr(tstyle)}"` : "";
@@ -992,7 +1039,7 @@ function collectMasterBands(files: Record<string, Uint8Array>): Map<string, { he
   if (!raw) return out;
   const doc = new DOMParser().parseFromString(strFromU8(raw), "application/xml");
   const faces = collectFontFaces(doc);
-  const ctx: RCtx = { files, styles: collectTextStyles(doc, faces), paras: collectParaStyles(doc), cellStyles: collectCellStyles(doc), tableMargins: collectTableMargins(doc), listStyles: collectListStyles(doc), namedStyles: new Set(), autoParent: new Map(), namedCharStyles: new Set(), textAutoParent: new Map(), threads: [], rangedNames: new Set(), openComment: new Set(), changes: new Map(), openIns: new Set(), graphicStyles: collectGraphicStyles(doc, lenToPx), paraBreaks: collectParaBreaks(doc), listStarts: collectListStarts(doc), listRun: { last: 0 }, tabStops: collectTabStops(doc, lenToPx), textStash: collectStyleStashes(doc, "text"), paraStash: collectStyleStashes(doc, "paragraph"), masterGeoms: collectMasterGeoms(files["styles.xml"], lenToPx), paraText: collectParaTextCss(doc, faces), eaSplit: hasAsianProps(raw), script: { script: "l" }, shapes: collectShapeStyles([doc], lenToPx) };
+  const ctx: RCtx = { files, styles: collectTextStyles(doc, faces), paras: collectParaStyles(doc), cellStyles: collectCellStyles(doc), tableMargins: collectTableMargins(doc), listStyles: collectListStyles(doc), listSpecs: collectListSpecs(doc), namedStyles: new Set(), autoParent: new Map(), namedCharStyles: new Set(), textAutoParent: new Map(), threads: [], rangedNames: new Set(), openComment: new Set(), changes: new Map(), openIns: new Set(), graphicStyles: collectGraphicStyles(doc, lenToPx), paraBreaks: collectParaBreaks(doc), listStarts: collectListStarts(doc), listRun: { last: 0 }, tabStops: collectTabStops(doc, lenToPx), textStash: collectStyleStashes(doc, "text"), paraStash: collectStyleStashes(doc, "paragraph"), masterGeoms: collectMasterGeoms(files["styles.xml"], lenToPx), paraText: collectParaTextCss(doc, faces), eaSplit: hasAsianProps(raw), script: { script: "l" }, shapes: collectShapeStyles([doc], lenToPx) };
   const render = (master: Element, tag: string): string => {
     const el = master.getElementsByTagName(tag)[0];
     if (!el) return "";
@@ -1101,7 +1148,7 @@ export function odtToParts(bytes: Uint8Array, preunzipped?: Record<string, Uint8
     for (const [k, v] of collectListStarts(sdoc)) if (!listStarts.has(k)) listStarts.set(k, v);
     for (const [k, v] of collectTabStops(sdoc, lenToPx)) if (!tabStops.has(k)) tabStops.set(k, v);
   }
-  const ctx: RCtx = { files, styles: collectTextStyles(doc, fontFaces), paras: collectParaStyles(doc), cellStyles: collectCellStyles(doc), tableMargins: collectTableMargins(doc), listStyles: collectListStyles(doc), namedStyles: ps.namedPara, autoParent: collectAutoParents(doc, "paragraph"), namedCharStyles: ps.namedChar, textAutoParent: collectAutoParents(doc, "text"), threads: [], rangedNames, openComment: new Set(), changes: readChanges(body), openIns: new Set(), graphicStyles, paraBreaks, listStarts, listRun: { last: 0 }, tabStops, textStash: collectStyleStashes(doc, "text"), paraStash: collectStyleStashes(doc, "paragraph"), masterGeoms: collectMasterGeoms(files["styles.xml"], lenToPx), masterBands, notes: [], paraText: collectParaTextCss(doc, fontFaces), eaSplit: hasAsianProps(files["styles.xml"], content), script: { script: "l" }, shapes: collectShapeStyles([doc, stylesDoc], lenToPx) };
+  const ctx: RCtx = { files, styles: collectTextStyles(doc, fontFaces), paras: collectParaStyles(doc), cellStyles: collectCellStyles(doc), tableMargins: collectTableMargins(doc), listStyles: collectListStyles(doc), listSpecs: collectListSpecs(doc), namedStyles: ps.namedPara, autoParent: collectAutoParents(doc, "paragraph"), namedCharStyles: ps.namedChar, textAutoParent: collectAutoParents(doc, "text"), threads: [], rangedNames, openComment: new Set(), changes: readChanges(body), openIns: new Set(), graphicStyles, paraBreaks, listStarts, listRun: { last: 0 }, tabStops, textStash: collectStyleStashes(doc, "text"), paraStash: collectStyleStashes(doc, "paragraph"), masterGeoms: collectMasterGeoms(files["styles.xml"], lenToPx), masterBands, notes: [], paraText: collectParaTextCss(doc, fontFaces), eaSplit: hasAsianProps(files["styles.xml"], content), script: { script: "l" }, shapes: collectShapeStyles([doc, stylesDoc], lenToPx) };
   let html = "";
   for (const block of Array.from(body.children)) {
     if (block.tagName === "text:tracked-changes") continue; // metadata, parsed into ctx.changes

@@ -4,6 +4,7 @@
 import { galleryPreset, setAvLst, shapeAdjust } from "./shape-hooks";
 import { strFromU8, strToU8, unzipSync, zipSync } from "fflate";
 import { zipAsync } from "../../core/zip";
+import { isStyledTree, treeLevels, type LevelSpec, type LvlFmt } from "../../core/liststyle";
 import { toHex6, fontSizeToHalfPt, firstFontFamily, imageLayoutFromEl, blockBorders, parseCssBorder } from "../../core/util";
 import type { DocDefaultsEdit, ImageLayout, NewStyle, Note, PageBorder, PageGeometry } from "../../core/types";
 import { readDocDefaults, readThemeFonts, rFontsLatin } from "./fonts";
@@ -1108,7 +1109,23 @@ function applyCellBorders(ctx: DocxCtx, tcPr: Element, td: HTMLTableCellElement)
     }
     tb.appendChild(b);
   }
-  tcPr.appendChild(tb);
+  insertInOrder(tcPr, tb, TCPR_ORDER);
+}
+
+const TCPR_ORDER = ["w:cnfStyle", "w:tcW", "w:gridSpan", "w:hMerge", "w:vMerge", "w:tcBorders", "w:shd", "w:noWrap", "w:tcMar", "w:textDirection", "w:tcFitText", "w:vAlign", "w:hideMark", "w:headers", "w:cellIns", "w:cellDel", "w:cellMerge", "w:tcPrChange"];
+
+/** A cell's shading and vertical alignment set from the table bar (data-rdoc-shd / -valign). */
+function applyCellLook(ctx: DocxCtx, tcPr: Element, td: HTMLTableCellElement): void {
+  const set = (tag: string, attrs: Record<string, string>): void => {
+    for (const o of Array.from(tcPr.getElementsByTagName(tag))) o.parentNode?.removeChild(o);
+    const el = ctx.doc.createElementNS(W, tag);
+    for (const [k, v] of Object.entries(attrs)) el.setAttributeNS(W, k, v);
+    insertInOrder(tcPr, el, TCPR_ORDER);
+  };
+  const shd = td.getAttribute("data-rdoc-shd");
+  if (shd) set("w:shd", { "w:val": "clear", "w:color": "auto", "w:fill": /^#[0-9a-f]{6}$/i.test(shd) ? shd.slice(1).toUpperCase() : "auto" });
+  const va = td.getAttribute("data-rdoc-valign");
+  if (va) set("w:vAlign", { "w:val": va === "middle" ? "center" : va === "bottom" ? "bottom" : "top" });
 }
 
 /** Build a w:tbl from a table in the DOM (a newly inserted or a structurally-edited one).
@@ -1203,7 +1220,7 @@ function buildNewTable(ctx: DocxCtx, tableEl: HTMLElement): Element {
     if (old) old.parentNode?.removeChild(old);
     const el = ctx.doc.createElementNS(W, tag);
     if (val !== undefined) el.setAttributeNS(W, "w:val", val);
-    tcPr.insertBefore(el, tcPr.firstChild);
+    insertInOrder(tcPr, el, TCPR_ORDER);
   };
   const occupied: ({ rows: number; span: number } | null)[] = [];
   for (const tr of rows) {
@@ -1246,7 +1263,7 @@ function buildNewTable(ctx: DocxCtx, tableEl: HTMLElement): Element {
         const wsum = colWidths.slice(col, col + colspan).reduce((a, b) => a + b, 0);
         tcW.setAttributeNS(W, "w:w", String(Math.round(wsum * 15)));
         tcW.setAttributeNS(W, "w:type", "dxa");
-        tcPr.appendChild(tcW);
+        insertInOrder(tcPr, tcW, TCPR_ORDER);
       }
       // remove any preserved span markers, then set from the current DOM (gridSpan before vMerge)
       for (const t of ["w:gridSpan", "w:vMerge"]) {
@@ -1256,6 +1273,7 @@ function buildNewTable(ctx: DocxCtx, tableEl: HTMLElement): Element {
       if (rowspan > 1) setSpan(tcPr, "w:vMerge", "restart");
       if (colspan > 1) setSpan(tcPr, "w:gridSpan", String(colspan));
       applyCellBorders(ctx, tcPr, td);
+      applyCellLook(ctx, tcPr, td);
       tc.appendChild(tcPr);
       const cell = (td.querySelector(".docx-cell") as HTMLElement) ?? td;
       for (const node of Array.from(cell.childNodes)) appendBlock(ctx, tc, node);
@@ -1266,15 +1284,19 @@ function buildNewTable(ctx: DocxCtx, tableEl: HTMLElement): Element {
       if (rowspan > 1) occupied[col] = { rows: rowspan - 1, span: colspan };
       col += colspan;
     }
+    // The row's own properties are kept; its height and header flag come from the DOM.
+    const trPr = importEl(tr.getAttribute("data-docx-trpr"), "w:trPr") ?? ctx.doc.createElementNS(W, "w:trPr");
     const rh = parseFloat((tr as HTMLElement).style.height);
     if (rh > 0) {
-      const trPr = ctx.doc.createElementNS(W, "w:trPr");
+      for (const o of Array.from(trPr.getElementsByTagName("w:trHeight"))) o.parentNode?.removeChild(o);
       const th = ctx.doc.createElementNS(W, "w:trHeight");
       th.setAttributeNS(W, "w:val", String(Math.round(rh * 15))); // px -> twips
       th.setAttributeNS(W, "w:hRule", "atLeast");
       trPr.appendChild(th);
-      wtr.insertBefore(trPr, wtr.firstChild); // w:trPr must precede the cells
     }
+    for (const o of Array.from(trPr.getElementsByTagName("w:tblHeader"))) o.parentNode?.removeChild(o);
+    if (tr.parentElement?.tagName === "THEAD") trPr.appendChild(ctx.doc.createElementNS(W, "w:tblHeader"));
+    if (trPr.children.length) wtr.insertBefore(trPr, wtr.firstChild); // w:trPr must precede the cells
     tbl.appendChild(wtr);
   }
   return tbl;
@@ -1310,7 +1332,7 @@ function newOrderedNumId(ctx: DocxCtx, start: number): string {
 /** Flatten a (possibly nested) <ul>/<ol> into list paragraphs, carrying the nesting depth as
     w:ilvl and a numId per ordered list (so separate lists restart); recurses into nested lists.
     A nested ordered list under an ordered ancestor reuses its numId (one sequence across levels). */
-function appendList(ctx: DocxCtx, body: Element, listEl: Element, depth: number, orderedNumId: string | null): void {
+function appendList(ctx: DocxCtx, body: Element, listEl: Element, depth: number, orderedNumId: string | null, forced?: string): void {
   const ordered = listEl.tagName.toLowerCase() === "ol";
   // Items that came from the file carry their original numId (data-docx-numid) and keep
   // it, so the file's numbering definitions (roman, custom bullets, multilevel labels)
@@ -1320,9 +1342,9 @@ function appendList(ctx: DocxCtx, body: Element, listEl: Element, depth: number,
   for (const li of Array.from(listEl.children)) {
     const tag = li.tagName.toLowerCase();
     // A list that starts below level 0 (or skips a level) nests a list straight inside a list.
-    if (tag === "ul" || tag === "ol") { appendList(ctx, body, li, depth + 1, ordered ? lastId ?? defaultId : null); continue; }
+    if (tag === "ul" || tag === "ol") { appendList(ctx, body, li, depth + 1, ordered ? lastId ?? defaultId : null, forced); continue; }
     if (tag !== "li") continue;
-    let numId = (li as HTMLElement).getAttribute("data-docx-numid");
+    let numId = forced ?? (li as HTMLElement).getAttribute("data-docx-numid");
     if (!numId) {
       if (!defaultId) defaultId = ordered ? newOrderedNumId(ctx, listStartOf(listEl)) : ensureListNumbering(ctx).bullet;
       numId = defaultId;
@@ -1331,7 +1353,7 @@ function appendList(ctx: DocxCtx, body: Element, listEl: Element, depth: number,
     body.appendChild(makeParagraph(ctx, li as HTMLElement, { listLevel: Math.min(8, depth), listNumId: numId }));
     for (const child of Array.from(li.children)) {
       const ct = child.tagName.toLowerCase();
-      if (ct === "ul" || ct === "ol") appendList(ctx, body, child, depth + 1, ordered ? lastId : null);
+      if (ct === "ul" || ct === "ol") appendList(ctx, body, child, depth + 1, ordered ? lastId : null, forced);
     }
   }
 }
@@ -1376,7 +1398,8 @@ function appendBlock(ctx: DocxCtx, body: Element, node: Node): void {
     return;
   }
   if (tag === "ul" || tag === "ol") {
-    appendList(ctx, body, el, 0, null);
+    // A list styled in the editor gets its own numbering definition, shared by its levels.
+    appendList(ctx, body, el, 0, null, isStyledTree(el) ? styledNumId(ctx, treeLevels(el), listStartOf(el)) : undefined);
     return;
   }
   const hm = /^h([1-6])$/.exec(tag);
@@ -1438,6 +1461,27 @@ function abstractNumXml(absId: number, bullet: boolean): string {
     lvls += `<w:lvl w:ilvl="${l}"><w:start w:val="1"/><w:numFmt w:val="${fmt}"/><w:lvlText w:val="${text}"/><w:lvlJc w:val="left"/><w:pPr><w:ind w:left="${left}" w:hanging="360"/></w:pPr></w:lvl>`;
   }
   return `<w:abstractNum w:abstractNumId="${absId}">${lvls}</w:abstractNum>`;
+}
+
+const DOCX_FMT: Record<LvlFmt, string> = { bullet: "bullet", decimal: "decimal", lowerLetter: "lowerLetter", upperLetter: "upperLetter", lowerRoman: "lowerRoman", upperRoman: "upperRoman" };
+
+/** A numId for a list styled in the editor: a new abstractNum from its nine levels, and a
+    w:num on it (restarting at `start` when above 1). */
+function styledNumId(ctx: DocxCtx, levels: LevelSpec[], start: number): string {
+  ensureListNumbering(ctx); // the numbering part exists from here on
+  const numDoc = new DOMParser().parseFromString(strFromU8(ctx.files["word/numbering.xml"]!), "application/xml");
+  const ids = (tag: string, attr: string) => Array.from(numDoc.getElementsByTagName(tag)).map((e) => Number(e.getAttribute(attr))).filter((n) => Number.isFinite(n));
+  const absId = Math.max(-1, ...ids("w:abstractNum", "w:abstractNumId")) + 1;
+  const numId = String(Math.max(0, ...ids("w:num", "w:numId")) + 1);
+  const esc = (v: string) => v.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;");
+  const lvls = levels.map((l, i) => `<w:lvl w:ilvl="${i}"><w:start w:val="1"/><w:numFmt w:val="${DOCX_FMT[l.fmt]}"/><w:lvlText w:val="${esc(l.text)}"/><w:lvlJc w:val="left"/><w:pPr><w:ind w:left="${720 * (i + 1)}" w:hanging="360"/></w:pPr></w:lvl>`).join("");
+  const override = start > 1 ? `<w:lvlOverride w:ilvl="0"><w:startOverride w:val="${start}"/></w:lvlOverride>` : "";
+  const frag = (xml: string) => numDoc.importNode(new DOMParser().parseFromString(`<r xmlns:w="${W}">${xml}</r>`, "application/xml").documentElement!.firstElementChild!, true);
+  const root = numDoc.documentElement!;
+  root.insertBefore(frag(`<w:abstractNum w:abstractNumId="${absId}"><w:multiLevelType w:val="multilevel"/>${lvls}</w:abstractNum>`), numDoc.getElementsByTagName("w:num")[0] ?? null);
+  root.appendChild(frag(`<w:num w:numId="${numId}"><w:abstractNumId w:val="${absId}"/>${override}</w:num>`));
+  ctx.files["word/numbering.xml"] = strToU8(new XMLSerializer().serializeToString(numDoc));
+  return numId;
 }
 
 /** Register word/numbering.xml in [Content_Types].xml and document.xml.rels (when newly created). */

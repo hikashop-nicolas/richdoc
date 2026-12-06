@@ -5,6 +5,7 @@
 // table from the DOM on save (reusing the preserved tblPr/tblGrid/tcPr / cell styles).
 import { t } from "../i18n";
 import { applyCaption, captionAfter, captionText, topBlock } from "./caption";
+import { colorChooser, setupPopovers } from "./popover";
 
 export interface TableEditDeps {
   wrap: HTMLElement;
@@ -18,8 +19,21 @@ const GRIP =
   '<circle cx="3" cy="3" r="1.2"/><circle cx="7" cy="3" r="1.2"/><circle cx="3" cy="7" r="1.2"/><circle cx="7" cy="7" r="1.2"/><circle cx="3" cy="11" r="1.2"/><circle cx="7" cy="11" r="1.2"/></svg>';
 const PLUS =
   '<svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M8 3v10M3 8h10"/></svg>';
-const CARET =
-  '<svg width="10" height="10" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M4 6l4 4 4-4z"/></svg>';
+// The table bar's icons (16 px, drawn in the text colour).
+const ic = (body: string) => `<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${body}</svg>`;
+const valign = (y: number) => ic(`<rect x="2" y="2" width="12" height="12" rx="1.5"/><path d="M5 ${y}h6M5 ${y + 2.2}h6"/>`);
+export const TABLE_ICONS = {
+  insert: ic('<rect x="1.5" y="1.5" width="9" height="9" rx="1"/><path d="M1.5 6h9M6 1.5v9M12.5 9.5v5M10 12h5"/>'),
+  remove: ic('<path d="M2.5 4.5h11M6 4.5V3h4v1.5M4 4.5l.8 9h6.4l.8-9M6.75 7v4.5M9.25 7v4.5"/>'),
+  merge: ic('<rect x="1.5" y="3" width="13" height="10" rx="1"/><path d="M8 3v2.5M8 10.5V13M3.5 8h3M5.5 6.5 7 8l-1.5 1.5M12.5 8h-3M10.5 6.5 9 8l1.5 1.5"/>'),
+  shade: ic('<path d="M3 8 7.5 3.5l4.5 4.5-4.5 4.5z"/><path d="M5.5 1.5 7.5 3.5"/><path d="M13.5 9.5s1.2 1.5 1.2 2.3a1.2 1.2 0 0 1-2.4 0c0-.8 1.2-2.3 1.2-2.3z" fill="currentColor" stroke="none"/>'),
+  vtop: valign(4.5),
+  vmiddle: valign(6.9),
+  vbottom: valign(9.3),
+  header: ic('<rect x="1.5" y="2.5" width="13" height="11" rx="1"/><path d="M1.5 6.5h13M6 6.5v7M10.5 6.5v7"/><path d="M2 3h12v3H2z" fill="currentColor" stroke="none"/>'),
+  borders: ic('<rect x="2" y="2" width="12" height="12"/><path d="M8 2v12M2 8h12" stroke-dasharray="1.4 1.6"/>'),
+  caption: ic('<rect x="2.5" y="2" width="11" height="7" rx="1"/><path d="M5 12h6M4 14.5h8"/>'),
+};
 
 export function setupTableEdit(deps: TableEditDeps) {
   const { wrap, scroll, mark, scheduleReflow } = deps;
@@ -39,8 +53,21 @@ export function setupTableEdit(deps: TableEditDeps) {
     selected.clear();
   };
 
-  const newCell = (): HTMLTableCellElement => {
+  // An editor table's cell holds an editable div; a plain table's cell (.doc) is edited in
+  // place and copies a neighbour's border and padding.
+  const newCell = (table?: HTMLTableElement | null): HTMLTableCellElement => {
     const td = document.createElement("td");
+    if (table && !table.querySelector(".docx-cell")) {
+      const ref = table.querySelector<HTMLTableCellElement>("td, th");
+      if (ref) {
+        for (const k of ["border", "padding"]) {
+          const v = ref.style.getPropertyValue(k);
+          if (v) td.style.setProperty(k, v);
+        }
+      }
+      td.innerHTML = "<br>";
+      return td;
+    }
     const div = document.createElement("div");
     div.className = "docx-cell";
     div.contentEditable = "true";
@@ -48,6 +75,7 @@ export function setupTableEdit(deps: TableEditDeps) {
     td.appendChild(div);
     return td;
   };
+  const bodyOf = (td: HTMLTableCellElement): HTMLElement => td.querySelector<HTMLElement>(":scope > .docx-cell") ?? td;
   const dirty = (table: HTMLTableElement): void => {
     table.removeAttribute("data-docx-xml");
     table.removeAttribute("data-odt-xml");
@@ -109,9 +137,9 @@ export function setupTableEdit(deps: TableEditDeps) {
     return cg;
   };
   const moveContent = (src: HTMLTableCellElement, dst: HTMLTableCellElement): void => {
-    const sd = src.querySelector(".docx-cell");
-    const dd = dst.querySelector(".docx-cell");
-    if (sd && dd && (sd.textContent ?? "").trim()) for (const n of Array.from(sd.childNodes)) dd.appendChild(n);
+    const sd = bodyOf(src);
+    const dd = bodyOf(dst);
+    if ((sd.textContent ?? "").trim()) for (const n of Array.from(sd.childNodes)) dd.appendChild(n);
   };
   // The rectangle of grid cells spanned by two corner cells, grown to fully enclose any
   // merged cell that straddles the edge (so the selection is always a clean rectangle).
@@ -182,37 +210,150 @@ export function setupTableEdit(deps: TableEditDeps) {
   };
 
   // --- Structural operations (act on curCell / curTable) -------------------------------
+  // Each works on the grid, so merged cells grow or shrink instead of breaking the table.
   const insertRow = (below: boolean): void => {
     if (!curTable || !curCell) return;
-    const tr = curCell.parentElement as HTMLTableRowElement;
+    const table = curTable;
+    const { pos, at } = computeGrid(table);
+    const p = pos.get(curCell);
+    if (!p) return;
+    const r = below ? p.row + p.rowspan - 1 : p.row;
     const nr = document.createElement("tr");
-    for (let i = 0; i < tr.cells.length; i++) nr.appendChild(newCell());
-    tr.parentElement?.insertBefore(nr, below ? tr.nextSibling : tr);
-    dirty(curTable);
+    const seen = new Set<HTMLTableCellElement>();
+    for (const x of at[r] ?? []) {
+      if (!x || seen.has(x)) continue;
+      seen.add(x);
+      const q = pos.get(x)!;
+      if (below ? q.row + q.rowspan - 1 > r : q.row < r) { x.rowSpan = q.rowspan + 1; continue; } // a merge across the new row grows
+      const td = newCell(table);
+      if (q.colspan > 1) td.colSpan = q.colspan;
+      copyBorders(x, td);
+      nr.appendChild(td);
+    }
+    const ref = table.rows[r]!;
+    ref.parentElement?.insertBefore(nr, below ? ref.nextSibling : ref);
+    dirty(table);
   };
   const insertCol = (right: boolean): void => {
     if (!curTable || !curCell) return;
-    const idx = curCell.cellIndex;
-    for (const tr of Array.from(curTable.rows)) {
-      const ref = tr.cells[idx] ?? null;
-      tr.insertBefore(newCell(), right ? (ref ? ref.nextSibling : null) : ref);
+    const table = curTable;
+    const { pos, at } = computeGrid(table);
+    const p = pos.get(curCell);
+    if (!p) return;
+    const c = right ? p.col + p.colspan - 1 : p.col;
+    const seen = new Set<HTMLTableCellElement>();
+    at.forEach((row, rr) => {
+      const x = row[c];
+      if (!x || seen.has(x)) return;
+      seen.add(x);
+      const q = pos.get(x)!;
+      if (right ? q.col + q.colspan - 1 > c : q.col < c) { x.colSpan = q.colspan + 1; return; } // a merge across the new column grows
+      if (q.row !== rr) return;
+      const td = newCell(table);
+      if (q.rowspan > 1) td.rowSpan = q.rowspan;
+      copyBorders(x, td);
+      x.parentElement?.insertBefore(td, right ? x.nextSibling : x);
+    });
+    const cg = table.querySelector(":scope > colgroup");
+    if (cg && cg.children[c]) {
+      const col = document.createElement("col");
+      col.style.width = (cg.children[c] as HTMLElement).style.width;
+      cg.insertBefore(col, right ? cg.children[c]!.nextSibling : cg.children[c]!);
     }
-    dirty(curTable);
+    dirty(table);
+  };
+  // A new cell takes its neighbour's borders, so an inserted row or column looks like the rest.
+  const copyBorders = (src: HTMLTableCellElement, dst: HTMLTableCellElement): void => {
+    if (!src.classList.contains("rdoc-bordered") && !SIDES.some((k) => src.hasAttribute(`data-rdoc-b${k}`))) return;
+    for (const k of SIDES) {
+      const v = src.getAttribute(`data-rdoc-b${k}`);
+      if (v) dst.setAttribute(`data-rdoc-b${k}`, v);
+    }
+    paintBorders(dst);
+  };
+  // The cell the caret goes to after its own cell was removed.
+  const caretTo = (table: HTMLTableElement, row: number, col: number): void => {
+    const { at } = computeGrid(table);
+    const r = Math.max(0, Math.min(row, at.length - 1));
+    const td = at[r]?.[Math.max(0, Math.min(col, (at[r]?.length ?? 1) - 1))];
+    if (td) placeCaret(bodyOf(td));
   };
   const deleteRow = (): void => {
-    if (!curTable || !curCell || curTable.rows.length <= 1) return;
+    if (!curTable || !curCell) return;
     const table = curTable;
-    (curCell.parentElement as HTMLTableRowElement).remove();
+    const { pos, at } = computeGrid(table);
+    const p = pos.get(curCell);
+    if (!p) return;
+    if (table.rows.length <= 1) return deleteTable();
+    const r = p.row;
+    const tr = table.rows[r]!;
+    const next = table.rows[r + 1];
+    const seen = new Set<HTMLTableCellElement>();
+    for (const x of at[r] ?? []) {
+      if (!x || seen.has(x)) continue;
+      seen.add(x);
+      const q = pos.get(x)!;
+      if (q.rowspan <= 1) continue;
+      if (q.row < r) { x.rowSpan = q.rowspan - 1; continue; }
+      // A merge starting here moves down to the next row, one row shorter.
+      if (!next) continue;
+      x.rowSpan = q.rowspan - 1;
+      const after = Array.from(next.cells).find((c) => (pos.get(c)?.col ?? 0) > q.col) ?? null;
+      next.insertBefore(x, after);
+    }
+    tr.remove();
     hideHandles();
     dirty(table);
+    caretTo(table, r, p.col);
   };
   const deleteCol = (): void => {
-    if (!curTable || !curCell || curTable.rows[0].cells.length <= 1) return;
+    if (!curTable || !curCell) return;
     const table = curTable;
-    const idx = curCell.cellIndex;
-    for (const tr of Array.from(table.rows)) tr.cells[idx]?.remove();
+    const { pos, at } = computeGrid(table);
+    const p = pos.get(curCell);
+    if (!p) return;
+    if (gridColCount(table) <= 1) return deleteTable();
+    const c = p.col;
+    const seen = new Set<HTMLTableCellElement>();
+    for (const row of at) {
+      const x = row[c];
+      if (!x || seen.has(x)) continue;
+      seen.add(x);
+      const q = pos.get(x)!;
+      if (q.colspan > 1) x.colSpan = q.colspan - 1;
+      else x.remove();
+    }
+    table.querySelector(":scope > colgroup")?.children[c]?.remove();
     hideHandles();
     dirty(table);
+    caretTo(table, p.row, c);
+  };
+  // Remove the table; the caret goes to the paragraph after it (one is made when none follows).
+  const deleteTable = (): void => {
+    if (!curTable) return;
+    const table = curTable;
+    let next = table.nextElementSibling as HTMLElement | null;
+    if (!next || next.isContentEditable === false || /^(TABLE|UL|OL)$/.test(next.tagName)) {
+      next = document.createElement("p");
+      next.innerHTML = "<br>";
+      table.after(next);
+    }
+    table.remove();
+    hideHandles();
+    clearSelection();
+    mark();
+    scheduleReflow();
+    placeCaret(next);
+  };
+  const placeCaret = (el: HTMLElement): void => {
+    const sel = window.getSelection();
+    if (!sel) return;
+    const r = document.createRange();
+    r.selectNodeContents(el);
+    r.collapse(true);
+    (el.closest<HTMLElement>('[contenteditable="true"]') ?? el).focus?.({ preventScroll: true });
+    sel.removeAllRanges();
+    sel.addRange(r);
   };
   const mergeRight = (): void => {
     if (!curTable || !curCell) return;
@@ -246,13 +387,13 @@ export function setupTableEdit(deps: TableEditDeps) {
     const { colspan: cs, rowspan: rs, col, row } = p;
     curCell.colSpan = 1;
     curCell.rowSpan = 1;
-    for (let k = 1; k < cs; k++) curCell.parentElement?.insertBefore(newCell(), curCell.nextSibling);
+    for (let k = 1; k < cs; k++) curCell.parentElement?.insertBefore(newCell(curTable), curCell.nextSibling);
     const rows = Array.from(curTable.rows);
     for (let dr = 1; dr < rs; dr++) {
       const tr = rows[row + dr];
       if (!tr) continue;
       const ref = Array.from(tr.cells).find((td) => (pos.get(td)?.col ?? 0) >= col) ?? null;
-      for (let k = 0; k < cs; k++) tr.insertBefore(newCell(), ref);
+      for (let k = 0; k < cs; k++) tr.insertBefore(newCell(curTable), ref);
     }
     dirty(curTable);
   };
@@ -471,85 +612,297 @@ export function setupTableEdit(deps: TableEditDeps) {
     { p: "l" as const, on: new Set(["l"]), title: t("borderLeft") },
     { p: "r" as const, on: new Set(["r"]), title: t("borderRight") },
   ];
-  const showCellMenu = (): void => {
-    menu.innerHTML = "";
-    const items = selected.size > 1
-      ? [{ label: t("tableMergeCells"), fn: mergeSelection }]
-      : [
-          { label: t("tableMergeDown"), fn: mergeDown },
-          { label: t("tableMergeRight"), fn: mergeRight },
-          { label: t("tableSplit"), fn: splitCell },
-        ];
-    for (const it of [...items, { label: t("addCaption"), fn: editTableCaption }]) {
+  // --- Table bar: shown while the caret or a selection is in a cell, for touch and keyboard --
+  // Its actions work on the caret's cell, or on the drag-selected cells where that applies.
+  const bar = document.createElement("div");
+  bar.className = "docxedit-imgbar docxedit-tablebar";
+  bar.setAttribute("role", "toolbar");
+  bar.setAttribute("aria-label", t("tableBar"));
+  bar.hidden = true;
+  const barBtn = (icon: string, title: string, cls = ""): HTMLButtonElement => {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = `docxedit-imgbar-btn ${cls}`.trim();
+    b.innerHTML = icon;
+    b.title = title;
+    b.setAttribute("aria-label", title);
+    b.addEventListener("mousedown", (e) => e.preventDefault()); // keep the caret in the cell
+    return b;
+  };
+  const insertBtn = barBtn(TABLE_ICONS.insert, t("tableInsert"));
+  const deleteBtn = barBtn(TABLE_ICONS.remove, t("tableDelete"));
+  const mergeBtn = barBtn(TABLE_ICONS.merge, t("tableMerge"));
+  const shadeBtn = barBtn(`${TABLE_ICONS.shade}<span class="rdoc-colorbar"></span>`, t("tableShading"), "rdoc-color-btn");
+  const valignBtn = barBtn(TABLE_ICONS.vtop, t("tableVAlign"));
+  const headerBtn = barBtn(TABLE_ICONS.header, t("tableHeaderRow"));
+  headerBtn.setAttribute("aria-pressed", "false");
+  const bordersBtn = barBtn(TABLE_ICONS.borders, t("tableBorders"));
+  const captionBtn = barBtn(TABLE_ICONS.caption, t("addCaption"));
+  bar.append(insertBtn, deleteBtn, mergeBtn, shadeBtn, valignBtn, headerBtn, bordersBtn, captionBtn);
+  wrap.appendChild(bar);
+  const pops = setupPopovers(wrap, bar);
+
+  let barCell: HTMLTableCellElement | null = null; // the caret's cell
+  // Point the operations at the caret's cell (the hover handles point them at the hovered one).
+  const useCaret = (): boolean => {
+    if (!barCell || !barCell.isConnected) return false;
+    curCell = barCell;
+    curTable = barCell.closest("table");
+    return !!curTable;
+  };
+  const act = (fn: () => void) => () => {
+    if (!useCaret()) return;
+    // Moving rows or cells drops the selection inside them: put it back where it was.
+    const sel = window.getSelection();
+    const r = sel && sel.rangeCount ? sel.getRangeAt(0) : null;
+    const keep = r && [r.startContainer, r.startOffset, r.endContainer, r.endOffset] as const;
+    fn();
+    if (keep && keep[0].isConnected && keep[2].isConnected && wrap.contains(keep[0]) && sel) {
+      const nr = document.createRange();
+      nr.setStart(keep[0], Math.min(keep[1], (keep[0].nodeType === 3 ? keep[0].textContent!.length : keep[0].childNodes.length)));
+      nr.setEnd(keep[2], Math.min(keep[3], (keep[2].nodeType === 3 ? keep[2].textContent!.length : keep[2].childNodes.length)));
+      sel.removeAllRanges();
+      sel.addRange(nr);
+    }
+    pops.close();
+    refreshBar();
+  };
+  // A popover of labelled actions.
+  const itemsPanel = (items: { label: string; fn: () => void; key?: string }[]) => {
+    const el = document.createElement("div");
+    el.className = "rdoc-pop-body rdoc-pop-items";
+    const btns = new Map<string, HTMLButtonElement>();
+    for (const it of items) {
       const b = document.createElement("button");
       b.type = "button";
       b.className = "docxedit-menu-item";
       b.textContent = it.label;
       b.addEventListener("mousedown", (e) => e.preventDefault());
-      b.addEventListener("click", (e) => {
-        e.stopPropagation();
-        it.fn();
-        closeMenu();
-        hideHandles();
-      });
-      menu.appendChild(b);
+      b.addEventListener("click", act(it.fn));
+      if (it.key) btns.set(it.key, b);
+      el.appendChild(b);
     }
-    const opts = document.createElement("div");
-    opts.className = "docxedit-border-opts";
-    const colorInput = document.createElement("input");
-    colorInput.type = "color";
-    colorInput.value = lastBorderColor;
-    colorInput.title = t("borderColor");
-    colorInput.setAttribute("aria-label", t("borderColor"));
-    colorInput.addEventListener("input", () => (lastBorderColor = colorInput.value));
-    const styleSel = document.createElement("select");
-    styleSel.title = t("borderStyle");
-    styleSel.setAttribute("aria-label", t("borderStyle"));
-    for (const [v, key] of [["solid", "bsSolid"], ["dashed", "bsDashed"], ["dotted", "bsDotted"], ["double", "bsDouble"]] as const) styleSel.add(new Option(t(key), v));
-    styleSel.value = lastBorderStyle;
-    styleSel.addEventListener("change", () => (lastBorderStyle = styleSel.value));
-    const widthSel = document.createElement("select");
-    widthSel.title = t("borderWidth");
-    widthSel.setAttribute("aria-label", t("borderWidth"));
-    for (const w of [1, 2, 3, 4]) widthSel.add(new Option(`${w} px`, String(w)));
-    widthSel.value = String(lastBorderWidth);
-    widthSel.addEventListener("change", () => (lastBorderWidth = Number(widthSel.value)));
-    opts.append(colorInput, styleSel, widthSel);
-    menu.appendChild(opts);
-    const grid = document.createElement("div");
-    grid.className = "docxedit-border-grid";
-    for (const bp of BORDER_PRESETS) {
-      const b = document.createElement("button");
-      b.type = "button";
-      b.className = "docxedit-border-btn";
-      b.innerHTML = borderIcon(bp.on);
-      b.title = bp.title;
-      b.setAttribute("aria-label", bp.title);
-      b.addEventListener("mousedown", (e) => e.preventDefault());
-      b.addEventListener("click", (e) => {
-        e.stopPropagation();
-        applyBorder(bp.p, buildSpec());
-      });
-      grid.appendChild(b);
-    }
-    menu.appendChild(grid);
-    const ar = cellBtn.getBoundingClientRect();
-    const wr = wrap.getBoundingClientRect();
-    menu.hidden = false;
-    menu.style.left = `${ar.left - wr.left}px`;
-    menu.style.top = `${ar.bottom - wr.top + 2}px`;
-    menuOpen = true;
+    return { el, btns };
   };
-  const cellBtn = document.createElement("button");
-  cellBtn.type = "button";
-  cellBtn.className = "docxedit-th-cell";
-  cellBtn.hidden = true;
-  cellBtn.innerHTML = CARET;
-  cellBtn.title = t("tableCellMenu");
-  cellBtn.addEventListener("mousedown", (e) => e.preventDefault());
-  cellBtn.addEventListener("click", (e) => {
-    e.stopPropagation();
-    showCellMenu();
+  const insertPanel = itemsPanel([
+    { label: t("tableRowAbove"), fn: () => insertRow(false) },
+    { label: t("tableRowBelow"), fn: () => insertRow(true) },
+    { label: t("tableColLeft"), fn: () => insertCol(false) },
+    { label: t("tableColRight"), fn: () => insertCol(true) },
+  ]);
+  pops.add(insertBtn, t("tableInsert"), insertPanel.el);
+  const deletePanel = itemsPanel([
+    { label: t("tableDelRow"), fn: deleteRow },
+    { label: t("tableDelCol"), fn: deleteCol },
+    { label: t("tableDelTable"), fn: deleteTable },
+  ]);
+  pops.add(deleteBtn, t("tableDelete"), deletePanel.el);
+  const mergePanel = itemsPanel([
+    { label: t("tableMergeCells"), fn: mergeSelection, key: "cells" },
+    { label: t("tableMergeRight"), fn: mergeRight, key: "right" },
+    { label: t("tableMergeDown"), fn: mergeDown, key: "down" },
+    { label: t("tableSplit"), fn: splitCell, key: "split" },
+  ]);
+  pops.add(mergeBtn, t("tableMerge"), mergePanel.el, () => {
+    if (!useCaret()) return;
+    const many = selected.size > 1;
+    const { pos, at } = computeGrid(curTable!);
+    const p = pos.get(curCell!);
+    const right = p ? at[p.row]?.[p.col + p.colspan] : undefined;
+    const below = p ? at[p.row + p.rowspan]?.[p.col] : undefined;
+    const rp = right && pos.get(right), bp = below && pos.get(below);
+    mergePanel.btns.get("cells")!.hidden = !many;
+    mergePanel.btns.get("right")!.hidden = many || !(p && rp && rp.row === p.row && rp.rowspan === p.rowspan);
+    mergePanel.btns.get("down")!.hidden = many || !(p && bp && bp.col === p.col && bp.colspan === p.colspan);
+    mergePanel.btns.get("split")!.hidden = many || !(p && (p.colspan > 1 || p.rowspan > 1));
+  });
+
+  // Shading: a swatch, any colour, or none (which also clears a table style's shading).
+  const shadePick = colorChooser({
+    noneLabel: t("tableNoShading"), otherLabel: t("shapeOtherColor"),
+    onPick: (c) => {
+      if (!useCaret()) return;
+      for (const td of targets()) {
+        td.setAttribute("data-rdoc-shd", c ?? "none");
+        td.style.backgroundColor = c ?? "transparent";
+      }
+      dirty(curTable!);
+      refreshBar();
+    },
+  });
+  pops.add(shadeBtn, t("tableShading"), shadePick.el, () => refreshBar());
+
+  const VALIGNS = [["top", "tableVTop", TABLE_ICONS.vtop], ["middle", "tableVMiddle", TABLE_ICONS.vmiddle], ["bottom", "tableVBottom", TABLE_ICONS.vbottom]] as const;
+  const valignRow = document.createElement("div");
+  valignRow.className = "rdoc-pop-row";
+  const valignBtns = new Map<string, HTMLButtonElement>();
+  for (const [v, key, icon] of VALIGNS) {
+    const b = barBtn(icon, t(key));
+    b.setAttribute("aria-pressed", "false");
+    b.addEventListener("click", act(() => {
+      for (const td of targets()) {
+        td.setAttribute("data-rdoc-valign", v);
+        td.style.verticalAlign = v;
+      }
+      dirty(curTable!);
+    }));
+    valignBtns.set(v, b);
+    valignRow.appendChild(b);
+  }
+  pops.add(valignBtn, t("tableVAlign"), valignRow, () => refreshBar());
+
+  // Repeat header row: the rows from the top down to the caret's row become the <thead>;
+  // turning it off moves the caret's row and those below it back into the body.
+  headerBtn.addEventListener("click", act(() => {
+    const table = curTable!;
+    const tr = curCell!.closest("tr")!;
+    const rows = Array.from(table.rows);
+    const idx = rows.indexOf(tr as HTMLTableRowElement);
+    let head = table.tHead;
+    if (head && tr.parentElement === head) {
+      let body = table.tBodies[0];
+      if (!body) { body = document.createElement("tbody"); head.after(body); }
+      for (const r of rows.slice(idx).filter((r) => r.parentElement === head).reverse()) body.insertBefore(r, body.firstChild);
+      if (!head.rows.length) head.remove();
+    } else {
+      if (!head) { head = document.createElement("thead"); table.insertBefore(head, table.tBodies[0] ?? null); }
+      for (const r of rows.slice(0, idx + 1)) if (r.parentElement !== head) head.appendChild(r);
+    }
+    dirty(table);
+  }));
+
+  // Borders: colour, style and width, then which sides.
+  const bordersPanel = document.createElement("div");
+  bordersPanel.className = "rdoc-pop-body";
+  const colorInput = document.createElement("input");
+  colorInput.type = "color";
+  colorInput.value = lastBorderColor;
+  colorInput.title = t("borderColor");
+  colorInput.setAttribute("aria-label", t("borderColor"));
+  colorInput.addEventListener("input", () => (lastBorderColor = colorInput.value));
+  const styleSel = document.createElement("select");
+  styleSel.title = t("borderStyle");
+  styleSel.setAttribute("aria-label", t("borderStyle"));
+  for (const [v, key] of [["solid", "bsSolid"], ["dashed", "bsDashed"], ["dotted", "bsDotted"], ["double", "bsDouble"]] as const) styleSel.add(new Option(t(key), v));
+  styleSel.value = lastBorderStyle;
+  styleSel.addEventListener("change", () => (lastBorderStyle = styleSel.value));
+  const widthSel = document.createElement("select");
+  widthSel.title = t("borderWidth");
+  widthSel.setAttribute("aria-label", t("borderWidth"));
+  for (const w of [1, 2, 3, 4]) widthSel.add(new Option(`${w} px`, String(w)));
+  widthSel.value = String(lastBorderWidth);
+  widthSel.addEventListener("change", () => (lastBorderWidth = Number(widthSel.value)));
+  const opts = document.createElement("div");
+  opts.className = "docxedit-border-opts";
+  opts.append(colorInput, styleSel, widthSel);
+  const grid = document.createElement("div");
+  grid.className = "docxedit-border-grid";
+  for (const bp of BORDER_PRESETS) {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "docxedit-border-btn";
+    b.innerHTML = borderIcon(bp.on);
+    b.title = bp.title;
+    b.setAttribute("aria-label", bp.title);
+    b.addEventListener("mousedown", (e) => e.preventDefault());
+    b.addEventListener("click", () => {
+      if (!useCaret()) return;
+      applyBorder(bp.p, buildSpec());
+    });
+    grid.appendChild(b);
+  }
+  bordersPanel.append(opts, grid);
+  pops.add(bordersBtn, t("tableBorders"), bordersPanel);
+  captionBtn.addEventListener("click", act(editTableCaption));
+
+  const rgbToHex = (c: string): string | null => {
+    const m = /rgba?\((\d+),\s*(\d+),\s*(\d+)(?:,\s*([\d.]+))?/.exec(c);
+    if (m) return m[4] === "0" ? null : `#${[m[1], m[2], m[3]].map((v) => Number(v).toString(16).padStart(2, "0")).join("")}`;
+    return /^#[0-9a-f]{6}$/i.test(c) ? c.toLowerCase() : null;
+  };
+  // The caret's cell, when it is an editable cell of a table in the document.
+  const caretCell = (): HTMLTableCellElement | null => {
+    const sel = window.getSelection();
+    const n = sel && sel.rangeCount ? sel.getRangeAt(0).startContainer : null;
+    const el = n ? (n.nodeType === 1 ? (n as Element) : n.parentElement) : null;
+    const td = el?.closest?.("td, th") as HTMLTableCellElement | null;
+    if (!td || !wrap.contains(td) || bar.contains(td)) return null;
+    const body = bodyOf(td);
+    if (body.isContentEditable !== undefined) return body.isContentEditable ? td : null;
+    return body.closest("[contenteditable]")?.getAttribute("contenteditable") !== "false" ? td : null; // no isContentEditable (jsdom)
+  };
+  const placeBar = (): void => {
+    if (!barCell) return;
+    const row = (barCell.closest("tr") ?? barCell).getBoundingClientRect();
+    const cr = barCell.getBoundingClientRect();
+    const wr = wrap.getBoundingClientRect();
+    bar.style.left = `${Math.max(4, Math.min(cr.left - wr.left, wr.width - bar.offsetWidth - 4))}px`;
+    // Above the table while its top is in view, else above the caret's row, else below it.
+    const vis = Math.max(4, scroll.getBoundingClientRect().top - wr.top + 4);
+    const tableTop = (barCell.closest("table") ?? barCell).getBoundingClientRect().top - wr.top - bar.offsetHeight - 6;
+    const above = row.top - wr.top - bar.offsetHeight - 6;
+    bar.style.top = `${tableTop >= vis ? tableTop : above >= vis ? above : row.bottom - wr.top + 6}px`;
+    pops.place();
+  };
+  function refreshBar(): void {
+    const td = (selected.size && curCell && selected.has(curCell) ? curCell : null) ?? caretCell();
+    const hide = !td || !!wrap.querySelector("img.sel, .docx-shape-selected");
+    if (hide) {
+      const focusIn = bar.contains(document.activeElement) || pops.contains(document.activeElement);
+      if (!focusIn) {
+        bar.hidden = true;
+        pops.close();
+        barCell = null;
+      }
+      return;
+    }
+    const moved = td !== barCell;
+    barCell = td;
+    if (moved) pops.close();
+    bar.hidden = false;
+    // Reflect the cell's state on the buttons.
+    const shd = td.getAttribute("data-rdoc-shd");
+    const bg = shd === "none" ? null : shd ?? rgbToHex(td.style.backgroundColor);
+    shadePick.set(bg);
+    (shadeBtn.lastElementChild as HTMLElement).style.background = bg ?? "";
+    shadeBtn.classList.toggle("is-none", !bg);
+    const va = td.getAttribute("data-rdoc-valign") || td.style.verticalAlign || "top";
+    valignBtn.innerHTML = va === "middle" ? TABLE_ICONS.vmiddle : va === "bottom" ? TABLE_ICONS.vbottom : TABLE_ICONS.vtop;
+    for (const [v, b] of valignBtns) b.setAttribute("aria-pressed", String(v === va));
+    headerBtn.setAttribute("aria-pressed", String(td.closest("thead") !== null));
+    placeBar();
+  }
+  const onSelChange = (): void => refreshBar();
+  document.addEventListener("selectionchange", onSelChange);
+  const onScroll = (): void => { if (!bar.hidden) placeBar(); };
+  scroll.addEventListener("scroll", onScroll, { passive: true });
+  window.addEventListener("resize", onScroll);
+  // Alt+F10 moves from the cell to the bar; Escape in the bar goes back to the cell.
+  let backTo: Range | null = null;
+  const onKey = (e: KeyboardEvent): void => {
+    if (e.key !== "F10" || !e.altKey || e.ctrlKey || e.metaKey) return;
+    refreshBar();
+    if (bar.hidden) return;
+    e.preventDefault();
+    const sel = window.getSelection();
+    backTo = sel && sel.rangeCount ? sel.getRangeAt(0).cloneRange() : null;
+    insertBtn.focus();
+  };
+  wrap.addEventListener("keydown", onKey);
+  bar.addEventListener("keydown", (e) => {
+    const btns = Array.from(bar.querySelectorAll<HTMLButtonElement>("button:not([hidden])"));
+    const i = btns.indexOf(document.activeElement as HTMLButtonElement);
+    if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
+      e.preventDefault();
+      btns[(i + (e.key === "ArrowRight" ? 1 : btns.length - 1)) % btns.length]?.focus();
+    } else if (e.key === "Escape") {
+      e.preventDefault();
+      pops.close();
+      const host = barCell ? bodyOf(barCell) : null;
+      host?.closest<HTMLElement>('[contenteditable="true"]')?.focus({ preventScroll: true });
+      if (backTo) { const sel = window.getSelection(); sel?.removeAllRanges(); sel?.addRange(backTo); }
+      backTo = null;
+    }
   });
   // --- Column / row resize: a thin strip over a cell boundary, dragged to resize ---------
   const colResize = document.createElement("div");
@@ -649,13 +1002,12 @@ export function setupTableEdit(deps: TableEditDeps) {
     document.addEventListener("pointermove", onResizeMove);
     document.addEventListener("pointerup", onResizeUp);
   });
-  wrap.append(rowHandle, colHandle, cellBtn, colResize, rowResize, menu);
+  wrap.append(rowHandle, colHandle, colResize, rowResize, menu);
 
   // --- Hover positioning ----------------------------------------------------------------
   function hideHandles(): void {
     rowHandle.hidden = true;
     colHandle.hidden = true;
-    cellBtn.hidden = true;
     colResize.hidden = true;
     rowResize.hidden = true;
     curCell = null;
@@ -667,10 +1019,6 @@ export function setupTableEdit(deps: TableEditDeps) {
     const tr = curTable.getBoundingClientRect();
     const wr = wrap.getBoundingClientRect();
     const p = computeGrid(curTable).pos.get(curCell);
-    // cell menu button: top-right of the hovered cell (always reachable, shown for any cell)
-    cellBtn.hidden = false;
-    cellBtn.style.left = `${cr.right - wr.left - cellBtn.offsetWidth - 2}px`;
-    cellBtn.style.top = `${cr.top - wr.top + 2}px`;
     // The row/column handles sit at the table edge; only show them for a cell on that edge,
     // overlapping the table slightly so there is no gap to cross when reaching for them.
     if (p && p.col === 0) {
@@ -687,7 +1035,7 @@ export function setupTableEdit(deps: TableEditDeps) {
   const onMove = (e: MouseEvent): void => {
     if (menuOpen || drag || selDragging || rdrag) return;
     const tgt = e.target as HTMLElement;
-    if (tgt.closest?.(".docxedit-th, .docxedit-th-cell, .docxedit-menu, .docxedit-resize")) return; // over a control: keep
+    if (tgt.closest?.(".docxedit-th, .docxedit-tablebar, .rdoc-pop, .docxedit-menu, .docxedit-resize")) return; // over a control: keep
     // Use the <td> (the cell box) so the whole cell area works, even where the content is short.
     const td = tgt.closest?.("td") as HTMLTableCellElement | null;
     const table = td?.closest("table.docx-table") as HTMLTableElement | null;
@@ -711,7 +1059,7 @@ export function setupTableEdit(deps: TableEditDeps) {
   };
   const onSelDown = (e: MouseEvent): void => {
     if (e.button !== 0) return;
-    if ((e.target as HTMLElement).closest?.(".docxedit-th, .docxedit-th-cell, .docxedit-menu, .docxedit-resize")) return;
+    if ((e.target as HTMLElement).closest?.(".docxedit-th, .docxedit-tablebar, .rdoc-pop, .docxedit-menu, .docxedit-resize")) return;
     const td = cellUnder(e);
     clearSelection();
     selAnchor = td && wrap.contains(td) ? td : null;
@@ -749,7 +1097,7 @@ export function setupTableEdit(deps: TableEditDeps) {
     // Keep handles/selection while the click is anywhere inside a table (a drag-select ends
     // with a synthetic click on the table element, not on a cell) or on the chrome.
     const inTable = tgt.closest?.(".docx-table");
-    const inChrome = tgt.closest?.(".docxedit-th, .docxedit-th-cell, .docxedit-menu, .docxedit-resize");
+    const inChrome = tgt.closest?.(".docxedit-th, .docxedit-tablebar, .rdoc-pop, .docxedit-menu, .docxedit-resize");
     if (!inTable && !inChrome) {
       hideHandles();
       clearSelection();
@@ -763,6 +1111,12 @@ export function setupTableEdit(deps: TableEditDeps) {
   }
 
   const teardown = (): void => {
+    document.removeEventListener("selectionchange", onSelChange);
+    scroll.removeEventListener("scroll", onScroll);
+    window.removeEventListener("resize", onScroll);
+    wrap.removeEventListener("keydown", onKey);
+    pops.teardown();
+    bar.remove();
     scroll.removeEventListener("mousemove", onMove);
     scroll.removeEventListener("mousedown", onSelDown);
     scroll.removeEventListener("mousemove", onSelMove);

@@ -217,7 +217,7 @@ describe("shared engine mount", () => {
     const sel = getSelection()!;
     sel.removeAllRanges();
     sel.addRange(range);
-    const btn = [...host.querySelectorAll("button")].find((b) => b.title === "List numbering")!;
+    const btn = [...host.querySelectorAll("button")].find((b) => b.title === "List styles and numbering")!;
     btn.click();
     const item = [...host.querySelectorAll(".docxedit-menu-item")].find((b) => b.textContent === "Continue previous list")!;
     item.click();

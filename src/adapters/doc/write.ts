@@ -5,6 +5,7 @@ import { B64, b64 } from "./templates";
 import type { Note, PageGeometry } from "../../core/types";
 import { blocksFromBody } from "../docx/shapes";
 import { buildShapeRaw } from "./shape-records";
+import { defaultLevel, isStyledTree, nfcOf, treeLevels, type LevelSpec } from "../../core/liststyle";
 
 // A comment reduced to what the binary stores: an author name plus plain-text body.
 export interface DocComment {
@@ -66,13 +67,13 @@ interface Para {
   align: number; // 0 left, 1 center, 2 right, 3 justify
   runs: Run[];
   istd: number; // paragraph style index (0 = Normal, 1..6 = Heading 1..6)
-  list?: { ordered: boolean; ilvl: number; ilfo?: number; viaStyle?: boolean; hstyle?: number }; // sprmPIlfo / sprmPIlvl; ilfo set = the source's list; viaStyle = through the paragraph style
+  list?: { ordered: boolean; ilvl: number; ilfo?: number; def?: number; viaStyle?: boolean; hstyle?: number }; // sprmPIlfo / sprmPIlvl; ilfo set = the source's list; viaStyle = through the paragraph style
   indentTwips?: number; // left indent in twips
   spaceBeforeTw?: number; // space above the paragraph (twips) -> sprmPDyaBefore
   spaceAfterTw?: number; // space below the paragraph (twips) -> sprmPDyaAfter
   endChar?: number; // paragraph terminator (0x0D normally, 0x07 for table cells/rows)
   // depth: nesting level (1 = top table); a nested cell/row ends on 0x0D with the inner flags.
-  table?: { cell?: boolean; ttp?: boolean; cols?: number; shd?: (number | null)[]; header?: boolean; depth?: number; width?: number };
+  table?: { cell?: boolean; ttp?: boolean; cols?: number; shd?: (number | null)[]; header?: boolean; depth?: number; width?: number; tc?: TcLayout[] };
   noteBoundary?: SubKind; // first para of a note/comment (or its subdoc's trailing mark)
   hddStory?: number; // first paragraph of header/footer story slot 0..5 (even/odd/first)
   boxStory?: { part: 0 | 1; k: number }; // first paragraph of text box story k (k = count: the closing mark); part 1 = headers
@@ -247,9 +248,10 @@ function b64Bytes(s: string): Uint8Array {
 // The source file's embedded objects for the write in progress, and the ones the body still uses.
 type HeadingStyle = { sizeHalf?: number; b?: boolean; i?: boolean };
 // headings: the source's Heading 1..9 styles, which heading runs and styles follow
+// listDefs: one nine-level list per list tree that needs its own (numbered or styled).
 // colW: the text column's width in px; storyDepth > 0 inside a story that holds no text boxes;
 // reorder: a shape was brought forward or sent back, so the drawing follows the shapes' z.
-const writeCtx: { ole: (id: number) => CfbStorage | null; used: Set<number>; headings: Map<number, HeadingStyle>; colW: number; storyDepth: number; reorder: boolean } = { ole: () => null, used: new Set(), headings: new Map(), colW: 624, storyDepth: 0, reorder: false };
+const writeCtx: { ole: (id: number) => CfbStorage | null; used: Set<number>; headings: Map<number, HeadingStyle>; listDefs: ListDef[]; colW: number; storyDepth: number; reorder: boolean } = { ole: () => null, used: new Set(), headings: new Map(), listDefs: [], colW: 624, storyDepth: 0, reorder: false };
 
 // A shape of the editor's (a carried .doc shape, or a new one): its anchor run, its text box
 // story with it. Untouched, it keeps its source bytes; edited or new, its records are rebuilt.
@@ -477,7 +479,8 @@ function emitToc(el: HTMLElement, paras: Para[]): void {
 
 const CELL_BLOCKS = new Set(["p", "div", "h1", "h2", "h3", "h4", "h5", "h6", "li", "blockquote", "pre"]);
 /** A cell's paragraphs: one per block it holds, the last ending in the cell mark. */
-function cellParas(td: Element, depth = 1, width = 8640): Para[] {
+function cellParas(cellEl: Element, depth = 1, width = 8640): Para[] {
+  const td = cellEl.querySelector(":scope > .docx-cell") ?? cellEl; // an editor table's cell body
   const F: Fmt = { b: false, i: false, u: false, strike: false };
   const end = depth > 1 ? undefined : 0x07; // a nested cell ends on a paragraph mark
   const blocks: Element[] = [];
@@ -501,7 +504,7 @@ function cellParas(td: Element, depth = 1, width = 8640): Para[] {
   for (const b of blocks) {
     if (b.tagName === "TABLE") {
       const from = out.length;
-      for (const tr of Array.from(b.querySelectorAll(":scope > tr, :scope > tbody > tr, :scope > thead > tr"))) out.push(...rowParas(tr, depth + 1, false, width - 216));
+      out.push(...tableParas(b, depth + 1, width - 216));
       const tp = b.getAttribute("data-doc-tpos");
       if (tp) for (let k = from; k < out.length; k++) if (out[k]!.table?.ttp && out[k]!.table!.depth === depth + 1) out[k]!.frame = Uint8Array.from(atob(tp), (ch) => ch.charCodeAt(0));
       continue;
@@ -531,35 +534,103 @@ function cellParas(td: Element, depth = 1, width = 8640): Para[] {
   return out;
 }
 
-/** A row's paragraphs: each cell's, then the row-end mark carrying the row's geometry. */
-function rowParas(tr: Element, depth: number, header?: boolean, width = 8640): Para[] {
-  const cells = Array.from(tr.children).filter((c) => /^t[dh]$/.test(c.tagName.toLowerCase()));
-  const shd: (number | null)[] = [];
+/** One cell of a written row: its edges (twips), vertical merge (0, 1 = continues the cell
+    above, 3 = starts a merge) and vertical alignment (0 top, 1 middle, 2 bottom). */
+interface TcLayout { l: number; r: number; vm: number; va: number }
+
+const rowCellsOf = (tr: Element): Element[] => Array.from(tr.children).filter((c) => /^t[dh]$/.test(c.tagName.toLowerCase()));
+const tableRowsOf = (t: Element): Element[] => Array.from(t.querySelectorAll(":scope > tr, :scope > tbody > tr, :scope > thead > tr"));
+
+/** A table's paragraphs, row by row. Cells sit on one grid: a colspan spans grid columns and
+    a rowspan writes the cell as the start of a vertical merge and continuation cells below. */
+function tableParas(table: Element, depth: number, width = 8640): Para[] {
+  const rows = tableRowsOf(table);
+  const span = (td: Element, a: string): number => Math.max(1, Number(td.getAttribute(a)) || 1);
+  // Grid columns: where every cell starts, with rowspans from rows above taken into account.
+  const taken: number[][] = rows.map(() => []);
+  const place = rows.map((tr, r) => {
+    let c = 0;
+    return rowCellsOf(tr).map((td) => {
+      while (taken[r]!.includes(c)) c++;
+      const cs = span(td, "colspan"), rs = span(td, "rowspan");
+      for (let dr = 1; dr < rs && r + dr < rows.length; dr++) for (let k = 0; k < cs; k++) taken[r + dr]!.push(c + k);
+      const at = { col: c, cs, rs };
+      c += cs;
+      return at;
+    });
+  });
+  const cols = Math.max(1, ...place.map((row, r) => Math.max(0, ...row.map((p) => p.col + p.cs), ...taken[r]!.map((k) => k + 1))));
+  // Edges: the source's own grid when it still fits, else the width shared out evenly.
+  const src = (table.getAttribute("data-doc-grid") ?? "").split(",").map(Number).filter((n) => Number.isFinite(n));
+  const edges = src.length === cols + 1 && !table.querySelector(":scope > colgroup") ? src
+    : colgroupEdges(table, cols) ?? Array.from({ length: cols + 1 }, (_, k) => Math.round((k * width) / cols));
   const out: Para[] = [];
-  for (const td of cells) {
-    out.push(...cellParas(td, depth, Math.round(width / cells.length)));
-    const bg = (td as HTMLElement).style.backgroundColor || (td.getAttribute("style")?.match(/background(?:-color)?:\s*([^;]+)/i)?.[1] ?? "");
-    shd.push(bg ? (parseColor(bg) ?? null) : null);
-  }
-  out.push({ align: 0, runs: [], istd: 0, endChar: depth > 1 ? undefined : 0x07, table: { ttp: true, cols: cells.length, shd: shd.some((c) => c != null) ? shd : undefined, header: header || undefined, depth, width } });
+  const open = new Map<number, { cs: number; left: number }>(); // grid column -> rows a merge still covers
+  rows.forEach((tr, r) => {
+    const cells = rowCellsOf(tr);
+    const tc: TcLayout[] = [];
+    const shd: (number | null)[] = [];
+    const cont = (c: number): void => {
+      const o = open.get(c)!;
+      out.push({ align: 0, runs: [], istd: 0, endChar: depth > 1 ? undefined : 0x07, table: { cell: true, depth } });
+      tc.push({ l: edges[c]!, r: edges[c + o.cs]!, vm: 1, va: 0 });
+      shd.push(null);
+      if (--o.left <= 0) open.delete(c);
+    };
+    let k = 0;
+    for (let c = 0; c < cols;) {
+      if (open.has(c)) { const cs = open.get(c)!.cs; cont(c); c += cs; continue; }
+      const td = cells[k], p = place[r]![k];
+      if (!td || !p) break;
+      while (c < p.col) { if (open.has(c)) { const cs = open.get(c)!.cs; cont(c); c += cs; } else c++; }
+      k++;
+      out.push(...cellParas(td, depth, Math.max(1, edges[p.col + p.cs]! - edges[p.col]!)));
+      const el = td as HTMLElement;
+      const bg = el.style.backgroundColor || (td.getAttribute("style")?.match(/background(?:-color)?:\s*([^;]+)/i)?.[1] ?? "");
+      shd.push(bg && !/transparent/i.test(bg) ? (parseColor(bg) ?? null) : null);
+      const va = el.style.verticalAlign;
+      tc.push({ l: edges[p.col]!, r: edges[p.col + p.cs]!, vm: p.rs > 1 ? 3 : 0, va: va === "middle" ? 1 : va === "bottom" ? 2 : 0 });
+      if (p.rs > 1) open.set(p.col, { cs: p.cs, left: p.rs - 1 });
+      c = p.col + p.cs;
+    }
+    const header = tr.parentElement?.tagName.toLowerCase() === "thead";
+    out.push({ align: 0, runs: [], istd: 0, endChar: depth > 1 ? undefined : 0x07, table: { ttp: true, cols: tc.length, shd: shd.some((c) => c != null) ? shd : undefined, header: header || undefined, depth, width, tc } });
+  });
   return out;
+}
+
+/** Grid edges from a resized table's <colgroup> (px widths), or null. */
+function colgroupEdges(table: Element, cols: number): number[] | null {
+  const cg = table.querySelector(":scope > colgroup");
+  const w = cg ? Array.from(cg.children).map((c) => parseFloat((c as HTMLElement).style.width) || 0) : [];
+  if (w.length !== cols || w.some((x) => x <= 0)) return null;
+  const edges = [0];
+  for (const x of w) edges.push(edges[edges.length - 1]! + Math.round(x * 15)); // px -> twips
+  return edges;
 }
 
 function parseHtml(bodyHtml: string, txbx = false): Para[] {
   const doc = new DOMParser().parseFromString(`<body>${bodyHtml}</body>`, "text/html");
   const paras: Para[] = [];
   const blockTags = new Set(["p", "h1", "h2", "h3", "h4", "h5", "h6", "li", "div", "blockquote", "pre"]);
-  const walk = (el: Element, list: { ordered: boolean; depth: number } | null, inHead = false): void => {
+  type ListCtx = { ordered: boolean; depth: number; def?: number };
+  const walk = (el: Element, list: ListCtx | null): void => {
     for (const child of Array.from(el.children)) {
       const tag = child.tagName.toLowerCase();
       if (child.classList.contains("docx-field-toc")) emitToc(child as HTMLElement, paras);
-      else if (tag === "ul") walk(child, { ordered: false, depth: list ? list.depth + 1 : 0 });
-      else if (tag === "ol") walk(child, { ordered: true, depth: list ? list.depth + 1 : 0 });
+      else if (tag === "ul" || tag === "ol") {
+        // A numbered or styled tree gets its own list, so it numbers from its own start.
+        let def = list?.def;
+        if (!list && (tag === "ol" || child.querySelector("ol") || isStyledTree(child))) {
+          def = writeCtx.listDefs.push({ levels: treeLevels(child), start: Math.max(1, parseInt(child.getAttribute("start") || "1", 10) || 1) }) - 1;
+        }
+        walk(child, { ordered: tag === "ol", depth: list ? list.depth + 1 : 0, def });
+      }
       else if (tag === "table" && (child.getAttribute("data-doc-frame") || child.getAttribute("data-doc-tpos"))) {
         // A table in a positioned frame: every paragraph of it carries the frame. A floating
         // table: its row marks carry the position.
         const from = paras.length;
-        walk(child, list);
+        paras.push(...tableParas(child, 1));
         const bytes = (a: string) => { const v = child.getAttribute(a); return v ? Uint8Array.from(atob(v), (ch) => ch.charCodeAt(0)) : undefined; };
         const frame = bytes("data-doc-frame"), tpos = bytes("data-doc-tpos");
         for (let k = from; k < paras.length; k++) {
@@ -568,9 +639,7 @@ function parseHtml(bodyHtml: string, txbx = false): Para[] {
           if (tpos && q.table?.ttp && (q.table.depth ?? 1) === 1) q.frame = q.frame ? Uint8Array.from([...q.frame, ...tpos]) : tpos;
         }
       }
-      else if (tag === "table" || tag === "tbody") walk(child, list);
-      else if (tag === "thead") walk(child, list, true);
-      else if (tag === "tr") paras.push(...rowParas(child, 1, inHead));
+      else if (tag === "table") paras.push(...tableParas(child, 1));
       else if (txbx && groupTaken.has(child)) continue;
       else if (txbx && tag === "div" && child.classList.contains("docx-textbox") && child.getAttribute("data-doc-shape") && txbxStories(child)) {
         // A text box read with its shape: anchored at the end of the paragraph before it, its
@@ -589,14 +658,18 @@ function parseHtml(bodyHtml: string, txbx = false): Para[] {
         const base: Fmt = { b: hs ? !!hs.b : level > 0, i: !!hs?.i, u: false, strike: false };
         if (level > 0) base.sizeHalf = hs?.sizeHalf || HEADING_SIZE[level - 1];
         const runs: Run[] = [];
+        // An item's own text only: its nested lists are paragraphs of their own, after it.
+        const subs = tag === "li" ? Array.from(child.children).filter((c) => /^(UL|OL)$/.test(c.tagName)) : [];
+        const marks = subs.map((sub) => { const m = doc.createComment(""); sub.replaceWith(m); return m; });
         collectRuns(child, base, runs);
+        marks.forEach((m, k) => m.replaceWith(subs[k]!));
         // A list item is marked as one, not prefixed with a bullet character: the marker
         // comes from the list definition, which is what makes it a real list to a reader.
         // A paragraph read from a .doc list keeps that list and level (data-doc-ilfo / -ilvl).
         const srcIlfo = Number(child.getAttribute("data-doc-ilfo")) || 0;
         const srcIlvl = Math.min(8, Math.max(0, Number(child.getAttribute("data-doc-ilvl")) || 0));
         const listInfo = srcIlfo > 0 ? { ordered: list?.ordered ?? true, ilvl: srcIlvl, ilfo: srcIlfo, ...styleOf(child) }
-          : tag === "li" && list ? { ordered: list.ordered, ilvl: list.depth } : undefined;
+          : tag === "li" && list ? { ordered: list.ordered, ilvl: Math.min(8, list.depth), def: list.def } : undefined;
         const indent = tag === "li" && !srcIlfo ? 360 * ((list?.depth ?? 0) + 1) : 0;
         // A section-boundary paragraph: its mark is a section break (0x0C) and it carries the
         // ending section's geometry.
@@ -607,6 +680,7 @@ function parseHtml(bodyHtml: string, txbx = false): Para[] {
         const fr = child.getAttribute("data-doc-frame");
         const frame = fr ? Uint8Array.from(atob(fr), (ch) => ch.charCodeAt(0)) : undefined;
         paras.push({ align: blockAlign(child), runs, istd: level, list: listInfo, indentTwips: indent, spaceBeforeTw: px2tw(st.marginTop), spaceAfterTw: px2tw(st.marginBottom), secBreak, endChar: secBreak ? 0x0c : undefined, frame });
+        for (const sub of subs) walk(sub, { ordered: sub.tagName === "OL", depth: (list?.depth ?? -1) + 1, def: list?.def });
       }
     }
   };
@@ -756,7 +830,7 @@ function papxGrpprl(p: Para, textTw = 8640): Uint8Array {
   if (p.table?.ttp) {
     if (depth === 1) add(0x2417, (b) => b.u8(1)); // sprmPFTtp
     if (p.table.header) add(0x3404, (b) => b.u8(1)); // sprmTFTableHeader: repeats each page
-    const operand = buildTDef(p.table.cols || 1, p.table.width);
+    const operand = buildTDef(p.table.tc ?? evenCells(p.table.cols || 1, p.table.width));
     add(0xd608, (b) => { // sprmTDefTable (2-byte length prefix)
       b.u16(operand.length + 1); // Word counts one more than the operand it writes
       b.bytes(operand);
@@ -791,15 +865,20 @@ function buildTableShd(shd: (number | null)[], cols: number): Uint8Array {
   return b.done();
 }
 
-// sprmTDefTable operand: itcMac + rgdxaCenter (column boundaries, twips) + a TC80 per
-// column (single-line borders), spanning a 6" (8640-twip) table width, or a nested table's cell.
-function buildTDef(cols: number, total = 8640): Uint8Array {
+const evenCells = (cols: number, total = 8640): TcLayout[] =>
+  Array.from({ length: cols }, (_, i) => ({ l: Math.round((i * total) / cols), r: Math.round(((i + 1) * total) / cols), vm: 0, va: 0 }));
+
+// sprmTDefTable operand: itcMac + rgdxaCenter (cell edges, twips) + a TC80 per cell
+// (single-line borders). TCGRF: vertMerge in bits 5-6, vertAlign in bits 7-8, ftsWidth 3 (twips).
+function buildTDef(cells: TcLayout[]): Uint8Array {
   const b = new Buf();
+  const cols = cells.length;
   b.u8(cols); // itcMac
-  for (let i = 0; i <= cols; i++) b.u16(Math.round((i * total) / cols)); // rgdxaCenter
+  for (let i = 0; i <= cols; i++) b.u16((i < cols ? cells[i]!.l : cells[cols - 1]!.r) & 0xffff); // rgdxaCenter
   for (let i = 0; i < cols; i++) {
-    b.u16(0x0680); // TC80 grfcotc
-    b.u16(0); // wWidth
+    const c = cells[i]!;
+    b.u16((3 << 9) | ((c.va & 3) << 7) | ((c.vm & 3) << 5)); // TC80 grfcotc
+    b.u16(Math.max(0, c.r - c.l)); // wWidth
     for (let brc = 0; brc < 4; brc++) {
       b.u8(0x08); // dptLineWidth
       b.u8(0x01); // brcType single
@@ -821,28 +900,42 @@ function buildTDef(cols: number, total = 8640): Uint8Array {
 const LIST_LEVELS = 9; // the deepest nesting a paragraph's sprmPIlvl may name
 const LSID_BULLET = 1;
 
+/** A list written by us: its nine levels and the first number of its top level. */
+interface ListDef { levels: LevelSpec[]; start: number }
+/** Our two shared lists, bulleted and numbered, with the usual level cycles. */
+const builtinDef = (ordered: boolean): ListDef => ({ levels: Array.from({ length: LIST_LEVELS }, (_, d) => defaultLevel(ordered, d)), start: 1 });
+
 /** One LVL: its 28-byte LVLF, the level's indents, then the number text as an Xst. */
-function buildLvl(ordered: boolean): Uint8Array {
-  const b = new Buf();
-  b.u32(1); // iStartAt
-  b.u8(ordered ? 0 : 23); // nfc: 0 = arabic, 23 = bullet
-  b.u8(0); // jc = left, no legal/no-restart flags
-  // rgbxchNums: for each level, the 1-based offset in the number text of that level's
-  // placeholder. A bullet has none.
+function buildLvl(def: ListDef, d: number): Uint8Array {
+  const spec = def.levels[d]!;
+  const bullet = spec.fmt === "bullet";
+  // The number text: each %k becomes a placeholder character holding level k-1.
+  let xst = "";
   const nums = new Uint8Array(LIST_LEVELS);
-  if (ordered) nums[0] = 1; // the placeholder sits at the start of the number text
+  let n = 0;
+  if (bullet) xst = spec.text || "\u2022";
+  else for (let k = 0; k < spec.text.length; k++) {
+    const m = /^%([1-9])/.exec(spec.text.slice(k));
+    if (m && Number(m[1]) <= d + 1) { xst += String.fromCharCode(Number(m[1]) - 1); if (n < LIST_LEVELS) nums[n++] = xst.length; k++; }
+    else xst += spec.text[k];
+  }
+  const b = new Buf();
+  b.u32(d === 0 ? def.start : 1); // iStartAt
+  b.u8(nfcOf(spec.fmt));
+  b.u8(0); // jc = left, no legal/no-restart flags
+  // rgbxchNums: the 1-based offsets of the placeholders in the number text, in order.
   b.bytes(nums);
   b.u8(0); // ixchFollow: a tab after the number
   b.u32(0); // dxaIndentSav
   b.u32(0); // unused
   // The level's own indents, in the shape Word writes them: a left indent, a hanging
   // indent for the marker, and a tab stop at the text position.
-  const left = 567;
+  const left = 360 * (d + 1);
   const papx = new Buf();
   papx.u16(0x845e); // sprmPDxaLeft
   papx.u16(left);
   papx.u16(0x8460); // sprmPDxaLeft1: hanging indent
-  papx.u16(0xfee5);
+  papx.u16(0x10000 - 360);
   papx.u16(0xc615); // sprmPChgTabsPapx
   papx.u8(5);
   papx.u8(0); // cTabsDel
@@ -855,9 +948,6 @@ function buildLvl(ordered: boolean): Uint8Array {
   b.u8(0); // ilvlRestartLim
   b.u8(0); // grfhic
   b.bytes(papxBytes);
-  // The number text. A numbered level is a placeholder character holding the level index,
-  // then the separator; a bulleted one is the bullet glyph itself.
-  const xst = ordered ? `${String.fromCharCode(0)}.` : "\u2022";
   b.u16(xst.length);
   for (const ch of xst) b.u16(ch.charCodeAt(0));
   return b.done();
@@ -883,36 +973,37 @@ function remapLvl(raw: Uint8Array, fonts: { at: number; ftc: number }[], srcFont
   return out;
 }
 
-/** Lsids for our two built-in lists that no source list uses. */
-function defaultLsids(src?: ListSource): [number, number] {
+/** Our lists: the shared bulleted and numbered ones, then one per tree that needs its own. */
+const ourDefs = (): ListDef[] => [builtinDef(false), builtinDef(true), ...writeCtx.listDefs];
+/** An lsid for each of our lists that no source list uses. */
+function defaultLsids(src: ListSource | undefined, count: number): number[] {
   const used = new Set(src?.lists.lists.map((l) => l.lsid) ?? []);
   const ids: number[] = [];
-  for (let id = LSID_BULLET; ids.length < 2; id++) if (!used.has(id)) ids.push(id);
-  return [ids[0]!, ids[1]!];
+  for (let id = LSID_BULLET; ids.length < count; id++) if (!used.has(id)) ids.push(id);
+  return ids;
 }
 
 function buildPlfLst(src: ListSource | undefined, ftc: (name: string) => number): { bytes: Uint8Array; declaredLen: number } {
   const b = new Buf();
   const srcLists = src?.lists.lists ?? [];
-  b.u16(srcLists.length + 2); // cLst
+  const defs = ourDefs();
+  b.u16(srcLists.length + defs.length); // cLst
   // Source lists first, unchanged but for their style links (our stylesheet is new).
   for (const l of srcLists) {
     const lstf = l.raw.slice();
     for (let i = 0; i < LIST_LEVELS; i++) { lstf[8 + i * 2] = 0xff; lstf[9 + i * 2] = 0x0f; }
     b.bytes(lstf);
   }
-  for (const lsid of defaultLsids(src)) {
+  for (const lsid of defaultLsids(src, defs.length)) {
     b.u32(lsid);
     b.u32(lsid); // tplc
     for (let i = 0; i < LIST_LEVELS; i++) b.u16(0x0fff); // rgistdPara: no style per level
-    // fSimpleList: one level definition rather than nine. Written with nine, a reader takes
-    // the first level of the FIRST list for every list, so a numbered list came out bulleted.
-    b.u8(1);
+    b.u8(0); // not fSimpleList: nine levels follow
     b.u8(0); // grfhic
   }
-  const declaredLen = 2 + (srcLists.length + 2) * 28;
+  const declaredLen = 2 + (srcLists.length + defs.length) * 28;
   for (const l of srcLists) for (const lv of l.levels) b.bytes(remapLvl(lv.raw, lv.fonts, src!.fonts, ftc));
-  for (const ordered of [false, true]) b.bytes(buildLvl(ordered));
+  for (const def of defs) for (let d = 0; d < LIST_LEVELS; d++) b.bytes(buildLvl(def, d));
   return { bytes: b.done(), declaredLen };
 }
 
@@ -920,9 +1011,10 @@ function buildPlfLst(src: ListSource | undefined, ftc: (name: string) => number)
 function buildPlfLfo(src: ListSource | undefined, ftc: (name: string) => number): Uint8Array {
   const b = new Buf();
   const srcLfos = src?.lists.lfos ?? [];
-  b.u32(srcLfos.length + 2); // lfoMac
+  const count = ourDefs().length;
+  b.u32(srcLfos.length + count); // lfoMac
   for (const f of srcLfos) b.bytes(f.raw);
-  for (const lsid of defaultLsids(src)) {
+  for (const lsid of defaultLsids(src, count)) {
     b.u32(lsid);
     b.u32(0); // unused
     b.u32(0); // unused
@@ -936,7 +1028,7 @@ function buildPlfLfo(src: ListSource | undefined, ftc: (name: string) => number)
     for (const d of f.dataLevels) data.set(remapLvl(d.level.raw, d.level.fonts, src!.fonts, ftc), d.at);
     b.bytes(data);
   }
-  for (let i = 0; i < 2; i++) b.u32(0);
+  for (let i = 0; i < count; i++) b.u32(0);
   return b.done();
 }
 
@@ -1692,6 +1784,7 @@ export function htmlToDoc(bodyHtml: string, page?: PageGeometry, notes?: Note[],
   writeCtx.colW = page ? page.widthPx - page.margin.left - page.margin.right : 624;
   writeCtx.storyDepth = 0;
   writeCtx.reorder = false;
+  writeCtx.listDefs = [];
   try {
     return writeDoc(bodyHtml, page, notes, comments, hf, opts);
   } finally {
@@ -1699,6 +1792,7 @@ export function htmlToDoc(bodyHtml: string, page?: PageGeometry, notes?: Note[],
     writeCtx.ole = () => null;
     writeCtx.used = new Set();
     writeCtx.headings = new Map();
+    writeCtx.listDefs = [];
   }
 }
 
@@ -1755,6 +1849,13 @@ function writeDoc(bodyHtml: string, page?: PageGeometry, notes?: Note[], comment
   };
   pushBoxes(0, mainParas);
   pushBoxes(1, hddParas);
+  // Source lists keep their 1-based index; ours come after them: the shared bulleted and
+  // numbered lists, then one per tree that has its own.
+  const srcLfoCount = listSrc?.lists.lfos.length ?? 0;
+  for (const p of paras) {
+    if (!p.list) continue;
+    if (!p.list.ilfo || p.list.ilfo > srcLfoCount) p.list.ilfo = srcLfoCount + (p.list.def != null ? 3 + p.list.def : p.list.ordered ? 2 : 1);
+  }
   // Lists the source set through a paragraph style go through a style here too: a heading's
   // level style, or a list style of our own; other paragraphs carry their list directly.
   const srcLfos = listSrc?.lists.lfos.length ?? 0;
@@ -2087,12 +2188,6 @@ function writeDoc(bodyHtml: string, page?: PageGeometry, notes?: Note[], comment
   };
   // The list tables, written only when the document actually has a list.
   const anyList = paras.some((p) => p.list);
-  // Source lists keep their 1-based index; our two built-in lists come after them.
-  const srcLfoCount = listSrc?.lists.lfos.length ?? 0;
-  for (const p of paras) {
-    if (!p.list) continue;
-    if (!p.list.ilfo || p.list.ilfo > srcLfoCount) p.list.ilfo = srcLfoCount + (p.list.ordered ? 2 : 1);
-  }
   const lstPlc = ((): { fc: number; lcb: number } => {
     if (!anyList) return { fc: 0, lcb: 0 };
     const fc = tbl.length;

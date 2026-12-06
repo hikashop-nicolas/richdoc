@@ -796,3 +796,38 @@ describe("doc write -> read round trip", () => {
     expect(twice).toBe(once);
   });
 });
+
+describe("table bar properties", () => {
+  it("round-trips header rows, shading and vertical alignment, and leaves other cells top-aligned", () => {
+    const html = docToHtml(htmlToDoc('<table><thead><tr><td>H</td><td>H2</td></tr></thead><tbody><tr><td style="background-color:#ff0000;vertical-align:bottom">A</td><td>B</td></tr></tbody></table><p>z</p>'));
+    expect(html).toMatch(/<thead><tr><td[^>]*>H<\/td>/);
+    expect(html).toMatch(/<td style="[^"]*background-color:#ff0000;vertical-align:bottom">A<\/td>/);
+    expect(html).not.toContain("vertical-align:middle");
+    const mid = docToHtml(htmlToDoc('<table><tr><td style="vertical-align:middle">M</td></tr></table>'));
+    expect(mid).toMatch(/vertical-align:middle">M</);
+  });
+
+  it("round-trips merged cells and the source's column edges", () => {
+    const src = '<table data-doc-grid="0,2000,5000"><tr><td colspan="2">A</td></tr><tr><td rowspan="2">B</td><td>C</td></tr><tr><td>D</td></tr></table><p>z</p>';
+    const html = docToHtml(htmlToDoc(src));
+    expect(html).toContain('data-doc-grid="0,2000,5000"');
+    expect(html).toMatch(/<tr><td colspan="2"[^>]*>A<\/td><\/tr>/);
+    expect(html).toMatch(/<tr><td rowspan="2"[^>]*>B<\/td><td[^>]*>C<\/td><\/tr><tr><td[^>]*>D<\/td><\/tr>/);
+  });
+
+  it("saves each paragraph of an editor table cell as its own paragraph", () => {
+    const html = docToHtml(htmlToDoc('<table class="docx-table"><tr><td><div class="docx-cell"><p>one</p><p>two</p></div></td></tr></table><p>z</p>'));
+    expect(html).toMatch(/<td[^>]*><p>one<\/p><p>two<\/p><\/td>/);
+  });
+});
+
+describe("nested lists", () => {
+  const parse = (html: string) => new DOMParser().parseFromString(`<body>${html}</body>`, "text/html").body;
+  it("writes .doc lists nested deeper than two levels, numbered and bulleted", () => {
+    const back = parse(docToHtml(htmlToDoc("<ol><li>one<ol><li>two<ol><li>three<ol><li>four</li></ol></li></ol></li></ol></li><li>five</li></ol><ul><li>b1<ul><li>b2<ul><li>b3</li></ul></li></ul></li></ul>")));
+    const items = Array.from(back.querySelectorAll("li"));
+    expect(items.map((li) => li.textContent)).toEqual(["one", "two", "three", "four", "five", "b1", "b2", "b3"]);
+    expect(items.map((li) => li.getAttribute("data-doc-ilvl"))).toEqual(["0", "1", "2", "3", "0", "0", "1", "2"]);
+    expect(items.map((li) => li.style.listStyleType.replace(/["']/g, "").trim())).toEqual(["1.", "a.", "i.", "1.", "2.", "•", "◦", "▪"]);
+  });
+});
