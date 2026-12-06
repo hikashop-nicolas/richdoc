@@ -470,6 +470,26 @@ const dict: Dict = {
   shapeSize: "Size",
   shapeOtherColor: "Other colour",
   shapeKeepRatio: "Keep proportions",
+  // Table bar.
+  tableBar: "Table (Alt+F10)",
+  tableInsert: "Insert rows or columns",
+  tableDelete: "Delete rows, columns or table",
+  tableDelTable: "Delete table",
+  tableMerge: "Merge or split cells",
+  tableShading: "Cell shading",
+  tableNoShading: "No shading",
+  tableVAlign: "Vertical alignment",
+  tableVTop: "Align top",
+  tableVMiddle: "Align middle",
+  tableVBottom: "Align bottom",
+  tableHeaderRow: "Repeat as header row",
+  tableBorders: "Cell borders",
+  // List menu.
+  listMenu: "List styles and numbering",
+  listBullets: "Bullets",
+  listNumbers: "Numbers",
+  listMultilevel: "Multilevel",
+  listStartAtLabel: "Start at",
 };
 
 export default dict;

@@ -220,6 +220,49 @@ interface ParaProps {
   spaceBeforeTw?: number; // sprmPDyaBefore: space above the paragraph (twips)
   spaceAfterTw?: number; // sprmPDyaAfter: space below the paragraph (twips)
   cellShd?: (string | null)[]; // per-cell background colour (#rrggbb) from sprmTDefTableShd, on a ttp
+  tdef?: TDef; // sprmTDefTable: the row's cell boundaries and per-cell merge / vertical alignment
+}
+
+/** Where each cell of a table sits on the grid of all its rows' boundaries: its column span,
+    the rows a vertical merge spans, the cells a merge covers, and its vertical alignment. Null
+    when a row's boundaries are unknown. */
+export function tableLayout(counts: number[], defs: (TDef | undefined)[]): { grid: number[]; cells: { colspan: number; rowspan: number; covered?: boolean; va: number }[][] } | null {
+  if (!counts.length || counts.some((n, r) => defs[r]?.bounds.length !== n + 1)) return null;
+  const all = [...new Set(defs.flatMap((d) => d!.bounds))].sort((a, b) => a - b);
+  const grid: number[] = [];
+  for (const x of all) if (!grid.length || x - grid[grid.length - 1]! > 10) grid.push(x); // near-equal edges are one
+  const col = (x: number): number => { let k = 0; while (k + 1 < grid.length && grid[k + 1]! - 10 <= x) k++; return k; };
+  const open = new Map<number, { colspan: number; rowspan: number; va: number }>();
+  const cells = counts.map((n, r) => Array.from({ length: n }, (_, i) => {
+    const d = defs[r]!;
+    const c0 = col(d.bounds[i]!), c1 = Math.max(c0 + 1, col(d.bounds[i + 1]!));
+    const cell = { colspan: c1 - c0, rowspan: 1, covered: false, va: d.va[i] ?? 0 };
+    const top = open.get(c0);
+    if (d.vm[i] === 1 && top && top.colspan === cell.colspan) { top.rowspan++; cell.covered = true; return cell; }
+    if (d.vm[i] === 3) open.set(c0, cell); else open.delete(c0);
+    return cell;
+  }));
+  return { grid, cells };
+}
+
+/** A row's sprmTDefTable: cell boundaries (twips) and, per cell, vertMerge and vertAlign. */
+export interface TDef { bounds: number[]; vm: number[]; va: number[] }
+
+// itcMac, rgdxaCenter (itcMac + 1 signed twips), then a TC80 (20 bytes) per cell: grfcotc's
+// bits 5-6 are vertMerge (1 = continues the cell above, 3 = starts a merge), bits 7-8 vertAlign.
+export function parseTDef(v: Uint8Array): TDef | undefined {
+  const n = v[0] ?? 0;
+  if (!n || v.length < 1 + (n + 1) * 2) return undefined;
+  const dv = new DataView(v.buffer, v.byteOffset, v.byteLength);
+  const bounds: number[] = [];
+  for (let k = 0; k <= n; k++) bounds.push(dv.getInt16(1 + k * 2, true));
+  const vm: number[] = [], va: number[] = [];
+  for (let k = 0, o = 1 + (n + 1) * 2; k < n; k++, o += 20) {
+    const g = o + 2 <= v.length ? dv.getUint16(o, true) : 0;
+    vm.push((g >> 5) & 3);
+    va.push((g >> 7) & 3);
+  }
+  return { bounds, vm, va };
 }
 
 // One COLORREF from a Shd: 4 bytes {red, green, blue, fAuto}. fAuto 0xFF means "automatic" (no
@@ -345,6 +388,7 @@ function decodeParaSprms(g: Uint8Array): ParaProps {
     else len = [1, 1, 2, 4, 2, 2, 0, 3][spra]!;
     const v = g.subarray(i, i + len);
     i += len;
+    if (op === 0xd608) p.tdef = parseTDef(v);
     if (FRAME_SPRMS.has(op)) p.frame = [...(p.frame ?? []), op & 0xff, op >> 8, ...v];
     if (TPOS_SPRMS.has(op)) p.tpos = [...(p.tpos ?? []), op & 0xff, op >> 8, ...v];
     if (op === 0x2403 || op === 0x2461) p.align = v[0];
@@ -1818,6 +1862,7 @@ function buildHtml(
   let tableRows: string[][] = [];
   let tableRowHdr: boolean[] = [];
   let tableRowShd: (string | null)[][] = []; // per-row, per-cell background colour (parallel to tableRows)
+  let tableRowDef: (TDef | undefined)[] = []; // per-row cell boundaries and merges
   let rowCells: string[] = [];
   let cellParas: string[] = []; // finished paragraphs of the current cell
   // Tables nested in a cell: nest[k] is the open table at depth k + 2.
@@ -1837,10 +1882,15 @@ function buildHtml(
   let tablePos: number[] | undefined; // a floating table's position (its first row's)
   const flushTable = (): void => {
     if (!tableRows.length) return;
+    const lay = tableLayout(tableRows.map((c) => c.length), tableRowDef);
     const row = (cells: string[], r: number): string => `<tr>${cells.map((c, i) => {
+      const L = lay?.cells[r]![i];
+      if (L?.covered) return "";
       const bg = tableRowShd[r]?.[i];
-      const style = `border:1px solid #999;padding:2px 6px${bg ? `;background-color:${bg}` : ""}`;
-      return `<td style="${style}">${c || "<br>"}</td>`;
+      const va = L?.va === 1 ? ";vertical-align:middle" : L?.va === 2 ? ";vertical-align:bottom" : "";
+      const style = `border:1px solid #999;padding:2px 6px${bg ? `;background-color:${bg}` : ""}${va}`;
+      const span = (L && L.colspan > 1 ? ` colspan="${L.colspan}"` : "") + (L && L.rowspan > 1 ? ` rowspan="${L.rowspan}"` : "");
+      return `<td${span} style="${style}">${c || "<br>"}</td>`;
     }).join("")}</tr>`;
     // Leading rows flagged to repeat on each page become a <thead>, so the designation
     // survives instead of the table coming back as all-body rows.
@@ -1850,12 +1900,13 @@ function buildHtml(
     const bodyRows = tableRows.slice(head).map((c, i) => row(c, i + head)).join("");
     blocks.push({
       tag: "table",
-      attr: ' style="border-collapse:collapse"' + (tableFrame ? ` data-doc-frame="${bytesToBase64(Uint8Array.from(tableFrame))}"` : "") + (tablePos ? ` data-doc-tpos="${bytesToBase64(Uint8Array.from(tablePos))}"` : ""),
+      attr: ' style="border-collapse:collapse"' + (lay ? ` data-doc-grid="${lay.grid.join(",")}"` : "") + (tableFrame ? ` data-doc-frame="${bytesToBase64(Uint8Array.from(tableFrame))}"` : "") + (tablePos ? ` data-doc-tpos="${bytesToBase64(Uint8Array.from(tablePos))}"` : ""),
       inner: headRows ? `<thead>${headRows}</thead><tbody>${bodyRows}</tbody>` : bodyRows,
     });
     tableRows = [];
     tableRowShd = [];
     tableRowHdr = [];
+    tableRowDef = [];
     tableFrame = undefined;
     tablePos = undefined;
   };
@@ -1931,6 +1982,7 @@ function buildHtml(
         tableRows.push(rowCells);
         tableRowHdr.push(!!pp.tableHeader);
         tableRowShd.push(pp.cellShd ?? []);
+        tableRowDef.push(pp.tdef);
         rowCells = [];
       } else {
         rowCells.push(cellHtml());

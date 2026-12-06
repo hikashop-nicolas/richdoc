@@ -127,3 +127,13 @@ export function equivalentStyleName(auto: Element, st: Element): string | null {
   }
   return null;
 }
+
+/** A table's rows in order, header rows and row groups included. */
+export function odtTableRows(el: Element): Element[] {
+  const out: Element[] = [];
+  for (const c of Array.from(el.children)) {
+    if (c.tagName === "table:table-row") out.push(c);
+    else if (/^table:table-(header-rows|rows|row-group)$/.test(c.tagName)) out.push(...odtTableRows(c));
+  }
+  return out;
+}

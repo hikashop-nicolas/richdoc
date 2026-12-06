@@ -8,8 +8,9 @@ import { zipAsync } from "../../core/zip";
 import { firstFontFamily, fontSizeToHalfPt, toHex6, imageLayoutFromEl, blockBorders, parseCssBorder } from "../../core/util";
 import type { BlockBorderSide } from "../../core/util";
 import type { NewStyle, Note, PageBorder, PageGeometry } from "../../core/types";
-import { NS, fmtKey, FMT0, ODF_ALIGN, importPassthrough, IMG_MIME, equivalentStyleName } from "./shared";
+import { NS, fmtKey, FMT0, ODF_ALIGN, importPassthrough, IMG_MIME, equivalentStyleName, odtTableRows } from "./shared";
 import type { Fmt } from "./shared";
+import { isStyledTree, treeLevels, type LevelSpec } from "../../core/liststyle";
 import { applyFrameLayout } from "./image-layout";
 
 const pxToCm = (px: number): string => `${Math.round((px / (96 / 2.54)) * 1000) / 1000}cm`;
@@ -640,6 +641,46 @@ function htmlInlineToOdf(node: Node, parent: Element, f: Fmt, ctx: OdfCtx, rprSt
   }
 }
 
+const ODF_NUM: Record<string, string> = { decimal: "1", lowerLetter: "a", upperLetter: "A", lowerRoman: "i", upperRoman: "I" };
+let odtStyledListSeq = 0;
+/** A list style from a styled list's levels: a number level shows its prefix, the counters of
+    the levels its label names (text:display-levels) and its suffix; a bullet level its glyph. */
+function styledListStyle(ctx: OdfCtx, levels: LevelSpec[], start: number): string {
+  const ls = ctx.doc.createElementNS(NS.text, "text:list-style");
+  const name = `OT_LS${++odtStyledListSeq}`;
+  ls.setAttributeNS(NS.style, "style:name", name);
+  for (let l = 1; l <= 10; l++) {
+    const spec = levels[Math.min(l - 1, levels.length - 1)]!;
+    const bullet = spec.fmt === "bullet";
+    const lvl = ctx.doc.createElementNS(NS.text, bullet ? "text:list-level-style-bullet" : "text:list-level-style-number");
+    lvl.setAttributeNS(NS.text, "text:level", String(l));
+    if (bullet) lvl.setAttributeNS(NS.text, "text:bullet-char", spec.text || "•");
+    else {
+      const marks = [...spec.text.matchAll(/%[1-9]/g)];
+      const first = marks[0]?.index ?? 0;
+      const last = marks.length ? marks[marks.length - 1]!.index! + 2 : 0;
+      lvl.setAttributeNS(NS.style, "style:num-format", ODF_NUM[spec.fmt] ?? "1");
+      if (spec.text.slice(0, first)) lvl.setAttributeNS(NS.style, "style:num-prefix", spec.text.slice(0, first));
+      if (spec.text.slice(last)) lvl.setAttributeNS(NS.style, "style:num-suffix", spec.text.slice(last));
+      if (marks.length > 1) lvl.setAttributeNS(NS.text, "text:display-levels", String(marks.length));
+      if (l === 1 && start > 1) lvl.setAttributeNS(NS.text, "text:start-value", String(start));
+    }
+    const lp = ctx.doc.createElementNS(NS.style, "style:list-level-properties");
+    lp.setAttributeNS(NS.text, "text:list-level-position-and-space-mode", "label-alignment");
+    const la = ctx.doc.createElementNS(NS.style, "style:list-level-label-alignment");
+    la.setAttributeNS(NS.text, "text:label-followed-by", "listtab");
+    la.setAttributeNS(NS.fo, "fo:margin-left", `${l * 0.635}cm`);
+    la.setAttributeNS(NS.fo, "fo:text-indent", "-0.635cm");
+    lp.appendChild(la);
+    lvl.appendChild(lp);
+    ls.appendChild(lvl);
+  }
+  const reused = equivalentStyleName(ctx.auto, ls);
+  if (reused) return reused;
+  ctx.auto.appendChild(ls);
+  return name;
+}
+
 /** A 10-level list style, all-number or all-bullet, cached on the context. Each text:list
     element carries the style matching its own tag, so nesting ol/ul in any order round-trips. */
 function listStyleFor(ctx: OdfCtx, ordered: boolean, start = 1): string {
@@ -679,11 +720,13 @@ function listStyleFor(ctx: OdfCtx, ordered: boolean, start = 1): string {
   return name;
 }
 
-function htmlListToOdf(el: HTMLElement, ctx: OdfCtx): Element {
+function htmlListToOdf(el: HTMLElement, ctx: OdfCtx, styled?: string): Element {
   const ordered = el.tagName.toLowerCase() === "ol";
   const start = ordered ? Math.max(1, parseInt(el.getAttribute("start") || "1", 10) || 1) : 1;
   const list = ctx.doc.createElementNS(NS.text, "text:list");
-  list.setAttributeNS(NS.text, "text:style-name", listStyleFor(ctx, ordered, start));
+  // A list styled in the editor: one list style from its levels, for the list and its sublists.
+  if (styled === undefined && isStyledTree(el)) styled = styledListStyle(ctx, treeLevels(el), start);
+  list.setAttributeNS(NS.text, "text:style-name", styled ?? listStyleFor(ctx, ordered, start));
   for (const li of Array.from(el.children)) {
     if (li.tagName.toLowerCase() !== "li") continue;
     const item = ctx.doc.createElementNS(NS.text, "text:list-item");
@@ -692,7 +735,7 @@ function htmlListToOdf(el: HTMLElement, ctx: OdfCtx): Element {
     item.appendChild(p);
     for (const nested of Array.from(li.children)) {
       const nt = nested.tagName.toLowerCase();
-      if (nt === "ul" || nt === "ol") item.appendChild(htmlListToOdf(nested as HTMLElement, ctx));
+      if (nt === "ul" || nt === "ol") item.appendChild(htmlListToOdf(nested as HTMLElement, ctx, styled));
     }
     list.appendChild(item);
   }
@@ -704,10 +747,10 @@ function htmlListToOdf(el: HTMLElement, ctx: OdfCtx): Element {
 function rebuildOdtTable(tableEl: HTMLElement, stash: string, ctx: OdfCtx): Element | null {
   const tbl = importPassthrough(ctx.doc, stash);
   if (!tbl || tbl.tagName !== "table:table") return tbl;
-  const cells = Array.from(tableEl.querySelectorAll(".docx-cell"));
+  // Only this table's own cells: a nested table's cells belong to its own rebuild.
+  const cells = Array.from(tableEl.querySelectorAll(".docx-cell")).filter((c) => c.closest(".docx-table") === tableEl);
   let i = 0;
-  for (const tr of Array.from(tbl.children)) {
-    if (tr.tagName !== "table:table-row") continue;
+  for (const tr of odtTableRows(tbl)) {
     for (const tc of Array.from(tr.children)) {
       if (tc.tagName !== "table:table-cell") continue; // covered cells stay as-is
       const cellEl = cells[i++];
@@ -836,15 +879,19 @@ function findCellStyle(ctx: OdfCtx, name: string): Element | undefined {
     if (st.getAttribute("style:name") === name && st.getAttribute("style:family") === "table-cell") return st;
   return undefined;
 }
-/** A table-cell automatic style carrying the cell's borders. The preserved cell style (if any)
-    is cloned so its other properties (background, padding) survive, then its borders are
-    replaced with the per-side spec. Cached per (base style + border spec). */
-function cellBorderStyleFor(ctx: OdfCtx, td: HTMLTableCellElement): string | null {
-  if (!td.classList.contains("rdoc-bordered")) return null;
+/** A table-cell automatic style carrying the cell's edited borders, shading and vertical
+    alignment. The preserved cell style (if any) is cloned so its other properties survive.
+    Cached per (base style + edits). */
+function cellStyleFor(ctx: OdfCtx, td: HTMLTableCellElement): string | null {
+  const bordered = td.classList.contains("rdoc-bordered");
+  const shd = td.getAttribute("data-rdoc-shd");
+  const va = td.getAttribute("data-rdoc-valign");
+  if (!bordered && !shd && !va) return null;
   const sides = [["t", "border-top"], ["r", "border-right"], ["b", "border-bottom"], ["l", "border-left"]] as const;
-  const spec = sides.map(([s]) => odtBorderValue(td, s));
+  const spec = bordered ? sides.map(([s]) => odtBorderValue(td, s)) : [];
+  const bg = shd ? (/^#[0-9a-f]{6}$/i.test(shd) ? shd.toLowerCase() : "transparent") : "";
   const baseName = td.getAttribute("data-odt-cellstyle") ?? "";
-  const key = "cellb:" + baseName + "|" + spec.join("|");
+  const key = "cellb:" + baseName + "|" + spec.join("|") + "|" + bg + "|" + (va ?? "");
   const cached = ctx.created.get(key);
   if (cached) return cached;
   const name = `OTc${++odtCellBorderSeq}`;
@@ -855,14 +902,19 @@ function cellBorderStyleFor(ctx: OdfCtx, td: HTMLTableCellElement): string | nul
     st = base.cloneNode(true) as Element;
     st.setAttributeNS(NS.style, "style:name", name);
     props = st.getElementsByTagName("style:table-cell-properties")[0] ?? st.appendChild(ctx.doc.createElementNS(NS.style, "style:table-cell-properties"));
-    for (const a of ["border", "border-top", "border-right", "border-bottom", "border-left"]) props.removeAttributeNS(NS.fo, a);
+    if (bordered) for (const a of ["border", "border-top", "border-right", "border-bottom", "border-left"]) props.removeAttributeNS(NS.fo, a);
   } else {
     st = ctx.doc.createElementNS(NS.style, "style:style");
     st.setAttributeNS(NS.style, "style:name", name);
     st.setAttributeNS(NS.style, "style:family", "table-cell");
     props = st.appendChild(ctx.doc.createElementNS(NS.style, "style:table-cell-properties"));
   }
-  sides.forEach(([, attr], i) => props.setAttributeNS(NS.fo, `fo:${attr}`, spec[i]!));
+  if (bordered) sides.forEach(([, attr], i) => props.setAttributeNS(NS.fo, `fo:${attr}`, spec[i]!));
+  if (bg) {
+    props.setAttributeNS(NS.fo, "fo:background-color", bg);
+    for (const im of Array.from(props.getElementsByTagName("style:background-image"))) props.removeChild(im);
+  }
+  if (va) props.setAttributeNS(NS.style, "style:vertical-align", va === "middle" || va === "bottom" ? va : "top");
   ctx.auto.appendChild(st);
   ctx.created.set(key, name);
   return name;
@@ -911,6 +963,7 @@ function buildNewOdtTable(tableEl: HTMLElement, ctx: OdfCtx): Element {
   // Walk the grid so a vertical merge writes number-rows-spanned + covered cells below.
   const covered = (): Element => ctx.doc.createElementNS(NS.table, "table:covered-table-cell");
   const occupied: ({ rows: number; span: number } | null)[] = [];
+  let headRows: Element | null = null; // the <thead> rows repeat on each page
   for (const tr of rows) {
     const wtr = ctx.doc.createElementNS(NS.table, "table:table-row");
     const rh = parseFloat((tr as HTMLElement).style.height);
@@ -931,7 +984,7 @@ function buildNewOdtTable(tableEl: HTMLElement, ctx: OdfCtx): Element {
       const cs = td.colSpan || 1;
       const rs = td.rowSpan || 1;
       const tc = ctx.doc.createElementNS(NS.table, "table:table-cell");
-      const bstyle = cellBorderStyleFor(ctx, td);
+      const bstyle = cellStyleFor(ctx, td);
       const cstyle = bstyle ?? td.getAttribute("data-odt-cellstyle");
       if (cstyle) tc.setAttributeNS(NS.table, "table:style-name", cstyle);
       if (cs > 1) tc.setAttributeNS(NS.table, "table:number-columns-spanned", String(cs));
@@ -947,7 +1000,10 @@ function buildNewOdtTable(tableEl: HTMLElement, ctx: OdfCtx): Element {
       if (rs > 1) occupied[col] = { rows: rs - 1, span: cs };
       col += cs;
     }
-    tbl.appendChild(wtr);
+    if (tr.parentElement?.tagName === "THEAD") {
+      headRows ??= tbl.appendChild(ctx.doc.createElementNS(NS.table, "table:table-header-rows"));
+      headRows.appendChild(wtr);
+    } else tbl.appendChild(wtr);
   }
   return tbl;
 }
