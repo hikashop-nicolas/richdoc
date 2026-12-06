@@ -336,6 +336,19 @@ interface Span<T> {
 }
 
 // Walk the FKP pages referenced by a PlcfBte, decoding each run's grpprl.
+// sprmPHugePapx: the paragraph's sprms live in the Data stream (a u16 size, then the sprms).
+function expandHugePapx(g: Uint8Array, data?: Uint8Array): Uint8Array {
+  if (g.length < 8 || g[2] !== 0x46 || g[3] !== 0x66 || !data) return g;
+  const at = (g[4]! | (g[5]! << 8) | (g[6]! << 16) | (g[7]! << 24)) >>> 0;
+  if (at + 2 > data.length) return g;
+  const cb = data[at]! | (data[at + 1]! << 8);
+  const out = new Uint8Array(2 + cb + g.length - 8);
+  out.set(g.subarray(0, 2));
+  out.set(data.subarray(at + 2, at + 2 + cb), 2);
+  out.set(g.subarray(8), 2 + cb); // any sprms after the pointer still apply
+  return out;
+}
+
 function readFkpSpans<T>(
   wd: Uint8Array,
   table: Uint8Array,
@@ -343,6 +356,7 @@ function readFkpSpans<T>(
   lcbPlc: number,
   isPapx: boolean,
   decode: (g: Uint8Array) => T,
+  data?: Uint8Array,
 ): Span<T>[] {
   if (lcbPlc < 8) return [];
   const plc = table.subarray(fcPlc, fcPlc + lcbPlc);
@@ -368,7 +382,7 @@ function readFkpSpans<T>(
           const cb = fkp[bOff * 2];
           const grpprlLen = cb === 0 ? fkp[bOff * 2 + 1] * 2 : cb * 2 - 1;
           const start = bOff * 2 + (cb === 0 ? 2 : 1);
-          props = decode(fkp.subarray(start, start + grpprlLen)); // includes istd
+          props = decode(expandHugePapx(fkp.subarray(start, start + grpprlLen), data)); // includes istd
         }
       } else {
         const off = fkp[wordOffBase + r];
@@ -981,7 +995,7 @@ export function docToParts(bytes: Uint8Array): DocParts {
   const chpxPlc = fib.fc(FC.plcfBteChpx);
   const papxPlc = fib.fc(FC.plcfBtePapx);
   const charSpans = readFkpSpans(wd, table, chpxPlc.fc, chpxPlc.lcb, false, (g) => decodeCharSprms(g, fonts));
-  const paraSpans = readFkpSpans(wd, table, papxPlc.fc, papxPlc.lcb, true, decodeParaSprms);
+  const paraSpans = readFkpSpans(wd, table, papxPlc.fc, papxPlc.lcb, true, decodeParaSprms, cfb.get("Data"));
   const stshFc = fib.fc(FC.stshf);
   const headings = parseStyleHeadings(table, stshFc.fc, stshFc.lcb);
   const styleChps = parseStyleChps(table, stshFc.fc, stshFc.lcb, fonts);

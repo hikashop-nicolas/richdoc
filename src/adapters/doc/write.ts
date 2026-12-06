@@ -809,6 +809,17 @@ function papxStored(p: ParaRun): Uint8Array {
   return grpprl.length % 2 === 0 ? new Uint8Array([...grpprl, 0]) : grpprl;
 }
 
+// A paragraph's sprms too big for an FKP page (a wide table row) move to the Data stream,
+// and the page keeps only sprmPHugePapx pointing at them.
+const HUGE_PAPX = 480;
+function hugePapx(grpprl: Uint8Array, data: Buf): Uint8Array {
+  if (grpprl.length <= HUGE_PAPX) return grpprl;
+  const at = data.length;
+  data.u16(grpprl.length);
+  data.bytes(grpprl);
+  return new Uint8Array([0x46, 0x66, at & 0xff, (at >> 8) & 0xff, (at >> 16) & 0xff, at >>> 24]);
+}
+
 function papxPageFits(paras: ParaRun[], from: number, to: number): boolean {
   const n = to - from;
   const headerEnd = 4 * (n + 1) + 13 * n; // FC array + aBxPap (13 bytes each)
@@ -1307,7 +1318,6 @@ export function htmlToDoc(bodyHtml: string, page?: PageGeometry, notes?: Note[],
     r.picLoc = dataBuf.length;
     dataBuf.bytes(buildPictureData(r.image.bytes, kind, r.image.wTwips, r.image.hTwips));
   }
-  const dataStream = dataBuf.length ? dataBuf.done() : null;
 
   // Revision (tracked-change) authors -> SttbfRMark, with an author->index resolver.
   const rmAuthorList: string[] = [];
@@ -1351,7 +1361,7 @@ export function htmlToDoc(bodyHtml: string, page?: PageGeometry, notes?: Note[],
     chars.push(p.endChar ?? 0x0d); // paragraph / cell / row mark
     // The paragraph's CHPX must also cover its mark; extend the last run to include it.
     charRuns[charRuns.length - 1].fcEnd = fcAt(chars.length);
-    paraRuns.push({ fcStart: fcAt(paraStartCp), fcEnd: fcAt(chars.length), grpprl: papxGrpprl(p), istd: p.istd });
+    paraRuns.push({ fcStart: fcAt(paraStartCp), fcEnd: fcAt(chars.length), grpprl: hugePapx(papxGrpprl(p), dataBuf), istd: p.istd });
     if (p.secBreak) sectionEnds.push({ endCp: chars.length, geom: p.secBreak });
   }
   const total = chars.length;
@@ -1742,7 +1752,7 @@ export function htmlToDoc(bodyHtml: string, page?: PageGeometry, notes?: Note[],
   return writeCfb([
     { name: "WordDocument", data: wd },
     { name: "1Table", data: table },
-    ...(dataStream ? [{ name: "Data", data: dataStream }] : []),
+    ...(dataBuf.length ? [{ name: "Data", data: dataBuf.done() }] : []),
     { name: "SummaryInformation", data: b64(B64.SUMMARY) },
     { name: "DocumentSummaryInformation", data: b64(B64.DOCSUMMARY) },
   ]);

@@ -141,6 +141,15 @@ describe("doc write -> read round trip", () => {
     expect(text).toMatch(/\x07\x07\r$/);
   });
 
+  it("saves a table row too wide for one property page (sprmPHugePapx)", () => {
+    const cells = Array.from({ length: 30 }, (_, i) => `<td style="background-color:#00ff00">c${i}</td>`).join("");
+    const html = docToHtml(htmlToDoc(`<table><tr>${cells}</tr><tr>${cells}</tr></table><p>after</p>`));
+    const row = /<tr>(.*?)<\/tr>/.exec(html)![1]!;
+    expect(row.match(/<td/g)!.length).toBe(30);
+    expect(row).toContain("background-color:#00ff00");
+    expect(html).toContain("after");
+  });
+
   it("preserves table cell shading (sprmTDefTableShd)", () => {
     const html = docToHtml(htmlToDoc('<table><tr><td style="background-color:#800000">H</td><td style="background-color:#800000">I</td></tr><tr><td>a</td><td>b</td></tr></table>'));
     // header cells keep the fill; the data row stays unshaded
