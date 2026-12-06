@@ -2060,7 +2060,7 @@ export function createRichEditor(container: HTMLElement, adapter: Adapter, optio
   // mode, alignment, alt, drag-to-position) is a sibling module driven by the selection.
   let images: ReturnType<typeof setupImages>;
   const imageLayout = caps.images
-    ? setupImageLayout({ wrap, doc, scroll, mark, getZoom: effectiveZoom, reposition: () => images.repositionHandles() })
+    ? setupImageLayout({ wrap, doc, scroll, mark, getZoom: effectiveZoom, reposition: () => images.repositionHandles(), replace: (img) => images.pickReplacement(img), resetSize: (img) => images.resetSize(img) })
     : null;
   images = setupImages({ wrap, scroll, regions, mark, getActiveEl: () => activeEl, onSelect: imageLayout?.onSelect, convertPicture: options.convertPicture });
   const { insertImage } = images;
