@@ -6,6 +6,7 @@ import { FC, parseFib, parsePieceTable, readPieceText } from "./fib";
 import { docToHtml, docToParts, parseSepx } from "./read";
 import { EQUATION_DOC_GZ_B64, TEXTBOX_DOC_GZ_B64 } from "./textbox.fixture";
 import { htmlToDoc } from "./write";
+import { createDocAdapter } from "./index";
 
 describe("cfb", () => {
   it("round-trips stream content (padded to regular sectors)", () => {
@@ -148,6 +149,16 @@ describe("doc write -> read round trip", () => {
     expect(row.match(/<td/g)!.length).toBe(30);
     expect(row).toContain("background-color:#00ff00");
     expect(html).toContain("after");
+  });
+
+  it("keeps the page size and orientation when saving with the geometry untouched", () => {
+    const landscape = { widthPx: 1123, heightPx: 794, margin: { top: 96, right: 96, bottom: 96, left: 96 } };
+    const adapter = createDocAdapter(htmlToDoc("<p>wide</p>", landscape));
+    const doc = adapter.read();
+    const edits = { reactions: [], replies: [], done: new Map(), deletedComments: [], edited: [] };
+    const page = docToParts(adapter.write(doc.body.replace("wide", "wide!"), [], edits, undefined, undefined, doc.notes)).page!;
+    expect(page.widthPx).toBeGreaterThan(page.heightPx);
+    expect(Math.round(page.widthPx)).toBe(1123);
   });
 
   it("preserves table cell shading (sprmTDefTableShd)", () => {
