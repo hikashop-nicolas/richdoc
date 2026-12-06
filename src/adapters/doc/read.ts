@@ -1,6 +1,7 @@
 import { readCfb } from "./cfb";
 import { parseFib, parsePieceTable, readPieceText, FC, type Piece } from "./fib";
 import { ListNumberer, parseDocLists, type DocLists, type ListLabel } from "./lists";
+import { parseFormField } from "./formfield";
 import { mtefToMathml } from "./mtef";
 import { bytesToBase64 } from "../../core/util";
 import type { CommentThread, Note, PageGeometry } from "../../core/types";
@@ -1156,7 +1157,7 @@ export function docToParts(bytes: Uint8Array): DocParts {
   const rmAuthors = parseSttbStrings(table, rmFc.fc, rmFc.lcb);
   const floats = parseFloats(wd, table, fib);
   return {
-    body: buildHtml(text, cpToFc, charSpans, paraSpans, refMap, cmtRefMap, imageAt, rmAuthors, sectionBreaks, textboxes, { mathml: equationMathml, present: !!eqNative }, floats, docLists, bookmarks, cmtRanges),
+    body: buildHtml(text, cpToFc, charSpans, paraSpans, refMap, cmtRefMap, imageAt, rmAuthors, sectionBreaks, textboxes, { mathml: equationMathml, present: !!eqNative }, floats, docLists, bookmarks, cmtRanges, dataStream),
     page,
     notes: notes.length ? notes : undefined,
     comments: comments.length ? comments : undefined,
@@ -1240,6 +1241,7 @@ function buildHtml(
   docLists: DocLists | null = null,
   bookmarks: { starts: Map<number, string[]>; ends: Map<number, string[]> } = { starts: new Map(), ends: new Map() },
   cmtRanges: { open: Map<number, string>; close: Map<number, string> } = { open: new Map(), close: new Map() },
+  dataStream?: Uint8Array,
 ): string {
   const blocks: Block[] = [];
   const numberer = docLists ? new ListNumberer(docLists) : null;
@@ -1267,6 +1269,17 @@ function buildHtml(
   let fieldClose = ""; // HTML to append at the field end (e.g. "</a>" or "</span>")
   let suppressResult = false; // skip the field result text (a live field span replaces it)
   let tocLead = "";
+  let instrPicCp = -1;
+  // A dropdown / checkbox form field: its shown state, with its data kept for the writer.
+  const formField = (): boolean => {
+    const k = /^\s*(FORMDROPDOWN|FORMCHECKBOX)\b/i.exec(instr)?.[1]?.toUpperCase();
+    if (!k || instrPicCp < 0) return false;
+    const off = lookup(charSpans, cpToFc(instrPicCp))?.picOffset;
+    const ff = off != null ? parseFormField(dataStream, off) : null;
+    if (!ff) return false;
+    runHtml += `<span class="doc-formfield" data-ff-kind="${k}" data-ff="${bytesToBase64(ff.raw)}" contenteditable="false">${esc(ff.display)}</span>`;
+    return true;
+  };
   let pendingToc = false; // inside a TOC field's result (emit an empty toc div; engine rebuilds it)
   let pendingEmbed = false; // inside an EMBED field wrapping an equation OLE object
   let swallowNextPara = false; // drop the para mark that terminates the last TOC entry
@@ -1426,6 +1439,7 @@ function buildHtml(
       flushRun();
       inInstr = true;
       instr = "";
+      instrPicCp = -1;
       fieldClose = "";
       suppressResult = false;
       continue;
@@ -1436,7 +1450,9 @@ function buildHtml(
       const url = m && (m[1] || m[2]);
       const kind = fieldKind(instr);
       flushRun();
-      if (url) {
+      if (formField()) {
+        suppressResult = true; // its result is only placeholder spaces
+      } else if (url) {
         runHtml += `<a href="${esc(url).replace(/"/g, "&quot;")}">`;
         anchorOpen = true;
       } else if (kind === "PAGE" || kind === "NUMPAGES") {
@@ -1491,6 +1507,7 @@ function buildHtml(
       }
       flushRun();
       if (anchorOpen) { runHtml += "</a>"; anchorOpen = false; }
+      else if (inInstr && formField()) { /* shown from its data */ }
       else if (inInstr) {
         // A field with no separator (e.g. ruby, stored as an EQ field with no result).
         const ruby = rubyFromEq(instr);
@@ -1503,6 +1520,7 @@ function buildHtml(
       continue;
     }
     if (inInstr) {
+      if (c === 0x01) instrPicCp = cp; // a form field's data anchor
       instr += text[cp];
       continue;
     }

@@ -41,6 +41,7 @@ interface Run {
   cmtRange?: { id: string; end: boolean }; // where a commented range opens or closes
   image?: { bytes: Uint8Array; mime: string; wTwips: number; hTwips: number }; // an inline picture
   float?: { bytes: Uint8Array; mime: string; xTw: number; yTw: number; wTw: number; hTw: number; reserve: boolean }; // an anchored floating picture (0x08)
+  formData?: Uint8Array; // a form field's data (NilPICFAndBinData), written to the Data stream
   picLoc?: number; // sprmCPicLocation: this picture's offset in the Data stream (set during assembly)
   fldFlt?: number; // on a 0x13 field-begin char: the field type (PAGE=33, NUMPAGES=26, TOC=13, EQ=49, HYPERLINK=88)
   rev?: "ins" | "del"; // a tracked insertion / deletion
@@ -260,6 +261,17 @@ function collectRuns(node: Node, f: Fmt, runs: Run[]): void {
         continue;
       }
       if (el.classList.contains("docx-cmark")) continue; // docx comment markers carry no text
+      if (el.classList.contains("doc-formfield")) {
+        // A legacy dropdown / checkbox: the field again, its state from the source data.
+        const kind = el.getAttribute("data-ff-kind") === "FORMCHECKBOX" ? "FORMCHECKBOX" : "FORMDROPDOWN";
+        const bin = atob(el.getAttribute("data-ff") || "");
+        const data = Uint8Array.from(bin, (ch) => ch.charCodeAt(0));
+        runs.push({ ...mkRun("\x13", f), special: true, fldFlt: kind === "FORMCHECKBOX" ? 71 : 83 });
+        runs.push(mkRun(` ${kind} `, f));
+        runs.push({ ...mkRun("\x01", f), special: true, formData: data });
+        runs.push({ ...mkRun("\x15", f), special: true });
+        continue;
+      }
       if (el.classList.contains("doc-numlabel")) continue; // a heading's shown number comes from its list
       if (el.classList.contains("docx-eq-raw")) continue; // an unrecoverable imported equation: drop the marker
       if (el.classList.contains("docx-eq")) {
@@ -519,6 +531,7 @@ function chpxGrpprl(r: Run, fontFtc: (name: string) => number, rmIbst: (author: 
   if (r.picLoc !== undefined) {
     b.u16(0x6a03); // sprmCPicLocation: this picture's byte offset in the Data stream
     b.u32(r.picLoc);
+    if (r.formData) { b.u16(0x0806); b.u8(1); } // sprmCFData: the offset holds field data
   }
   if (r.b) {
     b.u16(0x0835);
@@ -1393,6 +1406,7 @@ export function htmlToDoc(bodyHtml: string, page?: PageGeometry, notes?: Note[],
   // byte offset, which its CHPX then points at via sprmCPicLocation.
   const dataBuf = new Buf();
   for (const p of paras) for (const r of p.runs) {
+    if (r.formData) { r.picLoc = dataBuf.length; dataBuf.bytes(r.formData); continue; }
     if (!r.image) continue;
     const kind = BLIP_KINDS[r.image.mime];
     if (!kind) continue;

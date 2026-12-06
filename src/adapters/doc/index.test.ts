@@ -234,6 +234,19 @@ describe("doc write -> read round trip", () => {
     expect(html).toMatch(/<p>MYTITLE<\/p><p><span class="docx-pagebreak"[^>]*><\/span><\/p><div class="docx-field-toc">/);
   });
 
+  it("keeps a legacy dropdown form field and its chosen entry", () => {
+    // NilPICFAndBinData { lcb, cbHeader 0x44, 62 bytes } + FFData for a dropdown on entry 1.
+    const u16 = (n: number) => [n & 0xff, n >> 8];
+    const xstz = (t: string) => [...u16(t.length), ...[...t].flatMap((c) => u16(c.charCodeAt(0))), 0, 0];
+    const ff = [0xff, 0xff, 0xff, 0xff, ...u16(2 | (1 << 2)), 0, 0, 0, 0, ...xstz("Drop"), ...u16(0), ...[0, 0, 0, 0, 0].flatMap(() => xstz("")),
+      0xff, 0xff, ...u16(2), 0, 0, ...["fifi", "riri"].flatMap((t) => [...u16(t.length), ...[...t].flatMap((c) => u16(c.charCodeAt(0)))])];
+    const total = 68 + ff.length;
+    const raw = new Uint8Array([total & 0xff, total >> 8, 0, 0, 0x44, 0, ...new Array(62).fill(0), ...ff]);
+    const span = `<span class="doc-formfield" data-ff-kind="FORMDROPDOWN" data-ff="${btoa(String.fromCharCode(...raw))}" contenteditable="false">riri</span>`;
+    const html = docToHtml(htmlToDoc(`<p>Duck: ${span}</p>`));
+    expect(html).toMatch(/<span class="doc-formfield" data-ff-kind="FORMDROPDOWN" data-ff="[^"]+" contenteditable="false">riri<\/span>/);
+  });
+
   it("preserves table cell shading (sprmTDefTableShd)", () => {
     const html = docToHtml(htmlToDoc('<table><tr><td style="background-color:#800000">H</td><td style="background-color:#800000">I</td></tr><tr><td>a</td><td>b</td></tr></table>'));
     // header cells keep the fill; the data row stays unshaded
