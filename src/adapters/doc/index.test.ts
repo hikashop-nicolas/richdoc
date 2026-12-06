@@ -520,7 +520,7 @@ describe("doc write -> read round trip", () => {
     const raw = shapeOf(body);
     expect(raw).toBeTruthy();
     const again = docToParts(htmlToDoc(body)).body;
-    expect(again).toMatch(/^<p><span class="doc-shape"[^>]*><\/span>Shape anchor\.<\/p>/);
+    expect(again).toMatch(/^<p[^>]*><span class="doc-shape"[^>]*>(<svg.*<\/svg>)?<\/span>Shape anchor\.<\/p>/);
     // The FSPA rectangle and wrap flags (bytes 4..22) come back as stored.
     const rect = (b64: string) => atob(b64).slice(4, 22);
     expect(rect(shapeOf(again)!)).toBe(rect(raw!));
@@ -528,7 +528,8 @@ describe("doc write -> read round trip", () => {
 
   it("leaves a drawing to its picture when a SHAPE field result holds both", () => {
     const bytes = gunzipSync(Uint8Array.from(atob(SHAPE_DOC_GZ_B64), (c) => c.charCodeAt(0)));
-    const span = /<span class="doc-shape"[^>]*><\/span>/.exec(docToParts(bytes).body)![0];
+    const raw = /data-doc-shape="([^"]+)"/.exec(docToParts(bytes).body)![1];
+    const span = `<span class="doc-shape" data-doc-shape="${raw}" contenteditable="false"></span>`;
     const s = readCfb(htmlToDoc(`<p>xxxxxxxxxxxx${span}yy</p>`));
     // Rewrite the text around the anchor into a SHAPE field whose result is the drawing then a picture.
     const wd = s.get("WordDocument")!.slice();
@@ -630,8 +631,8 @@ describe("doc write -> read round trip", () => {
     expect(html).toContain('<span class="docx-eq" data-rdoc-eq');
     expect(html).toContain("<msup><mi>x</mi><mn>2</mn></msup>"); // x squared
     expect(html).toMatch(/The formula is .*<\/span> here\./); // placed inline at its field
-    // On save the equation degrades to the math's text content (no OLE synthesis).
-    expect(docToHtml(htmlToDoc(html))).toContain("x2+1");
+    // Without its source file the object cannot be carried: only its preview picture is kept.
+    expect(docToHtml(htmlToDoc(html))).toContain('class="doc-pic"');
   });
 
   it("resolves section margins: negative bottom -> footer distance, gutter added to left", () => {

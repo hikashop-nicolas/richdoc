@@ -1,9 +1,11 @@
-import { readCfb } from "./cfb";
+import { readCfb, readCfbStorage, type CfbInput } from "./cfb";
 import { parseFib, parsePieceTable, readPieceText, FC, type Piece } from "./fib";
 import { ListNumberer, parseDocLists, type DocLists, type ListLabel } from "./lists";
 import { parseFormField } from "./formfield";
 import { mtefToMathml } from "./mtef";
+import { docShapeSvg } from "./shapes";
 import { bytesToBase64 } from "../../core/util";
+import { metafileBlipUrl } from "./metafile";
 import type { CommentThread, Note, PageGeometry } from "../../core/types";
 
 // A floating drawing anchored in the main text: a positioned image (logo, banner, page watermark).
@@ -52,6 +54,8 @@ interface CharProps {
   font?: string; // font family name
   highlight?: string; // background colour #rrggbb
   picOffset?: number; // sprmCPicLocation: byte offset of this run's picture in the Data stream
+  ole?: boolean; // sprmCFOle2: picOffset names an ObjectPool storage (an embedded object)
+  fData?: boolean; // sprmCFData: picOffset holds field data, not a picture
   rev?: "ins" | "del"; // a tracked insertion / deletion
   rmIbst?: number; // revision author index into SttbfRMark
   rmDate?: string; // revision date (YYYY-MM-DD)
@@ -287,6 +291,12 @@ function decodeCharSprms(g: Uint8Array, fonts: string[] = []): CharProps {
         break;
       case 0x6a03: // sprmCPicLocation: offset into the Data stream of this picture char's PICF
         p.picOffset = v[0] | (v[1] << 8) | (v[2] << 16) | (v[3] << 24);
+        break;
+      case 0x080a: // sprmCFOle2
+        p.ole = v[0] !== 0;
+        break;
+      case 0x0806: // sprmCFData
+        p.fData = v[0] !== 0;
         break;
       case 0x0801: // sprmCFRMark: a tracked insertion
         if (v[0]) p.rev = "ins";
@@ -677,6 +687,7 @@ function renderNoteBody(
   let skipLeadField = false; // drop a framed page-number field that leads the story (out of flow)
   let swallowTab = false; // drop the tab right after that framed field
   let fieldClose = ""; // close tag for an open info-field span (DATE/TIME/AUTHOR/FILENAME)
+  let pendingOle: PendingOle | null = null; // an embedded object field being read
   for (let cp = start; cp < end && cp < full.length; cp++) {
     const c = full.charCodeAt(cp);
     if (!leadStripped) {
@@ -700,7 +711,12 @@ function renderNoteBody(
     if (c === 0x14) {
       inFieldInstr = false;
       const k = fieldKind(instr);
-      if (skipLeadField) suppressResult = true; // the framed lead field: drop its result outright
+      const sep = lookup(charSpans, cpToFc(cp));
+      if (sep?.ole && sep.picOffset !== undefined && /^\s*EMBED\b/i.test(instr) && !skipLeadField) {
+        flushRun();
+        pendingOle = { instr, id: sep.picOffset >>> 0, pics: [] };
+        suppressResult = true;
+      } else if (skipLeadField) suppressResult = true; // the framed lead field: drop its result outright
       else if (k === "PAGE" || k === "NUMPAGES") { flushRun(); runHtml += `<span class="docx-field" data-field="${k}" contenteditable="false"></span>`; suppressResult = true; }
       else if (isInfoField(k)) {
         flushRun();
@@ -713,13 +729,21 @@ function renderNoteBody(
       } // keep the cached snapshot inside the span
       continue;
     }
+    if (c === 0x15 && pendingOle) { runHtml += oleHtml(pendingOle, oleCtx.math); pendingOle = null; suppressResult = false; continue; }
     if (c === 0x15) { flushRun(); runHtml += fieldClose; fieldClose = ""; suppressResult = false; if (skipLeadField) { skipLeadField = false; swallowTab = true; } continue; }
     if (inFieldInstr) { instr += full[cp]; continue; }
+    if (pendingOle && (c === PARA || c === 0x07)) { runHtml += oleHtml(pendingOle, oleCtx.math); pendingOle = null; suppressResult = false; }
+    if (pendingOle && c === 0x01) {
+      const off = lookup(charSpans, cpToFc(cp))?.picOffset;
+      const info = off !== undefined ? readPicf(oleCtx.data, off) : null;
+      if (info) pendingOle.pics.push(info);
+      continue;
+    }
     if (suppressResult) continue;
     if (c === 0x01) {
       // A picture char (e.g. an embedded Word.Picture in this story): render its raster blip.
-      const off = lookup(charSpans, cpToFc(cp))?.picOffset;
-      const img = off !== undefined ? imageAt(off) : null;
+      const pp = lookup(charSpans, cpToFc(cp));
+      const img = pp?.picOffset !== undefined && !pp.fData ? imageAt(pp.picOffset) : null;
       if (img) { flushRun(); runHtml += img; }
       continue;
     }
@@ -906,7 +930,7 @@ function parseHeaderFooter(
   // oddFtr, firstHdr, firstFtr]. The cover section's footer is often just a page number while a
   // later section carries the real running footer, so pick the section story with the most text.
   // Letters weigh most; a story of only digits (a bare page number) still beats an empty one.
-  const letters = (h: string) => { const t = h.replace(/<[^>]+>/g, ""); return t.replace(/[^\p{L}]/gu, "").length * 1000 + t.replace(/\s/g, "").length; };
+  const letters = (h: string) => { const t = h.replace(/<[^>]+>/g, ""); return t.replace(/[^\p{L}]/gu, "").length * 1000 + t.replace(/\s/g, "").length + (h.match(/<img |class="doc-(?:pic|ole)"/g)?.length ?? 0); };
   const sections = Math.max(1, Math.floor((n - 6) / 6));
   const pick = (slot: number): string => {
     let best = "";
@@ -983,11 +1007,108 @@ function indexOfSig(buf: Uint8Array, sig: number[]): number {
   }
   return -1;
 }
-// Extract the raster blip a picture char points at: at `offset` in the Data stream sits a PICF
-// (its first uint32 is the total byte length), and the embedded image bytes follow the header,
-// wrapped in OfficeArt records. We locate the raster magic within the PICF and take it to the
-// PICF's end. Returns an <img> data-URL, or null for a metafile / unrecognised blip.
-function extractImageHtml(data: Uint8Array | undefined, offset: number): string | null {
+// What a PICF (the Data-stream picture a 0x01 char points at) holds: its raw bytes, shown
+// size in px, and the embedded blip, found through the inline OfficeArt shape that follows it.
+interface PicInfo {
+  raw: Uint8Array;
+  w: number;
+  h: number;
+  blip?: { type: number; inst: number; data: Uint8Array };
+}
+function readPicf(data: Uint8Array | undefined, offset: number): PicInfo | null {
+  if (!data || offset < 0 || offset + 68 > data.length) return null;
+  const dv = new DataView(data.buffer, data.byteOffset, data.byteLength);
+  const lcb = dv.getUint32(offset, true);
+  const cbHeader = dv.getUint16(offset + 4, true);
+  if (lcb < 68 || cbHeader !== 68 || offset + lcb > data.length) return null;
+  const end = offset + lcb;
+  const mm = dv.getUint16(offset + 6, true);
+  const g = (o: number) => dv.getInt16(offset + o, true);
+  const mx = dv.getUint16(offset + 32, true) || 1000, my = dv.getUint16(offset + 34, true) || 1000;
+  const w = Math.max(1, Math.round(((g(28) - g(36) - g(40)) * mx) / 1000 / 15));
+  const h = Math.max(1, Math.round(((g(30) - g(38) - g(42)) * my) / 1000 / 15));
+  const info: PicInfo = { raw: data.slice(offset, end), w, h };
+  let q = offset + 68;
+  if (mm === 0x66) q += 1 + data[q]!; // MM_SHAPEFILE: a picture name (cch + chars) first
+  else if (mm !== 0x64) return info;
+  // The shape container, then its BSE records each holding the blip right after the FBSE.
+  for (let n = 0; q + 8 <= end && n < 8; n++) {
+    const type = dv.getUint16(q + 2, true), len = dv.getUint32(q + 4, true);
+    if (type === 0xf007 && q + 8 + 36 <= end) {
+      const b = q + 8 + 36 + data[q + 8 + 33]!;
+      if (b + 8 <= end) {
+        const bt = dv.getUint16(b + 2, true), inst = dv.getUint16(b, true) >> 4;
+        const blen = Math.min(dv.getUint32(b + 4, true), end - b - 8);
+        if (bt >= 0xf018 && bt <= 0xf117) info.blip = { type: bt, inst, data: data.subarray(b + 8, b + 8 + blen) };
+      }
+      break;
+    }
+    if (type < 0xf000) break;
+    q += 8 + len;
+  }
+  return info;
+}
+
+// A DIB blip (no file header) as a .bmp data URL, so the browser can show it.
+function dibToBmpUrl(dib: Uint8Array): string | null {
+  if (dib.length < 40) return null;
+  const dv = new DataView(dib.buffer, dib.byteOffset, dib.byteLength);
+  const biSize = dv.getUint32(0, true);
+  if (biSize < 12 || biSize > dib.length) return null;
+  const bits = biSize === 12 ? dv.getUint16(10, true) : dv.getUint16(14, true);
+  const comp = biSize >= 40 ? dv.getUint32(16, true) : 0;
+  const used = biSize >= 40 ? dv.getUint32(32, true) : 0;
+  const pal = (used || (bits <= 8 ? 1 << bits : 0)) * (biSize === 12 ? 3 : 4) + (biSize === 40 && comp === 3 ? 12 : 0);
+  const out = new Uint8Array(14 + dib.length);
+  const o = new DataView(out.buffer);
+  out[0] = 0x42; out[1] = 0x4d;
+  o.setUint32(2, out.length, true);
+  o.setUint32(10, 14 + biSize + pal, true);
+  out.set(dib, 14);
+  return `data:image/bmp;base64,${bytesToBase64(out)}`;
+}
+
+// The HTML for a picture char. A PNG/JPEG shows as an <img>; anything else (a metafile, a
+// linked or shape-only picture) as a sized placeholder. Both carry the PICF bytes so an
+// untouched picture is written back as it was.
+export function extractImageHtml(data: Uint8Array | undefined, offset: number): string | null {
+  const info = readPicf(data, offset);
+  if (!info) return legacyImageHtml(data, offset);
+  const raw = bytesToBase64(info.raw);
+  const t = info.blip?.type;
+  let url: string | null = null;
+  if (t === 0xf01d || t === 0xf01e || t === undefined) {
+    const region = t === undefined ? info.raw : info.blip!.data;
+    for (const { mime, sig } of IMAGE_SIGS) {
+      if (mime === "image/bmp") continue;
+      const at = indexOfSig(region, sig);
+      if (at >= 0) { url = `data:${mime};base64,${bytesToBase64(region.subarray(at))}`; break; }
+    }
+  } else if (t === 0xf01f) {
+    // DIB: one or two 16-byte uids (odd inst = two), a tag byte, then the bitmap.
+    url = dibToBmpUrl(info.blip!.data.subarray(info.blip!.inst & 1 ? 33 : 17));
+  }
+  if (url) return `<img src="${url}" data-doc-pic="${raw}">`;
+  return picPlaceholder(raw, info.w, info.h, info.blip);
+}
+
+// A metafile blip drawn as SVG, as an <img> filling its box, or "" when it cannot be drawn.
+function metafileImg(blip: PicInfo["blip"]): string {
+  const url = blip && (blip.type === 0xf01a || blip.type === 0xf01b) ? metafileBlipUrl(blip.type, blip.inst, blip.data) : null;
+  return url ? `<img src="${url}" alt="" draggable="false" style="display:block;width:100%;height:100%">` : "";
+}
+
+// A picture the browser cannot draw: an empty box of the picture's size.
+// A metafile picture shows its drawing inside the box; failing that, the box is dashed.
+function picPlaceholder(raw: string, w: number, h: number, blip?: PicInfo["blip"]): string {
+  const img = metafileImg(blip);
+  const box = img ? "" : "border:1px dashed #9aa0a6;background:#f1f3f4;";
+  const style = `display:inline-block;box-sizing:border-box;width:${w}px;height:${h}px;${box}vertical-align:bottom`;
+  return `<span class="doc-pic" data-doc-pic="${raw}" contenteditable="false" style="${style}">${img}</span>`;
+}
+
+// The previous heuristic for a PICF without a readable header: the first raster magic in it.
+function legacyImageHtml(data: Uint8Array | undefined, offset: number): string | null {
   if (!data || offset < 0 || offset + 4 > data.length) return null;
   const dv = new DataView(data.buffer, data.byteOffset, data.byteLength);
   const lcb = dv.getUint32(offset, true);
@@ -1238,7 +1359,35 @@ export function docListSource(bytes: Uint8Array): ListSource | undefined {
   }
 }
 
+// An embedded OLE object (an EMBED field whose separator is marked fOle2) being read: its
+// instruction, ObjectPool id and preview PICFs.
+interface PendingOle { instr: string; id: number; pics: PicInfo[] }
+
+// An embedded object as a doc-ole span: an equation shows its MathML, anything else a labelled box.
+function oleHtml(o: PendingOle, oleMath: (id: number) => string | null): string {
+  const pic = o.pics[0];
+  const prog = o.instr.trim().split(/\s+/)[1] ?? "";
+  const attrs = `class="doc-ole" data-doc-ole="${o.id}" data-doc-ole-instr="${esc(o.instr).replace(/"/g, "&quot;")}"${pic ? ` data-doc-pic="${bytesToBase64(pic.raw)}"` : ""} contenteditable="false"`;
+  const math = oleMath(o.id);
+  if (math) return `<span ${attrs} data-doc-ole-eq="1" title="${esc(prog)}"><span class="docx-eq" data-rdoc-eq contenteditable="false">${math}</span></span>`;
+  const w = pic?.w ?? 96, h = pic?.h ?? 32;
+  const img = metafileImg(pic?.blip);
+  return `<span ${attrs} data-label="${esc(prog)}"${img ? ' data-doc-ole-drawn="1"' : ""} title="${esc(prog)}" style="width:${w}px;height:${h}px">${img}</span>`;
+}
+
+// The file being read, for the stories (notes, headers, text boxes) that meet an embedded object.
+const oleCtx: { data?: Uint8Array; math: (id: number) => string | null } = { math: () => null };
+
 export function docToParts(bytes: Uint8Array): DocParts {
+  try {
+    return readParts(bytes);
+  } finally {
+    oleCtx.data = undefined;
+    oleCtx.math = () => null;
+  }
+}
+
+function readParts(bytes: Uint8Array): DocParts {
   const cfb = readCfb(bytes);
   const wd = cfb.get("WordDocument");
   if (!wd) throw new Error("no WordDocument stream");
@@ -1297,6 +1446,14 @@ export function docToParts(bytes: Uint8Array): DocParts {
   const cpToFc = makeCpToFc(pieces);
   const dataStream = cfb.get("Data");
   const imageAt = (offset: number) => extractImageHtml(dataStream, offset);
+  // An embedded object's own equation (MTEF in its ObjectPool storage), as MathML.
+  const oleMath = (id: number): string | null => {
+    const st = cfb.has("Equation Native") ? readCfbStorage(bytes, ["ObjectPool", `_${id}`]) : null;
+    const eq = st?.children.find((c): c is CfbInput => !("children" in c) && c.name === "Equation Native");
+    return eq ? mtefToMathml(eq.data) : null;
+  };
+  oleCtx.data = dataStream;
+  oleCtx.math = oleMath;
   // A paragraph's named-style character formatting as a DELTA from the document default, by CP.
   // Header/footer and note bodies use it so their text picks up the style's own font/size/weight
   // (e.g. the Footer style's bold Arial) while a plain Normal paragraph stays unstyled. Same delta
@@ -1351,8 +1508,13 @@ export function docToParts(bytes: Uint8Array): DocParts {
   const rmAuthors = parseSttbStrings(table, rmFc.fc, rmFc.lcb);
   const floats = parseFloats(wd, table, fib);
   const shapes = parseShapes(table, fib);
+  // Shapes are placed from their anchor paragraph; page-relative offsets go through its section's margins.
+  const drawShape = (raw: Uint8Array, cp: number): string | null => {
+    const g = (sections.find((sec) => cp < sec.endCp) ?? sections[sections.length - 1])?.geom ?? page;
+    return docShapeSvg(raw, { marginLeft: g?.margin.left ?? 0, marginTop: g?.margin.top ?? 0 });
+  };
   return {
-    body: buildHtml(text, cpToFc, charSpans, paraSpans, refMap, cmtRefMap, imageAt, rmAuthors, sectionBreaks, textboxes, { mathml: equationMathml, present: !!eqNative }, floats, docLists, bookmarks, cmtRanges, dataStream, shapes),
+    body: buildHtml(text, cpToFc, charSpans, paraSpans, refMap, cmtRefMap, imageAt, rmAuthors, sectionBreaks, textboxes, { mathml: equationMathml, present: !!eqNative }, floats, docLists, bookmarks, cmtRanges, dataStream, shapes, oleMath, drawShape),
     page,
     notes: notes.length ? notes : undefined,
     comments: comments.length ? comments : undefined,
@@ -1441,8 +1603,14 @@ function buildHtml(
   cmtRanges: { open: Map<number, string>; close: Map<number, string> } = { open: new Map(), close: new Map() },
   dataStream?: Uint8Array,
   shapes: Map<number, CarriedShape> = new Map(),
+  oleMath: (id: number) => string | null = () => null,
+  drawShape: (raw: Uint8Array, cp: number) => string | null = (raw) => docShapeSvg(raw),
 ): string {
+  let inShapeResult = false; // in a SHAPE field's result: its 0x01 fallback picture shows the drawing
   const blocks: Block[] = [];
+  // An embedded OLE object (EMBED field whose separator is marked fOle2): its preview PICFs.
+  let pendingOle: PendingOle | null = null;
+  const emitOle = (o: PendingOle): string => oleHtml(o, oleMath);
   const numberer = docLists ? new ListNumberer(docLists) : null;
   // Floating drawings by their anchor CP; the first image already shown inline (a shape that is also
   // an inline/textbox picture) is skipped so it does not appear twice.
@@ -1470,12 +1638,6 @@ function buildHtml(
     if (text.charCodeAt(cp - 1) !== 0x14) return false;
     const open = text.lastIndexOf("\x13", cp - 1);
     return open >= 0 && /^\s*SHAPE\b/i.test(text.slice(open + 1, cp - 1));
-  };
-  // A SHAPE field whose result also holds a picture: that picture stands in for the drawing.
-  const hasFallbackPic = (cp: number): boolean => {
-    if (!inShapeField(cp)) return false;
-    const end = text.indexOf("\x15", cp);
-    return end > cp && text.slice(cp + 1, end).includes("\x01");
   };
   let runHtml = ""; // accumulated inline HTML of the current paragraph
   let curStyle: string | null = null;
@@ -1715,7 +1877,12 @@ function buildHtml(
       const url = m && (m[1] || m[2]);
       const kind = fieldKind(instr);
       flushRun();
-      if (formField()) {
+      inShapeResult = /^\s*SHAPE\b/i.test(instr);
+      const sepProps = lookup(charSpans, cpToFc(cp));
+      if (sepProps?.ole && sepProps.picOffset !== undefined && /^\s*EMBED\b/i.test(instr)) {
+        pendingOle = { instr, id: sepProps.picOffset >>> 0, pics: [] };
+        suppressResult = true;
+      } else if (formField()) {
         suppressResult = true; // its result is only placeholder spaces
       } else if (url) {
         runHtml += `<a href="${esc(url).replace(/"/g, "&quot;")}">`;
@@ -1745,6 +1912,14 @@ function buildHtml(
       continue;
     }
     if (c === FIELD_END) {
+      inShapeResult = false;
+      if (pendingOle && !inInstr) {
+        flushRun();
+        runHtml += emitOle(pendingOle);
+        pendingOle = null;
+        suppressResult = false;
+        continue;
+      }
       if (pendingEmbed) {
         flushRun();
         runHtml += emitEquation();
@@ -1787,6 +1962,18 @@ function buildHtml(
     if (inInstr) {
       if (c === 0x01) instrPicCp = cp; // a form field's data anchor
       instr += text[cp];
+      continue;
+    }
+    if (pendingOle && (c === PARA || c === CELL)) { // an unterminated object field: close it here
+      flushRun();
+      runHtml += emitOle(pendingOle);
+      pendingOle = null;
+      suppressResult = false;
+    }
+    if (pendingOle && c === 0x01) {
+      const off = lookup(charSpans, cpToFc(cp))?.picOffset;
+      const info = off !== undefined ? readPicf(dataStream, off) : null;
+      if (info) pendingOle.pics.push(info);
       continue;
     }
     if (suppressResult) continue;
@@ -1837,7 +2024,8 @@ function buildHtml(
     }
     if (c === 0x01) {
       // A picture placeholder: its CHPX carries the Data-stream offset of the image.
-      const off = lookup(charSpans, cpToFc(cp))?.picOffset;
+      const pp = lookup(charSpans, cpToFc(cp));
+      const off = pp?.fData ? undefined : pp?.picOffset;
       if (off !== undefined) {
         const img = imageAt(off);
         if (img) { flushRun(); runHtml += img; }
@@ -1860,10 +2048,13 @@ function buildHtml(
         if (f.reserve) paraFloatReserve = Math.max(paraFloatReserve, f.dy + f.h);
       }
       // A plain drawn shape: kept as an invisible marker that carries it back on save.
+      // (in a SHAPE field's result the 0x01 fallback picture shows the drawing instead)
       const shape = shapes.get(cp);
-      if (shape?.raw && !shape.txids.length && !injected && !hasFallbackPic(cp)) {
+      if (shape?.raw && !shape.txids.length && !injected && !inShapeResult) {
         flushRun();
-        runHtml += `<span class="doc-shape" data-doc-shape="${bytesToBase64(shape.raw)}" contenteditable="false"></span>`;
+        const drawn = drawShape(shape.raw, cp); // drawn read-only from its type, fill, line and position
+        runHtml += `<span class="doc-shape" data-doc-shape="${bytesToBase64(shape.raw)}" contenteditable="false">${drawn ?? ""}</span>`;
+        if (drawn) paraHasFloat = true;
         continue;
       }
       if (shape && !injected) {

@@ -1,0 +1,200 @@
+import { gunzipSync } from "fflate";
+import { describe, expect, it } from "vitest";
+import { readCfb, readCfbStorage, writeCfb } from "./cfb";
+import { docToParts, extractImageHtml } from "./read";
+import { htmlToDoc } from "./write";
+import { DRAWN_SHAPES_DOC_GZ_B64, GROUP_SHAPES_DOC_GZ_B64, PICTURES_DOC_GZ_B64, STORY_OBJECTS_DOC_GZ_B64 } from "./objects.fixture";
+import { EQUATION_DOC_GZ_B64 } from "./textbox.fixture";
+
+const gunzip = (b64: string) => gunzipSync(Uint8Array.from(atob(b64), (c) => c.charCodeAt(0)));
+const save = (bytes: Uint8Array, body: string) => {
+  const p = docToParts(bytes);
+  return htmlToDoc(body, p.page, p.notes, [], { header: p.header, footer: p.footer, ...(p.hfExtra ?? {}) }, { source: bytes });
+};
+const raws = (html: string) => [...html.matchAll(/data-doc-pic="([^"]+)"/g)].map((m) => m[1]);
+
+describe("cfb storages", () => {
+  it("writes and reads back nested storages with their CLSID and exact stream sizes", () => {
+    const clsid = Uint8Array.from({ length: 16 }, (_, i) => i + 1);
+    const small = Uint8Array.from([1, 2, 3, 4, 5]);
+    const big = Uint8Array.from({ length: 5000 }, (_, i) => i & 0xff);
+    const out = writeCfb([{ name: "WordDocument", data: Uint8Array.from([9, 9]) }], [
+      { name: "ObjectPool", children: [{ name: "_42", clsid, children: [{ name: "\x01Ole", data: small }, { name: "CONTENTS", data: big }] }] },
+    ]);
+    const st = readCfbStorage(out, ["ObjectPool", "_42"])!;
+    expect(st).not.toBeNull();
+    expect([...st.clsid!]).toEqual([...clsid]);
+    const get = (n: string) => st.children.find((c) => c.name === n) as { data: Uint8Array };
+    expect([...get("\x01Ole").data]).toEqual([...small]);
+    expect([...get("CONTENTS").data]).toEqual([...big]);
+    expect(readCfb(out).get("WordDocument")!.subarray(0, 2)).toEqual(Uint8Array.from([9, 9]));
+    expect(readCfbStorage(out, ["ObjectPool", "_43"])).toBeNull();
+  });
+});
+
+describe("cfb large files", () => {
+  it("lists FAT sectors past the header's 109 in DIFAT sectors (output over 7 MB)", () => {
+    const big = new Uint8Array(9 * 1024 * 1024);
+    for (let i = 0; i < big.length; i += 4096) big[i] = (i >> 12) & 0xff;
+    big[big.length - 1] = 0x5a;
+    const out = writeCfb([{ name: "WordDocument", data: Uint8Array.from([1]) }, { name: "Data", data: big }]);
+    const dv = new DataView(out.buffer);
+    expect(dv.getUint32(44, true)).toBeGreaterThan(109);
+    expect(dv.getUint32(72, true)).toBeGreaterThan(0);
+    const back = readCfb(out).get("Data")!;
+    expect(back.length).toBe(big.length);
+    expect(back[big.length - 1]).toBe(0x5a);
+    expect(back[8 * 1024 * 1024]).toBe(big[8 * 1024 * 1024]);
+  });
+});
+
+describe("doc pictures the browser cannot draw", () => {
+  const bytes = gunzip(PICTURES_DOC_GZ_B64);
+
+  it("keeps a WMF picture as a sized placeholder that is written back byte for byte", () => {
+    const body = docToParts(bytes).body;
+    expect(body).toMatch(/Metafile here: <span class="doc-pic" data-doc-pic="[^"]+"[^>]*width:\d+px;height:\d+px/);
+    const before = raws(body);
+    expect(before.length).toBe(2); // the WMF placeholder and the PNG <img>
+    const after = raws(docToParts(save(bytes, body.replace("Metafile here:", "Metafile here (edited):"))).body);
+    expect(after).toEqual(before);
+  });
+
+  it("rebuilds a picture the user resized instead of carrying its old bytes", () => {
+    const body = docToParts(bytes).body.replace(/<img src="data:image\/png/, '<img style="width:40px;height:40px" src="data:image/png');
+    const out = docToParts(save(bytes, body)).body;
+    expect(out).toContain('<img src="data:image/png');
+    expect(raws(out)[1]).not.toBe(raws(docToParts(bytes).body)[1]);
+  });
+
+  it("reads a first-page footer that holds only a picture", () => {
+    expect(docToParts(bytes).hfExtra?.firstFooter).toContain("<img ");
+  });
+
+  it("shows a DIB blip as a bitmap", () => {
+    // PICF (68 bytes) + empty shape container + BSE holding a 1x1 24-bit DIB blip.
+    const dib = [40, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 24, 0, ...new Array(24).fill(0), 0, 0, 255, 0];
+    const blip = [0x80, 0x7a, 0x1f, 0xf0, ...le32(17 + dib.length), ...new Array(17).fill(0), ...dib];
+    const bse = [0x02, 0x00, 0x07, 0xf0, ...le32(36 + blip.length), ...new Array(36).fill(0), ...blip];
+    const sp = [0x0f, 0x00, 0x04, 0xf0, 0, 0, 0, 0];
+    const picf = new Array(68).fill(0);
+    const total = 68 + sp.length + bse.length;
+    picf.splice(0, 8, ...le32(total), 68, 0, 0x64, 0);
+    picf.splice(28, 8, 0xdc, 0x05, 0xdc, 0x05, 0xe8, 0x03, 0xe8, 0x03); // 1500 x 1500 twips at 100%
+    const html = extractImageHtml(Uint8Array.from([...picf, ...sp, ...bse]), 0)!;
+    expect(html).toMatch(/^<img src="data:image\/bmp;base64,Qk/);
+  });
+});
+
+describe("doc embedded objects", () => {
+  const bytes = gunzip(EQUATION_DOC_GZ_B64);
+
+  it("carries an embedded equation object and its storage through an edit", () => {
+    const body = docToParts(bytes).body;
+    const id = /data-doc-ole="(\d+)"/.exec(body)?.[1];
+    expect(id).toBeTruthy();
+    expect(body).toMatch(/<span class="doc-ole"[^>]*data-doc-pic="[^"]+"[^>]*><span class="docx-eq"/);
+    const out = save(bytes, body.replace("The formula is", "The formula (edited) is"));
+    const st = readCfbStorage(out, ["ObjectPool", `_${id}`]);
+    expect(st?.children.some((c) => c.name === "Equation Native")).toBe(true);
+    const back = docToParts(out).body;
+    expect(back).toContain(`data-doc-ole="${id}"`);
+    expect(back).toContain("<msup><mi>x</mi><mn>2</mn></msup>");
+    expect(raws(back)).toEqual(raws(body));
+  });
+
+  it("writes an equation the user re-edited as its text, without the stale object", () => {
+    const body = docToParts(bytes).body.replace('<span class="docx-eq" data-rdoc-eq', '<span class="docx-eq" data-latex="y" data-rdoc-eq');
+    const out = save(bytes, body);
+    expect(readCfbStorage(out, ["ObjectPool"])).toBeNull();
+    expect(docToParts(out).body).toContain("x2+1");
+  });
+});
+
+describe("doc embedded objects in notes and headers", () => {
+  it("keeps the whole object, not only its preview, in a footnote and in the header", () => {
+    const bytes = gunzip(STORY_OBJECTS_DOC_GZ_B64);
+    const p = docToParts(bytes);
+    const note = p.notes![0]!.html, header = p.header!;
+    const idOf = (h: string) => /data-doc-ole="(\d+)"/.exec(h)?.[1];
+    expect(note).toContain("<msup><mi>a</mi><mn>3</mn></msup>");
+    expect(header).toContain("<msup><mi>b</mi><mn>4</mn></msup>");
+    const ids = [idOf(note), idOf(header)];
+    expect(ids.every(Boolean)).toBe(true);
+    const out = save(bytes, p.body);
+    for (const id of ids) expect(readCfbStorage(out, ["ObjectPool", `_${id}`])?.children.some((c) => c.name === "Equation Native")).toBe(true);
+    const back = docToParts(out);
+    expect(idOf(back.notes![0]!.html)).toBe(ids[0]);
+    expect(back.notes![0]!.html).toContain("<mi>a</mi>");
+    expect(idOf(back.header!)).toBe(ids[1]);
+  });
+});
+
+describe("doc vector shapes", () => {
+  const bytes = gunzip(DRAWN_SHAPES_DOC_GZ_B64);
+
+  it("draws a plain rectangle and an arrow from their shape records, still carried on save", () => {
+    const body = docToParts(bytes).body;
+    const shapes = [...body.matchAll(/<span class="doc-shape" data-doc-shape="([^"]+)" contenteditable="false"><svg [^>]*style="([^"]+)">(.*?)<\/svg><\/span>/g)];
+    expect(shapes.length).toBe(2);
+    const [rect, line] = shapes;
+    // 1cm, 0.5cm from the anchor; 3cm x 2cm.
+    expect(rect[2]).toMatch(/^left:0;top:0;width:113\.33px;height:75\.53px;transform:translate\(37\.8px,18\.87px\)/);
+    expect(rect[3]).toMatch(/<path d="M0,0 L113\.33,0 L113\.33,75\.53 L0,75\.53 Z" fill="#ff0000" stroke="#0000ff"/);
+    expect(line[3]).toContain('stroke="#00aa00"');
+    expect(line[3]).toMatch(/data-head|fill="#00aa00" stroke="none"/); // the end arrowhead
+    expect(body).toMatch(/<p class="docx-float-anchor">/);
+    const again = docToParts(htmlToDoc(body)).body;
+    // Written back, the shapes read and draw the same (shape ids are renumbered on write).
+    expect([...again.matchAll(/<span class="doc-shape"[^>]*>(<svg.*?<\/svg>)<\/span>/g)].map((m) => m[1])).toEqual(shapes.map((m) => /<svg.*<\/svg>/.exec(m[0])![0]));
+  });
+});
+
+describe("doc grouped and page-placed shapes", () => {
+  const bytes = gunzip(GROUP_SHAPES_DOC_GZ_B64);
+  const shapeIn = (html: string, text: string) => new RegExp(`<span class="doc-shape" data-doc-shape="([^"]+)" contenteditable="false">(<svg(?:(?!</svg>).)*</svg>)</span>${text}`).exec(html);
+
+  it("carries a group of shapes on save and draws each member in the group's frame", () => {
+    const body = docToParts(bytes).body;
+    const m = shapeIn(body, "Group here\\.");
+    expect(m).toBeTruthy();
+    expect(atob(m![1]).charCodeAt(26 + 2)).toBe(0x03); // an F003 group container
+    expect(m![2]).toMatch(/fill="#00ff00"/);
+    expect(m![2]).toMatch(/<g transform="translate\(113\.4,0\)"><path d="M0,37\.73 C[^"]*" fill="#ff0000"/); // the ellipse, 3cm right of the rectangle
+    const again = docToParts(htmlToDoc(body)).body;
+    expect(shapeIn(again, "Group here\\.")?.[2]).toBe(m![2]);
+  });
+
+  it("brings a page-relative position to the anchor paragraph through the margins", () => {
+    const p = docToParts(bytes);
+    const m = shapeIn(p.body, "Page shape\\.")!;
+    const x = 6803 / 15 - p.page!.margin.left, y = 11339 / 15 - p.page!.margin.top;
+    const r = (n: number) => String(Math.round(n * 100) / 100);
+    expect(m[2]).toContain(`style="left:0;top:0;width:75.53px;height:37.73px;transform:translate(${r(x)}px,${r(y)}px)"`);
+  });
+});
+
+function le32(n: number): number[] {
+  return [n & 0xff, (n >> 8) & 0xff, (n >> 16) & 0xff, (n >>> 24) & 0xff];
+}
+
+describe("doc metafile pictures", () => {
+  it("draws a WMF picture inside its box instead of a dashed placeholder", () => {
+    const body = docToParts(gunzip(PICTURES_DOC_GZ_B64)).body;
+    const span = body.match(/Metafile here: (<span class="doc-pic"[^>]*>)<img src="data:image\/svg\+xml;charset=utf-8,([^"]+)"/);
+    expect(span).not.toBeNull();
+    expect(span![1]).not.toContain("dashed");
+    expect(decodeURIComponent(span![2]!)).toMatch(/<path d="M100 100L900 100L900 900L100 900Z" fill="#ff0000"/);
+  });
+
+  it("keeps the dashed box when the metafile cannot be read", () => {
+    const raw = Uint8Array.from(atob(raws(docToParts(gunzip(PICTURES_DOC_GZ_B64)).body)[0]!), (c) => c.charCodeAt(0));
+    let at = -1;
+    for (let i = 68; i + 8 < raw.length; i++) if (raw[i + 2] === 0x1b && raw[i + 3] === 0xf0) { at = i; break; }
+    expect(at).toBeGreaterThan(0);
+    raw.fill(0, at + 8 + 16 + 34); // the WMF records after the uid and metafile header
+    const html = extractImageHtml(raw, 0)!;
+    expect(html).toContain("dashed");
+    expect(html).not.toContain("<img");
+  });
+});
