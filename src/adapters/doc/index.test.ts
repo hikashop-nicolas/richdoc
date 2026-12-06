@@ -4,7 +4,7 @@ import type { Note } from "../../core/types";
 import { isCfb, readCfb, writeCfb } from "./cfb";
 import { FC, parseFib, parsePieceTable, readPieceText } from "./fib";
 import { docToHtml, docToParts, parseSepx } from "./read";
-import { EQUATION_DOC_GZ_B64, HEADER_TEXTBOX_DOC_GZ_B64, SHAPE_DOC_GZ_B64, TEXTBOX_DOC_GZ_B64 } from "./textbox.fixture";
+import { EQUATION_DOC_GZ_B64, HEADER_TEXTBOX_DOC_GZ_B64, SHAPE_DOC_GZ_B64, STYLE_ALIGN_DOC_GZ_B64, TEXTBOX_DOC_GZ_B64 } from "./textbox.fixture";
 import { htmlToDoc } from "./write";
 import { createDocAdapter } from "./index";
 
@@ -223,7 +223,7 @@ describe("doc write -> read round trip", () => {
     expect(html).toMatch(/<p>one<\/p><p>two<\/p>/);
   });
 
-  it("keeps a title that shares the table of contents' first paragraph", () => {
+  it("keeps a title that shares the table of contents' first paragraph, on its page", () => {
     const toc = '<div class="docx-field-toc"><div class="docx-field-toc-row toc-h1"><span class="docx-field-toc-text">Alpha</span><span class="docx-field-toc-page">2</span></div></div>';
     const s = readCfb(htmlToDoc(`<p>MYTITLE</p>${toc}<h1>Alpha</h1>`));
     // Turn the title's paragraph mark into a page break, so the TOC field starts in its paragraph.
@@ -231,7 +231,8 @@ describe("doc write -> read round trip", () => {
     const at = new TextDecoder("utf-16le").decode(wd).indexOf("MYTITLE\r") * 2 + 14;
     wd[at] = 0x0c;
     const html = docToHtml(writeCfb([...s].map(([name, data]) => ({ name, data: name === "WordDocument" ? wd : data }))));
-    expect(html).toMatch(/<p>MYTITLE<\/p><p><span class="docx-pagebreak"[^>]*><\/span><\/p><div class="docx-field-toc">/);
+    // Word keeps the entries on the title's page: the break right before the field adds none.
+    expect(html).toMatch(/<p>MYTITLE<\/p><div class="docx-field-toc">/);
   });
 
   it("keeps a legacy dropdown form field and its chosen entry", () => {
@@ -560,6 +561,29 @@ describe("doc write -> read round trip", () => {
     expect(html).toMatch(/Anchor two\.<\/p><div class="docx-textbox"[^>]*><p>Box BETA content\.<\/p><\/div>/);
     // Body text around the boxes is preserved in order.
     expect(html).toMatch(/First body line\..*Middle body line\..*Last body line\./);
+  });
+
+  it("gives table of contents entries a dotted right tab for their page numbers", () => {
+    const toc = '<div class="docx-field-toc"><div class="docx-field-toc-row toc-h1"><span class="docx-field-toc-text">Alpha</span><span class="docx-field-toc-page">2</span></div></div><h1>Alpha</h1>';
+    const has = (b: Uint8Array, tw: number) => {
+      const wd = readCfb(b).get("WordDocument")!;
+      const want = [0x0d, 0xc6, 5, 0, 1, tw & 0xff, tw >> 8, 0x0a]; // sprmPChgTabsPapx: one right tab, dot leader
+      return wd.some((_, i) => want.every((v, k) => wd[i + k] === v));
+    };
+    expect(has(htmlToDoc(toc), 8640)).toBe(true);
+    const page = { widthPx: 816, heightPx: 1056, margin: { top: 96, right: 96, bottom: 96, left: 96 } };
+    expect(has(htmlToDoc(toc, page), 9360)).toBe(true);
+  });
+
+  it("takes a paragraph's alignment from its style", () => {
+    const s = readCfb(gunzipSync(Uint8Array.from(atob(STYLE_ALIGN_DOC_GZ_B64), (c) => c.charCodeAt(0))));
+    // LibreOffice repeats the style's centring on the paragraph: turn those sprms into sprmPFKeep.
+    const wd = s.get("WordDocument")!.slice();
+    const at = wd.findIndex((_, i) => [0x03, 0x24, 0x01, 0x61, 0x24, 0x01].every((v, k) => wd[i + k] === v));
+    expect(at).toBeGreaterThan(0);
+    wd[at] = wd[at + 3] = 0x05;
+    const bytes = writeCfb([...s].map(([name, data]) => ({ name, data: name === "WordDocument" ? wd : data })));
+    expect(docToHtml(bytes)).toMatch(/<p style="text-align:center">Styled centre\.<\/p>/);
   });
 
   it("round-trips a table of contents as a TOC field", () => {

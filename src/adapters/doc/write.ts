@@ -72,6 +72,7 @@ interface Para {
   hddStory?: number; // first paragraph of header/footer story slot 0..5 (even/odd/first)
   boxStory?: { part: 0 | 1; k: number }; // first paragraph of text box story k (k = count: the closing mark); part 1 = headers
   frame?: Uint8Array; // positioned-frame sprms carried from the source
+  tocTab?: boolean; // a TOC entry: right tab with dot leader at the text edge for its page number
   secBreak?: PageGeometry; // this paragraph ends a section with this geometry
 }
 
@@ -396,7 +397,7 @@ function emitToc(el: HTMLElement, paras: Para[]): void {
     const page = row.querySelector(".docx-field-toc-page")?.textContent ?? "";
     if (page) runs.push(mkRun("\t", F), mkRun(page, F));
     if (i === rows.length - 1) runs.push({ ...mkRun("\x15", F), special: true });
-    paras.push({ align: 0, runs, istd: 0, indentTwips: (level - 1) * 360 });
+    paras.push({ align: 0, runs, istd: 0, indentTwips: (level - 1) * 360, tocTab: page ? true : undefined });
   });
 }
 
@@ -648,7 +649,7 @@ function chpxGrpprl(r: Run, fontFtc: (name: string) => number, rmIbst: (author: 
 // Paragraph sprms. A grpprl lists its sprms in ascending opcode order, which is how Word
 // and LibreOffice write them and what a reader applying them in order expects, so each one
 // is collected with its opcode and the group is sorted before it is written out.
-function papxGrpprl(p: Para): Uint8Array {
+function papxGrpprl(p: Para, textTw = 8640): Uint8Array {
   const sprms: { op: number; write: (b: Buf) => void }[] = [];
   const add = (op: number, write: (b: Buf) => void): void => { sprms.push({ op, write }); };
 
@@ -660,6 +661,8 @@ function papxGrpprl(p: Para): Uint8Array {
   if (p.indentTwips) add(0x840f, (b) => b.u16(p.indentTwips!)); // sprmPDxaLeft
   if (p.spaceBeforeTw) add(0xa413, (b) => b.u16(p.spaceBeforeTw!)); // sprmPDyaBefore
   if (p.spaceAfterTw) add(0xa414, (b) => b.u16(p.spaceAfterTw!)); // sprmPDyaAfter
+  // sprmPChgTabsPapx: no deletions, one right-aligned tab (jc 2) with a dot leader (tlc 1)
+  if (p.tocTab) add(0xc60d, (b) => { b.u8(5); b.u8(0); b.u8(1); b.u16(textTw); b.u8(2 | (1 << 3)); });
   const depth = p.table?.depth ?? 1;
   if (p.table) add(0x2416, (b) => b.u8(1)); // sprmPFInTable
   if (p.table) add(0x6649, (b) => b.u32(depth)); // sprmPItap: nesting depth
@@ -1655,6 +1658,8 @@ export function htmlToDoc(bodyHtml: string, page?: PageGeometry, notes?: Note[],
   const chars: number[] = [];
   const charRuns: CharRun[] = [];
   const paraRuns: ParaRun[] = [];
+  // the text width TOC page numbers align to (Word's default page when none is given)
+  const textTw = page ? Math.round((page.widthPx - page.margin.left - page.margin.right) * 15) : 8640;
   const fcAt = (cp: number) => TEXT_START + cp * 2;
   const refCps: Record<SubKind, number[]> = { footnote: [], comment: [], endnote: [] }; // ref char CPs in the main doc
   const txtCps: Record<SubKind, number[]> = { footnote: [], comment: [], endnote: [] }; // text-span starts within each subdoc
@@ -1693,7 +1698,7 @@ export function htmlToDoc(bodyHtml: string, page?: PageGeometry, notes?: Note[],
     chars.push(p.endChar ?? 0x0d); // paragraph / cell / row mark
     // The paragraph's CHPX must also cover its mark; extend the last run to include it.
     charRuns[charRuns.length - 1].fcEnd = fcAt(chars.length);
-    paraRuns.push({ fcStart: fcAt(paraStartCp), fcEnd: fcAt(chars.length), grpprl: hugePapx(papxGrpprl(p), dataBuf), istd: p.istd });
+    paraRuns.push({ fcStart: fcAt(paraStartCp), fcEnd: fcAt(chars.length), grpprl: hugePapx(papxGrpprl(p, textTw), dataBuf), istd: p.istd });
     if (p.secBreak) sectionEnds.push({ endCp: chars.length, geom: p.secBreak });
   }
   const total = chars.length;

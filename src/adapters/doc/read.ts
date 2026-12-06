@@ -1290,6 +1290,7 @@ export function docToParts(bytes: Uint8Array): DocParts {
         if (sp.props.spaceBeforeTw == null) sp.props.spaceBeforeTw = style.pap.spaceBeforeTw;
         if (sp.props.spaceAfterTw == null) sp.props.spaceAfterTw = style.pap.spaceAfterTw;
         if (sp.props.frame == null) sp.props.frame = style.pap.frame;
+        if (sp.props.align == null) sp.props.align = style.pap.align;
       }
     }
   }
@@ -1748,11 +1749,11 @@ function buildHtml(
         // Discard the (empty) first-TOC-paragraph accumulation and emit the toc div as its own
         // block; the last entry's own paragraph mark is swallowed so it adds no empty <p>.
         curText = ""; runHtml = ""; curStyle = null;
-        // A title sharing the TOC's first paragraph keeps its own paragraph, and its page break.
+        // A title sharing the TOC's first paragraph keeps its own paragraph. Word lays the entries
+        // out on the title's page, so a page break just before the field is dropped.
         const brk = '<span class="docx-pagebreak" contenteditable="false" data-docx-pagebreak="manual"></span>';
         const title = tocLead.split(brk).join("");
         if (title.replace(/<[^>]+>/g, "").trim()) blocks.push({ tag: "p", attr: "", inner: title });
-        if (title !== tocLead) blocks.push({ tag: "p", attr: "", inner: brk });
         tocLead = "";
         blocks.push({ tag: "div", attr: ' class="docx-field-toc"', inner: "" });
         pendingToc = false;
