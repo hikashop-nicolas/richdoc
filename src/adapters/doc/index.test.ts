@@ -333,6 +333,16 @@ describe("doc write -> read round trip", () => {
     expect(fib.fc(FC.plcffldEdn).lcb).toBe(22);
   });
 
+  it("keeps a list given through the paragraph style in a style", () => {
+    const src = htmlToDoc("<ol><li>a</li><li>b</li></ol>");
+    const body = '<h1 data-doc-ilfo="1" data-doc-ilvl="0" data-doc-lstyle="1">T</h1><p data-doc-ilfo="1" data-doc-ilvl="2" data-doc-lstyle="1">x</p>'
+      + '<table><tr><td><p data-doc-ilfo="1" data-doc-ilvl="8" data-doc-lstyle="1" data-doc-hstyle="9">c</p></td></tr></table>';
+    const html = docToHtml(htmlToDoc(body, undefined, undefined, undefined, undefined, { source: src }));
+    expect(html).toMatch(/<h1[^>]*data-doc-lstyle="1"[^>]*>.*T<\/h1>/);
+    expect(html).toMatch(/<li[^>]*data-doc-ilvl="2" data-doc-lstyle="1"[^>]*>x<\/li>/);
+    expect(html).toMatch(/<td[^>]*><p[^>]*data-doc-ilvl="8" data-doc-lstyle="1" data-doc-hstyle="9"[^>]*>.*c<\/p>/);
+  });
+
   it("numbers list items inside a footnote", () => {
     const body = '<p>x<sup class="docx-fnref" data-fn-id="fn1" data-fn-kind="footnote"></sup></p>';
     const notes: Note[] = [{ id: "fn1", kind: "footnote", html: '<p data-doc-ilfo="2" data-doc-ilvl="0">first</p><p data-doc-ilfo="2" data-doc-ilvl="0">second</p>' }];

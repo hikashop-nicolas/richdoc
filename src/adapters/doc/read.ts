@@ -199,6 +199,7 @@ interface ParaProps {
   indentTwips?: number;
   istd?: number;
   headingLevel?: number; // 1..6 when the paragraph's style is a heading
+  headingSti?: number; // 1..9: the heading style itself (7..9 show as level 6)
   styleChp?: CharProps; // character formatting inherited from the paragraph's named style
   inTable?: boolean; // sprmPFInTable
   ttp?: boolean; // sprmPFTtp (table-terminating / row-end paragraph)
@@ -207,6 +208,7 @@ interface ParaProps {
   innerTtp?: boolean; // sprmPFInnerTtp: ends a row of a nested table
   frame?: number[]; // the sprms that place the paragraph in a positioned frame, as stored
   tpos?: number[]; // the sprms that float a table, as stored
+  listFromStyle?: boolean; // the list comes from the paragraph's style, not the paragraph
   tableHeader?: boolean; // sprmTFTableHeader: this row repeats as a header on each page
   ilfo?: number; // sprmPIlfo: list-format index (>0 = a list item)
   ilvl?: number; // sprmPIlvl: list nesting level (0-based)
@@ -440,7 +442,14 @@ function lookup<T>(spans: Span<T>[], fc: number): T | undefined {
   return undefined;
 }
 
-// Map each style index (istd) to a heading level 1..6, by reading each STD's sti (the
+// A list given through the paragraph style; the heading style too when no h1..h6 tag says it.
+function lstyleAttr(pp: ParaProps, inCell: boolean): string {
+  if (!pp.listFromStyle) return "";
+  const h = pp.headingSti && (inCell || pp.headingSti > 6) ? ` data-doc-hstyle="${pp.headingSti}"` : "";
+  return ` data-doc-lstyle="1"${h}`;
+}
+
+// Map each style index (istd) to its heading sti 1..9, by reading each STD's sti (the
 // low 12 bits of its first u16; sti 1..9 = Heading 1..9).
 function parseStyleHeadings(table: Uint8Array, fc: number, lcb: number): Map<number, number> {
   const map = new Map<number, number>();
@@ -454,7 +463,7 @@ function parseStyleHeadings(table: Uint8Array, fc: number, lcb: number): Map<num
     i += 2;
     if (cbStd === 0) continue;
     const sti = dv.getUint16(i, true) & 0xfff;
-    if (sti >= 1 && sti <= 9) map.set(istd, Math.min(sti, 6));
+    if (sti >= 1 && sti <= 9) map.set(istd, sti);
     i += cbStd;
   }
   return map;
@@ -1266,13 +1275,17 @@ export function docToParts(bytes: Uint8Array): DocParts {
   };
   for (const sp of paraSpans) {
     if (sp.props.istd != null) {
-      sp.props.headingLevel = headings.get(sp.props.istd);
+      const hSti = headings.get(sp.props.istd);
+      sp.props.headingSti = hSti;
+      sp.props.headingLevel = hSti && Math.min(hSti, 6);
       const style = styleChps.get(sp.props.istd);
       if (style) {
         sp.props.styleChp = deltaChp(style.chp);
         // Inherit list membership / page-break / spacing from the style when the paragraph is silent.
-        if (sp.props.ilfo == null) sp.props.ilfo = style.pap.ilfo;
+        if (sp.props.ilfo == null && style.pap.ilfo) { sp.props.ilfo = style.pap.ilfo; sp.props.listFromStyle = true; }
         if (sp.props.ilvl == null) sp.props.ilvl = style.pap.ilvl;
+        // the same list given again on the paragraph still reads as the style's
+        else if (!sp.props.listFromStyle && style.pap.ilfo && sp.props.ilfo === style.pap.ilfo && sp.props.ilvl === (style.pap.ilvl ?? 0)) sp.props.listFromStyle = true;
         if (sp.props.pageBreakBefore == null) sp.props.pageBreakBefore = style.pap.pageBreakBefore;
         if (sp.props.spaceBeforeTw == null) sp.props.spaceBeforeTw = style.pap.spaceBeforeTw;
         if (sp.props.spaceAfterTw == null) sp.props.spaceAfterTw = style.pap.spaceAfterTw;
@@ -1561,7 +1574,7 @@ function buildHtml(
       const cellLabel = pp.ilfo && pp.ilfo > 0 && !pp.ttp ? numberer?.next(pp.ilfo, pp.ilvl ?? 0) : null;
       let pAttr = styles.filter((x) => x.startsWith("text-align")).map((x) => ` style="${x}"`).join("");
       if (cellLabel) {
-        pAttr += ` data-doc-ilfo="${pp.ilfo}" data-doc-ilvl="${pp.ilvl ?? 0}"${numAttr(cellLabel)}`;
+        pAttr += ` data-doc-ilfo="${pp.ilfo}" data-doc-ilvl="${pp.ilvl ?? 0}"${lstyleAttr(pp, true)}${numAttr(cellLabel)}`;
         runHtml = `<span class="doc-numlabel" contenteditable="false">${esc(cellLabel.text)}${cellLabel.follow === 2 ? "" : " "}</span>${runHtml}`;
       }
       if (pp.frame && !tableFrame) tableFrame = pp.frame;
@@ -1626,7 +1639,7 @@ function buildHtml(
     const label = pp?.ilfo && pp.ilfo > 0 && !pp.inTable ? numberer?.next(pp.ilfo, pp.ilvl ?? 0) : null;
     if (label && pp?.ilfo) {
       const ilvl = pp.ilvl ?? 0;
-      listAttr = ` data-doc-ilfo="${pp.ilfo}" data-doc-ilvl="${ilvl}"${numAttr(label)}`;
+      listAttr = ` data-doc-ilfo="${pp.ilfo}" data-doc-ilvl="${ilvl}"${lstyleAttr(pp, false)}${numAttr(label)}`;
       if (curHeading >= 1) runHtml = `<span class="doc-numlabel" contenteditable="false">${esc(label.text)}${label.follow === 2 ? "" : " "}</span>${runHtml}`;
       else {
         list = { ordered: label.ordered, label: label.text + (label.follow === 2 ? "" : " "), ilfo: pp.ilfo };

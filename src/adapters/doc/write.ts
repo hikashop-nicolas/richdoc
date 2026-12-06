@@ -61,7 +61,7 @@ interface Para {
   align: number; // 0 left, 1 center, 2 right, 3 justify
   runs: Run[];
   istd: number; // paragraph style index (0 = Normal, 1..6 = Heading 1..6)
-  list?: { ordered: boolean; ilvl: number; ilfo?: number }; // sprmPIlfo / sprmPIlvl; ilfo set = the source's list
+  list?: { ordered: boolean; ilvl: number; ilfo?: number; viaStyle?: boolean; hstyle?: number }; // sprmPIlfo / sprmPIlvl; ilfo set = the source's list; viaStyle = through the paragraph style
   indentTwips?: number; // left indent in twips
   spaceBeforeTw?: number; // space above the paragraph (twips) -> sprmPDyaBefore
   spaceAfterTw?: number; // space below the paragraph (twips) -> sprmPDyaAfter
@@ -443,7 +443,7 @@ function cellParas(td: Element, depth = 1, width = 8640): Para[] {
     const runs: Run[] = [];
     collectRuns(b, F, runs);
     const ilfo = Number(b.getAttribute("data-doc-ilfo")) || 0;
-    const list = ilfo > 0 ? { ordered: true, ilvl: Math.min(8, Number(b.getAttribute("data-doc-ilvl")) || 0), ilfo }
+    const list = ilfo > 0 ? { ordered: true, ilvl: Math.min(8, Number(b.getAttribute("data-doc-ilvl")) || 0), ilfo, ...styleOf(b) }
       : b.tagName === "LI" ? { ordered: b.parentElement?.tagName === "OL", ilvl: 0 } : undefined;
     out.push({ align: blockAlign(b), runs, istd: 0, list, table: { depth } });
   }
@@ -519,7 +519,7 @@ function parseHtml(bodyHtml: string, txbx = false): Para[] {
         // A paragraph read from a .doc list keeps that list and level (data-doc-ilfo / -ilvl).
         const srcIlfo = Number(child.getAttribute("data-doc-ilfo")) || 0;
         const srcIlvl = Math.min(8, Math.max(0, Number(child.getAttribute("data-doc-ilvl")) || 0));
-        const listInfo = srcIlfo > 0 ? { ordered: list?.ordered ?? true, ilvl: srcIlvl, ilfo: srcIlfo }
+        const listInfo = srcIlfo > 0 ? { ordered: list?.ordered ?? true, ilvl: srcIlvl, ilfo: srcIlfo, ...styleOf(child) }
           : tag === "li" && list ? { ordered: list.ordered, ilvl: list.depth } : undefined;
         const indent = tag === "li" && !srcIlfo ? 360 * ((list?.depth ?? 0) + 1) : 0;
         // A section-boundary paragraph: its mark is a section break (0x0C) and it carries the
@@ -653,7 +653,7 @@ function papxGrpprl(p: Para): Uint8Array {
   const add = (op: number, write: (b: Buf) => void): void => { sprms.push({ op, write }); };
 
   if (p.align) add(0x2403, (b) => b.u8(p.align));
-  if (p.list) {
+  if (p.list && !p.list.viaStyle) {
     add(0x260a, (b) => b.u8(Math.min(p.list!.ilvl, LIST_LEVELS - 1))); // sprmPIlvl: which level
     add(0x460b, (b) => b.u16(p.list!.ilfo ?? (p.list!.ordered ? 2 : 1))); // sprmPIlfo: which list (1-based)
   }
@@ -1014,37 +1014,61 @@ function buildPapxFkps(paras: ParaRun[]): FkpPage[] {
 
 // Build a paragraph "Heading N" STD (sti=N, based on Normal), carrying bold + the heading
 // font size so it renders in Word even without direct formatting.
-function buildHeadingStd(n: number): Uint8Array {
-  const name = `heading ${n}`;
+// A paragraph style (STD): sti, its own istd, a name, paragraph sprms and character sprms.
+function buildParaStd(sti: number, istd: number, name: string, papx: Uint8Array, chpx: Uint8Array): Uint8Array {
   const b = new Buf();
-  b.u16(n); // sti = n, flags 0
+  b.u16(sti); // sti, flags 0
   b.u16(0x0001); // stk = 1 (paragraph), istdBase = 0 (Normal)
-  b.u16(0x0002); // cupx = 2, istdNext = 0
+  b.u16(0x0002 | ((sti === 0x0ffe ? istd : 0) << 4)); // cupx = 2, istdNext (a list style continues itself)
   b.u16(0); // bchUpe (patched below)
   b.u16(0); // grfstd
   b.u16(name.length);
   for (const ch of name) b.u16(ch.charCodeAt(0));
   b.u16(0); // null terminator
-  // LPUpxPapx: cbUPX = 2, UpxPapx = istd(2) = n
-  b.u16(2);
-  b.u16(n);
-  // LPUpxChpx: grpprl = bold + heading size
-  const chpx = new Buf();
-  chpx.u16(0x0835);
-  chpx.u8(1);
-  chpx.u16(0x4a43);
-  chpx.u16(HEADING_SIZE[n - 1]);
-  const cg = chpx.done();
-  b.u16(cg.length);
-  b.bytes(cg);
-  if (cg.length % 2 !== 0) b.u8(0); // pad UPX to even
+  // LPUpxPapx: istd, then the paragraph sprms, padded to even.
+  b.u16(2 + papx.length);
+  b.u16(istd);
+  b.bytes(papx);
+  if (papx.length % 2 !== 0) b.u8(0);
+  b.u16(chpx.length);
+  b.bytes(chpx);
+  if (chpx.length % 2 !== 0) b.u8(0); // pad UPX to even
   const std = b.done();
   new DataView(std.buffer).setUint16(6, std.length, true); // bchUpe = cbStd (like Normal)
   return std;
 }
 
-// Rebuild the stylesheet, filling the template's empty istd 1..6 slots with Heading 1..6.
-function buildStshWithHeadings(): Uint8Array {
+// The sprms that put a style's paragraphs in a list at a level.
+// How a list paragraph took its list: through its style, and which heading style (1..9) if named.
+function styleOf(el: Element): { viaStyle?: boolean; hstyle?: number } {
+  if (el.getAttribute("data-doc-lstyle") !== "1") return {};
+  const h = Number(el.getAttribute("data-doc-hstyle"));
+  return { viaStyle: true, hstyle: h >= 1 && h <= 9 ? h : undefined };
+}
+
+function listPapx(l: { ilfo: number; ilvl: number }): Uint8Array {
+  const g = new Buf();
+  g.u16(0x460b); g.u16(l.ilfo); // sprmPIlfo
+  g.u16(0x260a); g.u8(l.ilvl); // sprmPIlvl
+  return g.done();
+}
+
+function buildHeadingStd(n: number, list?: { ilfo: number; ilvl: number }): Uint8Array {
+  const chpx = new Buf();
+  chpx.u16(0x0835);
+  chpx.u8(1);
+  chpx.u16(0x4a43);
+  chpx.u16(HEADING_SIZE[Math.min(n, 6) - 1]);
+  return buildParaStd(n, n, `heading ${n}`, list ? listPapx(list) : new Uint8Array(0), chpx.done());
+}
+
+/** Lists the source gave through paragraph styles: per heading level, and extra list styles. */
+interface StyleLists { headings: Map<number, { ilfo: number; ilvl: number }>; extra: { ilfo: number; ilvl: number }[] }
+const TEMPLATE_CSTD = (() => { const t = b64(B64.STSH); return new DataView(t.buffer, t.byteOffset, t.byteLength).getUint16(2, true); })();
+
+// Rebuild the stylesheet, filling the template's empty istd 1..6 slots with Heading 1..6, then
+// one list style per list a source paragraph style carried (istd from TEMPLATE_CSTD up).
+function buildStshWithHeadings(lists: StyleLists = { headings: new Map(), extra: [] }): Uint8Array {
   const tpl = b64(B64.STSH);
   const dv = new DataView(tpl.buffer, tpl.byteOffset, tpl.byteLength);
   const cbStshi = dv.getUint16(0, true);
@@ -1060,9 +1084,12 @@ function buildStshWithHeadings(): Uint8Array {
       i += cbStd;
     }
   }
-  for (let n = 1; n <= 6; n++) stds[n] = buildHeadingStd(n);
+  for (let n = 1; n <= 9; n++) if (n <= 6 || lists.headings.has(n)) stds[n] = buildHeadingStd(n, lists.headings.get(n));
+  lists.extra.forEach((l, k) => stds.push(buildParaStd(0x0ffe, cstd + k, `List Style ${k + 1}`, listPapx(l), new Uint8Array(0))));
   const out = new Buf();
-  out.bytes(tpl.subarray(0, 2 + cbStshi));
+  const head = tpl.slice(0, 2 + cbStshi);
+  new DataView(head.buffer).setUint16(2, stds.length, true); // cstd
+  out.bytes(head);
   for (const std of stds) {
     if (!std) out.u16(0);
     else {
@@ -1572,6 +1599,25 @@ export function htmlToDoc(bodyHtml: string, page?: PageGeometry, notes?: Note[],
   };
   pushBoxes(0, mainParas);
   pushBoxes(1, hddParas);
+  // Lists the source set through a paragraph style go through a style here too: a heading's
+  // level style, or a list style of our own; other paragraphs carry their list directly.
+  const srcLfos = listSrc?.lists.lfos.length ?? 0;
+  const styleLists: StyleLists = { headings: new Map(), extra: [] };
+  for (const p of paras) {
+    const l = p.list;
+    if (!l?.viaStyle) continue;
+    if (!l.ilfo || l.ilfo > srcLfos) { l.viaStyle = undefined; continue; }
+    const want = { ilfo: l.ilfo, ilvl: l.ilvl };
+    if (l.hstyle) p.istd = l.hstyle;
+    if (p.istd >= 1 && p.istd <= 9) {
+      const h = styleLists.headings.get(p.istd) ?? (styleLists.headings.set(p.istd, want), want);
+      if (h.ilfo !== want.ilfo || h.ilvl !== want.ilvl) l.viaStyle = undefined;
+      continue;
+    }
+    let k = styleLists.extra.findIndex((x) => x.ilfo === want.ilfo && x.ilvl === want.ilvl);
+    if (k < 0) k = styleLists.extra.push(want) - 1;
+    p.istd = TEMPLATE_CSTD + k;
+  }
 
   // Collect fonts (base four match the template order) + any run fonts, build the table.
   const fontNames = ["Times New Roman", "Symbol", "Arial", "Times"];
@@ -1753,7 +1799,7 @@ export function htmlToDoc(bodyHtml: string, page?: PageGeometry, notes?: Note[],
   if (floats) wd.set(floats.delay, delayBase);
 
   // 3. 1Table = STSH + PlcfSed + PlcfBteChpx + PlcfBtePapx + Clx + Sttbfffn.
-  const stsh = buildStshWithHeadings();
+  const stsh = buildStshWithHeadings(styleLists);
   const sttb = fontTable.bytes;
   const tbl = new Buf();
   const fcStshf = 0;
