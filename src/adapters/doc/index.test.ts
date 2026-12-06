@@ -542,6 +542,13 @@ describe("doc write -> read round trip", () => {
     expect(docToParts(htmlToDoc(`<p>xxxxxxxxxxxx${span}yy</p>`)).body).toContain("doc-shape");
   });
 
+  it("breaks once before a page-break-before paragraph that opens on a manual break", () => {
+    const pbb = btoa(String.fromCharCode(0x07, 0x24, 0x01)); // sprmPFPageBreakBefore, through the carried sprms
+    const brk = '<span class="docx-pagebreak" contenteditable="false" data-docx-pagebreak="manual"></span>';
+    const html = docToHtml(htmlToDoc(`<p>a</p><p data-doc-frame="${pbb}">${brk}b</p><p data-doc-frame="${pbb}">c</p>`));
+    expect(html.match(/class="docx-pagebreak"/g)!.length).toBe(2);
+  });
+
   it("keeps a table nested inside a cell", () => {
     const html = docToHtml(htmlToDoc('<table><tr><td>A</td><td><p>before</p><table><tr><td>N1</td><td>N2</td></tr><tr><td>N3</td><td>N4</td></tr></table></td></tr><tr><td>C</td><td>D</td></tr></table><p>after</p>'));
     const plain = html.replace(/ style="[^"]*"/g, "");

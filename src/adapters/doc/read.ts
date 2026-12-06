@@ -1655,7 +1655,9 @@ function buildHtml(
     }
     // A paragraph flagged "page break before" starts a new page: an inline manual-break marker the
     // paginator honours (it breaks before a block that contains one).
-    if (pp?.pageBreakBefore) runHtml = `<span class="docx-pagebreak" contenteditable="false" data-docx-pagebreak="manual"></span>${runHtml}`;
+    // Word breaks once when the paragraph's text already opens on a manual break.
+    const brkSpan = '<span class="docx-pagebreak" contenteditable="false" data-docx-pagebreak="manual"></span>';
+    if (pp?.pageBreakBefore && !runHtml.replace(/^<span class="doc-numlabel"[^>]*>[^<]*<\/span>/, "").startsWith(brkSpan)) runHtml = brkSpan + runHtml;
     const secAttr = pendingSecBreak ? ` data-rdoc-secbreak="${esc(pendingSecBreak).replace(/"/g, "&quot;")}"` : "";
     pendingSecBreak = "";
     if (paraFloatReserve > 0) styles.push(`min-height:${paraFloatReserve}px`);
