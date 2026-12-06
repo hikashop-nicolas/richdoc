@@ -438,6 +438,7 @@ function shapeRun(ctx: DocxCtx, el: HTMLElement): Element | null {
   if (!run || !edit) return run;
   // The DrawingML choice is what Word reads; the VML fallback would go stale, so it is dropped.
   for (const fb of Array.from(run.getElementsByTagNameNS(NS_MC, "Fallback"))) fb.remove();
+  if (el.hasAttribute("data-shape-retyped") && /look/.test(edit)) retypeRun(run, el, bodies[0]);
   const txbxs = Array.from(run.getElementsByTagNameNS(W, "txbxContent"));
   bodies.forEach((b, i) => { if (txbxs[i]) fillTxbx(ctx, txbxs[i]!, b); });
   if (/wrap/.test(edit)) relayoutShape(run, el);
@@ -495,6 +496,45 @@ function shapeRun(ctx: DocxCtx, el: HTMLElement): Element | null {
     }
   }
   return run;
+}
+
+/** A shape given another type: its preset geometry, line ends and text box flag rewritten (a
+ *  text box made from a line gains its wps:txbx). */
+function retypeRun(run: Element, el: HTMLElement, body: Element | undefined): void {
+  const sps = run.getElementsByTagNameNS(NS_WPS, "wsp");
+  const sp = sps.length === 1 ? sps[0]! : null;
+  const spPr = sp && Array.from(sp.children).find((c) => c.localName === "spPr");
+  if (!sp || !spPr) return;
+  const doc = sp.ownerDocument;
+  const gid = el.getAttribute("data-shape-prst");
+  for (const c of Array.from(spPr.children)) if (c.localName === "prstGeom" || c.localName === "custGeom") c.remove();
+  const geom = doc.createElementNS(NS_A, "a:prstGeom");
+  geom.setAttribute("prst", gid ? galleryPreset(gid).prst : "rect");
+  geom.appendChild(doc.createElementNS(NS_A, "a:avLst"));
+  const xfrm = Array.from(spPr.children).find((c) => c.localName === "xfrm");
+  spPr.insertBefore(geom, xfrm ? xfrm.nextSibling : spPr.firstChild);
+  const nv = Array.from(sp.children).find((c) => c.localName === "cNvSpPr");
+  if (nv && !gid) nv.setAttribute("txBox", "1"); else nv?.removeAttribute("txBox");
+  // Its line ends are the new type's (data-shape-head / -tail: "type width length").
+  let ln = Array.from(spPr.children).find((c) => c.localName === "ln");
+  for (const c of Array.from(ln?.children ?? [])) if (c.localName === "headEnd" || c.localName === "tailEnd") c.remove();
+  const ends = gid ? galleryPreset(gid).ends : undefined, own = el.hasAttribute("data-shape-head") || el.hasAttribute("data-shape-tail");
+  for (const [attr, tag] of [["data-shape-head", "a:headEnd"], ["data-shape-tail", "a:tailEnd"]] as const) {
+    const dflt = !own && (tag === "a:tailEnd" ? !!ends : ends === "both") ? "triangle" : null;
+    const v = (el.getAttribute(attr) ?? dflt)?.split(" ");
+    if (!v) continue;
+    if (!ln) { ln = doc.createElementNS(NS_A, "a:ln"); spPr.appendChild(ln); }
+    const e = doc.createElementNS(NS_A, tag);
+    e.setAttribute("type", v[0]!);
+    e.setAttribute("w", v[1] ?? "med");
+    e.setAttribute("len", v[2] ?? "med");
+    ln.appendChild(e);
+  }
+  if (body && !Array.from(sp.children).some((c) => c.localName === "txbx")) {
+    const txbx = doc.createElementNS(NS_WPS, "wps:txbx");
+    txbx.appendChild(doc.createElementNS(W, "w:txbxContent"));
+    sp.insertBefore(txbx, Array.from(sp.children).find((c) => c.localName === "bodyPr") ?? null);
+  }
 }
 
 /** A floating shape's offset along an axis (px from its reference), as the editor keeps it. */

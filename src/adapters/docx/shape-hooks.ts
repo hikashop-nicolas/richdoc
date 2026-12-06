@@ -204,6 +204,37 @@ function icon(id: string): string {
 
 let galleryCache: ReturnType<NonNullable<ShapeHooks["gallery"]>> | undefined;
 
+/** Give a shape another type, from `fresh` (the gallery's new shape of it): preset, line ends and
+ *  box drawing; its text stays, and a text box made from a line gets a body. Marked
+ *  data-shape-retyped, so a writer rewrites the geometry it read. */
+export function retypeFrom(shape: HTMLElement, fresh: HTMLElement): void {
+  for (const a of ["data-shape-prst", "data-shape-head", "data-shape-tail"]) {
+    const v = fresh.getAttribute(a);
+    if (v) shape.setAttribute(a, v); else shape.removeAttribute(a);
+  }
+  shape.removeAttribute("data-shape-adj");
+  shape.removeAttribute("data-shape-adjs");
+  shape.setAttribute("data-shape-retyped", "1");
+  const box = shape.querySelector<HTMLElement>(":scope > .docx-shape-box"), fbox = fresh.querySelector<HTMLElement>(":scope > .docx-shape-box");
+  if (!box || !fbox) return;
+  box.querySelector(":scope > svg.rdoc-shape-geom")?.remove();
+  const fbody = fbox.querySelector(":scope > .docx-shape-body");
+  if (fbody && !box.querySelector(":scope > .docx-shape-body")) box.appendChild(fbody);
+  // Drawn from its outline, or a CSS box (a rectangle, a rounded one, an ellipse).
+  if (fbox.hasAttribute("data-geom")) { box.setAttribute("data-geom", ""); box.style.borderRadius = ""; }
+  else { box.removeAttribute("data-geom"); box.style.borderRadius = fbox.style.borderRadius; }
+  redraw(shape);
+}
+
+/** A read shape that can change type: a single shape drawn from a preset outline. */
+function retypable(shape: HTMLElement): boolean {
+  if (shape.hasAttribute("data-shape-prst")) return true;
+  const xml = shape.getAttribute("data-docx-xml");
+  if (!xml || shape.querySelector(".docx-shape-box .docx-shape-box, .docx-shape-box > img")) return false;
+  const run = new DOMParser().parseFromString(xml, "application/xml");
+  return run.getElementsByTagName("wps:wsp").length === 1 && run.getElementsByTagName("a:prstGeom").length === 1;
+}
+
 export const docxShapeHooks: ShapeHooks = {
   redraw,
   handles(shape) {
@@ -233,6 +264,10 @@ export const docxShapeHooks: ShapeHooks = {
     return galleryCache;
   },
   textBox: true,
+  retypable,
+  retype(shape, id) {
+    retypeFrom(shape, docxShapeHooks.create!(id)!);
+  },
   create(id: string): HTMLElement {
     // Text boxes and plain boxes stay CSS boxes, as when they are read.
     if (id === "textbox") return newShapeEl(id);

@@ -109,4 +109,8 @@ describe("shape type", () => {
     const fill = [...wrap.querySelectorAll<HTMLButtonElement>(".docxedit-shapebar button")].find((b) => b.title === "Fill");
     expect(fill?.disabled).toBe(true);
   });
+
+  it("is offered for a read shape the format can retype", async () => {
+    expect(typeBtn((await mount(FLOAT, { ...hooks, retypable: () => true })).wrap).hidden).toBe(false);
+  });
 });

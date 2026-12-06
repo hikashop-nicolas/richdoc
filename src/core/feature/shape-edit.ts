@@ -614,7 +614,7 @@ export function setupShapeEdit(deps: ShapeEditDeps) {
     fillBtn.disabled = lineBtn.disabled = !!lk.group && !lk.groupLook;
     sizeBtn.disabled = !!lk.fixedSize;
     const tb = boxOf(shape);
-    typeBtn.hidden = !hooks?.retype || !hooks.gallery || !tb || isGroup(tb) || shape.hasAttribute("data-shape-plain") || !(shape.hasAttribute("data-shape-prst") || (hooks.textBox && tb.querySelector(":scope > .docx-shape-body")));
+    typeBtn.hidden = !hooks?.retype || !hooks.gallery || !tb || isGroup(tb) || shape.hasAttribute("data-shape-plain") || !(shape.hasAttribute("data-shape-prst") || hooks.retypable?.(shape) || (hooks.textBox && tb.querySelector(":scope > .docx-shape-body")));
     const w = wrapOf(shape), can = new Set(m.wraps(shape));
     layoutBtn.innerHTML = WRAP_ICONS[w];
     for (const [k, b] of wrapItems) {

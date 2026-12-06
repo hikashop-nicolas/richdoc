@@ -213,6 +213,18 @@ export function odtShapeHooks(getFiles: () => Record<string, Uint8Array>): Shape
       });
     },
     gallery: () => docxShapeHooks.gallery!(),
+    // A custom shape changes type by its geometry; its look, size and text stay.
+    retypable: (s) => rootTag(s) === "draw:custom-shape",
+    retype(s, id) {
+      if (rootTag(s) !== "draw:custom-shape") return;
+      const p = galleryPreset(id);
+      if (!PRESETS[p.prst]) return;
+      update(s, (e) => {
+        e.prst = p.prst;
+        delete e.mods;
+        if (p.ends) { e.ends = p.ends; e.fill = null; } else delete e.ends;
+      });
+    },
     create(id) {
       const lineish = !!galleryPreset(id).ends || /^(line|arrowLine|doubleArrowLine|elbowArrow|curvedArrow)$/.test(id);
       const w = 144, h = lineish ? 72 : 96;

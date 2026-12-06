@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { strToU8, unzipSync, zipSync } from "fflate";
-import { odtToHtml } from "./index";
+import { strFromU8, strToU8, unzipSync, zipSync } from "fflate";
+import { htmlToOdt, odtToHtml } from "./index";
 import { odtShapeHooks } from "./shape-hooks";
 
 const ROOT = 'xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0" xmlns:style="urn:oasis:names:tc:opendocument:xmlns:style:1.0" xmlns:draw="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0" xmlns:svg="urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0"';
@@ -120,5 +120,22 @@ describe("odt shape hooks", () => {
     expect(gp).toHaveLength(2);
     hooks.moveHandle!(g, 1, gp[1]!.x + 1000, gp[1]!.y);
     expect(JSON.parse(g.getAttribute("data-shape-edit")!).memberMods).toEqual({ 1: [10800] });
+  });
+
+  it("changes a custom shape's type, redrawn and saved from the new preset", () => {
+    const content = CONTENT.replace(/<draw:ellipse [^>]*\/>/, '<draw:custom-shape text:anchor-type="paragraph" draw:style-name="gr1" svg:x="1cm" svg:y="0cm" svg:width="2cm" svg:height="1cm"><text:p>in</text:p><draw:enhanced-geometry svg:viewBox="0 0 21600 21600" draw:type="ellipse" draw:enhanced-path="U 10800 10800 10800 10800 0 360 Z N"/></draw:custom-shape>');
+    const bytes = zipSync({ mimetype: strToU8("application/vnd.oasis.opendocument.text"), "content.xml": strToU8(content), "styles.xml": strToU8("<x/>") });
+    document.body.innerHTML = odtToHtml(bytes);
+    const hooks = odtShapeHooks(() => unzipSync(bytes));
+    const shape = document.querySelector<HTMLElement>(".odt-shape")!;
+    expect(hooks.retypable!(shape)).toBe(true);
+    const before = shape.querySelector("svg")!.innerHTML;
+    hooks.retype!(shape, "star5");
+    expect(shape.querySelector("svg")!.innerHTML).not.toBe(before);
+    shape.setAttribute("data-shape-dirty", "look");
+    const out = strFromU8(unzipSync(htmlToOdt(document.body.innerHTML, bytes))["content.xml"]!);
+    expect(out).toMatch(/<draw:custom-shape [^>]*>.*<draw:enhanced-geometry svg:viewBox="0 0 0 0" draw:type="ooxml-star5"/);
+    expect(out).not.toContain('draw:type="ellipse"');
+    expect(out).toContain("<text:p>in</text:p>");
   });
 });
