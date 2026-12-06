@@ -1289,7 +1289,8 @@ function buildHtml(
     paraHasFloat = false;
     const attr = cls + (styles.length ? ` style="${styles.join(";")}"` : "") + secAttr + listAttr;
     const tag = curHeading >= 1 && curHeading <= 6 ? `h${curHeading}` : "p";
-    blocks.push({ tag, attr, inner: runHtml || "<br>", list });
+    // A trailing line break needs a second <br>: a browser does not show the last one.
+    blocks.push({ tag, attr, inner: runHtml.endsWith("<br>") ? runHtml + "<br>" : runHtml || "<br>", list });
     // A text box anchored in this paragraph renders as a bordered block right after it (its
     // float position is not modelled; on save it degrades to a plain paragraph).
     for (const box of pendingTextboxes)

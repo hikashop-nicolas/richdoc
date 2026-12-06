@@ -207,6 +207,16 @@ function floatRun(el: HTMLElement, f: Fmt): Run | null {
   };
 }
 
+const BR_BLOCKS = new Set(["p", "h1", "h2", "h3", "h4", "h5", "h6", "li", "div", "blockquote", "pre", "td", "th", "body"]);
+/** Whether nothing with content follows this <br> before the end of its block. */
+function trailingBr(el: Element): boolean {
+  for (let n: Element | null = el; n; n = n.parentElement) {
+    for (let s = n.nextSibling; s; s = s.nextSibling) if (s.nodeType !== 3 || s.textContent) return false;
+    if (BR_BLOCKS.has(n.parentElement?.tagName.toLowerCase() ?? "body")) return true;
+  }
+  return true;
+}
+
 function collectRuns(node: Node, f: Fmt, runs: Run[]): void {
   for (const child of Array.from(node.childNodes)) {
     if (child.nodeType === 3) {
@@ -216,7 +226,8 @@ function collectRuns(node: Node, f: Fmt, runs: Run[]): void {
       const el = child as Element;
       const tag = el.tagName.toLowerCase();
       if (tag === "br") {
-        runs.push({ text: "", b: f.b, i: f.i, u: f.u, strike: f.strike, sizeHalf: f.sizeHalf, color: f.color });
+        // A line break inside the paragraph is Word's 0x0B; the last <br> of a block only holds it open.
+        runs.push({ text: trailingBr(el) ? "" : "\x0b", b: f.b, i: f.i, u: f.u, strike: f.strike, sizeHalf: f.sizeHalf, color: f.color });
         continue;
       }
       if (el.getAttribute("data-docx-pagebreak") || el.classList.contains("docx-pagebreak")) {

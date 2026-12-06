@@ -161,6 +161,15 @@ describe("doc write -> read round trip", () => {
     expect(Math.round(page.widthPx)).toBe(1123);
   });
 
+  it("writes line breaks but not the <br> that only holds a block open", () => {
+    const s = readCfb(htmlToDoc("<p>a<br>b</p><p>c<br></p><p>d<br><br></p>"));
+    const wd = s.get("WordDocument")!;
+    const fib = parseFib(wd);
+    const text = readPieceText(wd, parsePieceTable(s.get(fib.tableStream)!, fib.fc(FC.clx).fc, fib.fc(FC.clx).lcb));
+    expect(text.slice(0, fib.ccpText)).toBe("a\x0bb\rc\rd\x0b\r");
+    expect(docToHtml(htmlToDoc("<p>d<br><br></p>"))).toContain("d<br><br>");
+  });
+
   it("preserves table cell shading (sprmTDefTableShd)", () => {
     const html = docToHtml(htmlToDoc('<table><tr><td style="background-color:#800000">H</td><td style="background-color:#800000">I</td></tr><tr><td>a</td><td>b</td></tr></table>'));
     // header cells keep the fill; the data row stays unshaded
