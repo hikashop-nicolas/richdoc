@@ -279,6 +279,8 @@ const dict: Dict = {
   shapeWidthCm: "幅 (cm)",
   shapeHeightCm: "高さ (cm)",
   shapeDelete: "図形を削除",
+  shapeResize: "図形のサイズを変更",
+  shapeType: "図形の種類",
   shapeMove: "ドラッグして図形を移動",
   shapeGroupLines: "線",
   shapeGroupBasic: "基本図形",

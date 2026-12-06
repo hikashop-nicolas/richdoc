@@ -150,6 +150,7 @@
 .docxedit-shape-gallery-item { display: grid; place-items: center; height: 30px; padding: 0; border: 0; border-radius: 5px; background: transparent; color: var(--rdoc-canvas, #e6e8ec); cursor: pointer; }
 .docxedit-shape-gallery-item:hover, .docxedit-shape-gallery-item:focus-visible { background: var(--rdoc-btn, #3a3f47); outline: none; }
 .docxedit-shape-gallery-item:focus-visible { box-shadow: 0 0 0 2px var(--rdoc-accent, #6e7bff); }
+.rdoc-shape-types { width: min(336px, calc(100vw - 24px)); max-height: min(50vh, 360px); overflow-y: auto; }
 /* The list menu: bullet, number and multilevel styles as swatches, then the numbering items. */
 .docxedit-menu.docxedit-list-menu { width: min(264px, calc(100vw - 24px)); max-height: min(70vh, 520px); overflow-y: auto; }
 .docxedit-list-head { font: 600 11px/1 system-ui, sans-serif; letter-spacing: .02em; color: var(--rdoc-canvas, #e6e8ec); opacity: .7; padding: 8px 6px 4px; }
@@ -787,6 +788,18 @@
 .rdoc-shape-handle { position: absolute; z-index: 61; width: 9px; height: 9px; margin: -5px 0 0 -5px; box-sizing: border-box; background: #ffd23f; border: 1px solid #6b5400; transform: rotate(45deg); cursor: pointer; touch-action: none; }
 .rdoc-shape-handle[hidden] { display: none; }
 .rdoc-shape-handle:focus-visible { outline: 2px solid var(--rdoc-accent, #6e7bff); outline-offset: 2px; }
+.rdoc-shape-resize { position: absolute; z-index: 60; width: 24px; height: 24px; margin: -12px 0 0 -12px; touch-action: none; }
+.rdoc-shape-resize::after { content: ""; position: absolute; left: 7px; top: 7px; width: 10px; height: 10px; box-sizing: border-box; background: #fff; border: 1.5px solid var(--rdoc-accent, #6e7bff); border-radius: 2px; }
+.rdoc-shape-resize[hidden] { display: none; }
+.rdoc-shape-resize:focus-visible::after { outline: 2px solid var(--rdoc-accent, #6e7bff); outline-offset: 2px; }
+.rdoc-shape-resize-nw, .rdoc-shape-resize-se { cursor: nwse-resize; }
+.rdoc-shape-resize-ne, .rdoc-shape-resize-sw { cursor: nesw-resize; }
+.rdoc-shape-resize-n, .rdoc-shape-resize-s { cursor: ns-resize; }
+.rdoc-shape-resize-e, .rdoc-shape-resize-w { cursor: ew-resize; }
+@media (pointer: coarse) {
+  .rdoc-shape-resize { width: 36px; height: 36px; margin: -18px 0 0 -18px; }
+  .rdoc-shape-resize::after { left: 11px; top: 11px; width: 14px; height: 14px; border-radius: 50%; }
+}
 /* Where a dragged wrapped shape or picture will land. */
 .rdoc-float-ghost { position: fixed; z-index: 70; pointer-events: none; box-sizing: border-box; border: 2px dashed var(--rdoc-accent, #6e7bff); background: color-mix(in srgb, var(--rdoc-accent, #6e7bff) 12%, transparent); border-radius: 2px; }
 .docxedit-doc .docx-shape[data-shape-wrap="behind"] { cursor: default; }

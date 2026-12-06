@@ -279,6 +279,8 @@ const dict: Dict = {
   shapeWidthCm: "宽度 (cm)",
   shapeHeightCm: "高度 (cm)",
   shapeDelete: "删除形状",
+  shapeResize: "调整形状大小",
+  shapeType: "形状类型",
   shapeMove: "拖动以移动形状",
   shapeGroupLines: "线条",
   shapeGroupBasic: "基本形状",

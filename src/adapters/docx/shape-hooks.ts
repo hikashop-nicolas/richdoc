@@ -37,10 +37,17 @@ export const galleryPreset = entry;
 /** A gallery shape's name, as Word names it in the editor's language. */
 const label = (id: string): string => t(`shp_${id}`);
 
-/** A preset's spPr geometry (and line ends), as the outline drawing reads it. */
-function spPrFor(e: Entry): Element {
-  const ends = e.ends ? `${e.ends === "both" ? '<a:headEnd type="triangle"/>' : ""}<a:tailEnd type="triangle"/>` : "";
-  const xml = `<wps:spPr xmlns:wps="${WPS}" xmlns:a="${A}"><a:prstGeom prst="${e.prst}"><a:avLst/></a:prstGeom><a:ln>${ends}</a:ln></wps:spPr>`;
+/** A preset's spPr geometry (and line ends), as the outline drawing reads it. A shape's own
+ *  line ends ("type width length" in data-shape-head / -tail) and flips (data-shape-flip) win. */
+function spPrFor(e: Entry, shape?: HTMLElement): Element {
+  const own = (a: string) => shape?.getAttribute(a)?.split(" ");
+  const end = (tag: string, v: string[]) => `<a:${tag} type="${v[0]}" w="${v[1] ?? "med"}" len="${v[2] ?? "med"}"/>`;
+  const head = own("data-shape-head"), tail = own("data-shape-tail");
+  const ends = head || tail ? `${head ? end("headEnd", head) : ""}${tail ? end("tailEnd", tail) : ""}`
+    : e.ends ? `${e.ends === "both" ? '<a:headEnd type="triangle"/>' : ""}<a:tailEnd type="triangle"/>` : "";
+  const flip = shape?.getAttribute("data-shape-flip") ?? "";
+  const xfrm = flip ? `<a:xfrm${flip.includes("h") ? ' flipH="1"' : ""}${flip.includes("v") ? ' flipV="1"' : ""}/>` : "";
+  const xml = `<wps:spPr xmlns:wps="${WPS}" xmlns:a="${A}">${xfrm}<a:prstGeom prst="${e.prst}"><a:avLst/></a:prstGeom><a:ln>${ends}</a:ln></wps:spPr>`;
   return new DOMParser().parseFromString(xml, "application/xml").documentElement;
 }
 
@@ -50,7 +57,7 @@ function drawnBoxes(shape: HTMLElement): [HTMLElement, Element][] {
   const box = shape.querySelector<HTMLElement>(":scope > .docx-shape-box");
   if (!box) return [];
   const id = shape.getAttribute("data-shape-prst");
-  if (id) return [[box, withAdjust(spPrFor(entry(id)), shapeAdjust(shape))]];
+  if (id) return [[box, withAdjust(spPrFor(entry(id), shape), shapeAdjust(shape))]];
   const xml = shape.getAttribute("data-docx-xml");
   if (!xml) return [];
   const run = new DOMParser().parseFromString(xml, "application/xml");

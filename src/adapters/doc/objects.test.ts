@@ -133,20 +133,23 @@ describe("doc embedded objects in notes and headers", () => {
 describe("doc vector shapes", () => {
   const bytes = gunzip(DRAWN_SHAPES_DOC_GZ_B64);
 
-  it("draws a plain rectangle and an arrow from their shape records, still carried on save", () => {
+  it("reads a plain rectangle and an arrow as editable shapes, still carried on save", () => {
     const body = docToParts(bytes).body;
-    const shapes = [...body.matchAll(/<span class="doc-shape" data-doc-shape="([^"]+)" contenteditable="false"><svg [^>]*style="([^"]+)">(.*?)<\/svg><\/span>/g)];
+    const shapes = [...body.matchAll(/<span class="docx-shape" contenteditable="false" data-doc-shape="([^"]+)"([^>]*)><span class="docx-shape-box"([^>]*)>(.*?)<\/span><\/span>/g)];
     expect(shapes.length).toBe(2);
     const [rect, line] = shapes;
-    // 1cm, 0.5cm from the anchor; 3cm x 2cm.
-    expect(rect[2]).toMatch(/^left:0;top:0;width:113\.33px;height:75\.53px;transform:translate\(37\.8px,18\.87px\)/);
-    expect(rect[3]).toMatch(/<path d="M0,0 L113\.33,0 L113\.33,75\.53 L0,75\.53 Z" fill="#ff0000" stroke="#0000ff"/);
-    expect(line[3]).toContain('stroke="#00aa00"');
-    expect(line[3]).toMatch(/data-head|fill="#00aa00" stroke="none"/); // the end arrowhead
+    // 3cm x 2cm, red with a blue outline, kept clear of the text above and below.
+    expect(rect![2]).toContain('data-shape-prst="rect" data-shape-wrap="topbottom"');
+    expect(rect![3]).toContain('style="width:113.33px;height:75.53px;background-color:#ff0000;border:1.85px solid #0000ff"');
+    expect(line![2]).toContain('data-shape-prst="line" data-shape-tail="triangle med med"');
+    expect(line![4]).toContain('stroke="#00aa00"');
+    expect(line![4]).toMatch(/data-head="solid" fill="#00aa00"/); // the end arrowhead
     expect(body).toMatch(/<p class="docx-float-anchor">/);
+    // Untouched, the shapes are written back byte for byte (shape ids aside: FSPA and FSP spid, renumbered on write).
     const again = docToParts(htmlToDoc(body)).body;
-    // Written back, the shapes read and draw the same (shape ids are renumbered on write).
-    expect([...again.matchAll(/<span class="doc-shape"[^>]*>(<svg.*?<\/svg>)<\/span>/g)].map((m) => m[1])).toEqual(shapes.map((m) => /<svg.*<\/svg>/.exec(m[0])![0]));
+    const strip = (h: string) => [...h.matchAll(/data-doc-shape="([^"]+)"/g)].map((m) => { const b = Uint8Array.from(atob(m[1]!), (c) => c.charCodeAt(0)); b.fill(0, 0, 4); b.fill(0, 42, 46); return Array.from(b).join(); });
+    expect(strip(again)).toEqual(strip(body));
+    expect(again.replace(/data-doc-shape="[^"]+"/g, "")).toBe(body.replace(/data-doc-shape="[^"]+"/g, ""));
   });
 });
 
@@ -165,12 +168,9 @@ describe("doc grouped and page-placed shapes", () => {
     expect(shapeIn(again, "Group here\\.")?.[2]).toBe(m![2]);
   });
 
-  it("brings a page-relative position to the anchor paragraph through the margins", () => {
-    const p = docToParts(bytes);
-    const m = shapeIn(p.body, "Page shape\\.")!;
-    const x = 6803 / 15 - p.page!.margin.left, y = 11339 / 15 - p.page!.margin.top;
-    const r = (n: number) => String(Math.round(n * 100) / 100);
-    expect(m[2]).toContain(`style="left:0;top:0;width:75.53px;height:37.73px;transform:translate(${r(x)}px,${r(y)}px)"`);
+  it("takes a wrapped page-relative shape's alignment from its place in the text column", () => {
+    const body = docToParts(bytes).body;
+    expect(body).toMatch(/<span class="docx-shape"[^>]*data-shape-wrap="topbottom" data-shape-align="center"[^>]*><span class="docx-shape-box" style="width:75\.53px;height:37\.73px;background-color:#ffcc00[^"]*"><\/span><\/span>Page shape\./);
   });
 });
 

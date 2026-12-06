@@ -21,6 +21,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
+import { pathToFileURL } from "node:url";
 
 const ROOT = new URL("..", import.meta.url).pathname;
 const OUT = join(ROOT, "test-corpus");
@@ -53,9 +54,10 @@ const NS = [
 ].map(([p, u]) => `xmlns:${p}="${u}"`).join(" ");
 
 /** Wrap a fixture's styles and body in the flat-ODF envelope. */
-const fodt = ({ styles = "", masterStyles = "", body }) =>
+const fodt = ({ common = "", styles = "", masterStyles = "", body }) =>
   `<?xml version="1.0" encoding="UTF-8"?>
 <office:document ${NS} office:version="1.3" office:mimetype="application/vnd.oasis.opendocument.text">
+ ${common ? `<office:styles>${common}</office:styles>` : ""}
  <office:automatic-styles>${styles}</office:automatic-styles>
  <office:master-styles>${masterStyles || '<style:master-page style:name="Standard" style:page-layout-name="PL"/>'}</office:master-styles>
  <office:body><office:text>${body}</office:text></office:body>
@@ -261,6 +263,26 @@ const FIXTURES = {
       'wrap has something to do on more than one line of the paragraph.</text:p>',
   },
 
+  // Drawn shapes and a text box: a filled rectangle beside the text, a line with an
+  // arrowhead, a text box, and an ellipse placed on the page in front of the text.
+  shapes: {
+    styles:
+      PAGE_LAYOUT +
+      '<style:style style:name="Gr" style:family="graphic"><style:graphic-properties draw:fill="solid" draw:fill-color="#ff0000" draw:stroke="solid" svg:stroke-color="#0000ff" svg:stroke-width="0.05cm" style:wrap="parallel" style:horizontal-pos="from-left" style:horizontal-rel="paragraph" style:vertical-pos="from-top" style:vertical-rel="paragraph"/></style:style>' +
+      '<style:style style:name="Gl" style:family="graphic"><style:graphic-properties draw:stroke="solid" svg:stroke-color="#00aa00" svg:stroke-width="0.05cm" draw:marker-end="Arrow" draw:marker-end-width="0.3cm" style:wrap="none" style:vertical-pos="from-top" style:vertical-rel="paragraph"/></style:style>' +
+      '<style:style style:name="Gt" style:family="graphic"><style:graphic-properties draw:fill="solid" draw:fill-color="#ffffcc" draw:stroke="solid" svg:stroke-color="#000000" style:wrap="parallel" style:horizontal-pos="right" style:horizontal-rel="paragraph" style:vertical-pos="top" style:vertical-rel="paragraph"/></style:style>' +
+      '<style:style style:name="Ge" style:family="graphic"><style:graphic-properties draw:fill="solid" draw:fill-color="#ffcc00" draw:stroke="solid" svg:stroke-color="#000000" style:wrap="run-through" style:run-through="foreground" style:horizontal-pos="from-left" style:horizontal-rel="page" style:vertical-pos="from-top" style:vertical-rel="page"/></style:style>',
+    common: '<draw:marker draw:name="Arrow" svg:viewBox="0 0 20 30" svg:d="M10 0l-10 30h20z"/>',
+    body:
+      '<text:p><draw:rect draw:name="Rect1" draw:style-name="Gr" text:anchor-type="paragraph" svg:x="1cm" svg:y="0cm" svg:width="3cm" svg:height="2cm"/>' +
+      'A paragraph with a red rectangle anchored to it, long enough that the text has to wrap beside the shape on more than one line.</text:p>' +
+      '<text:p><draw:line draw:name="Line1" draw:style-name="Gl" text:anchor-type="paragraph" svg:x1="0cm" svg:y1="0.5cm" svg:x2="4cm" svg:y2="0.5cm"/>An arrow sits above this paragraph.</text:p>' +
+      '<text:p><draw:frame draw:name="Box1" draw:style-name="Gt" text:anchor-type="paragraph" svg:width="5cm" svg:height="2cm"><draw:text-box><text:p>Text inside the box.</text:p></draw:text-box></draw:frame>' +
+      'A paragraph beside a text box on its right.</text:p>' +
+      '<text:p><draw:ellipse draw:name="Ellipse1" draw:style-name="Ge" text:anchor-type="paragraph" svg:x="12cm" svg:y="20cm" svg:width="3cm" svg:height="1.5cm"/>An ellipse is placed on the page, in front of the text.</text:p>' +
+      '<text:p>The last paragraph.</text:p>',
+  },
+
   // Right-to-left text, which has its own paragraph and run properties.
   rtl: {
     styles:
@@ -292,7 +314,7 @@ function findSoffice(explicit) {
   const list = explicit ? [explicit] : SOFFICE_CANDIDATES;
   for (const c of list) {
     try {
-      execFileSync(c, ["--version"], { stdio: "ignore" });
+      execFileSync(c, ["--version"], { stdio: "ignore", timeout: 60_000 });
       return c;
     } catch {
       /* try the next */
@@ -315,6 +337,8 @@ if (!soffice) {
 const names = only.length ? only : Object.keys(FIXTURES);
 const work = join(tmpdir(), `richdoc-corpus-${process.pid}`);
 mkdirSync(work, { recursive: true });
+// A profile of its own, so a LibreOffice the user has open is neither used nor disturbed.
+const profile = `-env:UserInstallation=${pathToFileURL(join(work, "profile")).href}`;
 mkdirSync(OUT, { recursive: true });
 
 for (const name of names) {
@@ -324,7 +348,7 @@ for (const name of names) {
   // LibreOffice is the only judge it can have, and it needs fixtures to judge.
   for (const ext of ["docx", "odt", "doc"]) {
     const target = ext === "doc" ? "doc:MS Word 97" : ext;
-    execFileSync(soffice, ["--headless", "--convert-to", target, "--outdir", work, src], { stdio: "ignore" });
+    execFileSync(soffice, [profile, "--headless", "--norestore", "--convert-to", target, "--outdir", work, src], { stdio: "ignore", timeout: 120_000 });
     const made = join(work, `${name}.${ext}`);
     if (!existsSync(made)) {
       console.error(`${name}: LibreOffice produced no .${ext}`);
