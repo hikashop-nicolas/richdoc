@@ -32,11 +32,16 @@ export const FC = {
   dop: 31, // document properties (Dop)
   clx: 33,
   plcfspaMom: 40, // FSPA shape anchors in the main document (floating drawings)
+  plcfspaHdr: 41, // the same for the header/footer document
   dggInfo: 50, // OfficeArt drawing group (blip store + per-shape records) in the table stream
   plcfendRef: 46, // endnote reference CPs (main doc)
   plcfendTxt: 47, // endnote text spans (endnote subdocument)
   plcftxbxTxt: 56, // textbox story breaks (CPs + FTXBXS) for the textbox subdocument
+  plcffldTxbx: 57, // field table of the textbox subdocument
   plcfHdrtxbxTxt: 58, // the same for the header textbox subdocument
+  plcffldHdrTxbx: 59, // field table of the header textbox subdocument
+  plcfTxbxBkd: 75, // textbox story break descriptors
+  plcfTxbxHdrBkd: 76, // the same for header text boxes
 } as const;
 
 export interface Fib {

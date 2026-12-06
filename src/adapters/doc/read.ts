@@ -203,12 +203,16 @@ interface ParaProps {
   indentTwips?: number;
   istd?: number;
   headingLevel?: number; // 1..6 when the paragraph's style is a heading
+  headingSti?: number; // 1..9: the heading style itself (7..9 show as level 6)
   styleChp?: CharProps; // character formatting inherited from the paragraph's named style
   inTable?: boolean; // sprmPFInTable
   ttp?: boolean; // sprmPFTtp (table-terminating / row-end paragraph)
   itap?: number; // sprmPItap: table nesting depth (2+ = a table inside a cell)
   innerCell?: boolean; // sprmPFInnerTableCell: ends a cell of a nested table
   innerTtp?: boolean; // sprmPFInnerTtp: ends a row of a nested table
+  frame?: number[]; // the sprms that place the paragraph in a positioned frame, as stored
+  tpos?: number[]; // the sprms that float a table, as stored
+  listFromStyle?: boolean; // the list comes from the paragraph's style, not the paragraph
   tableHeader?: boolean; // sprmTFTableHeader: this row repeats as a header on each page
   ilfo?: number; // sprmPIlfo: list-format index (>0 = a list item)
   ilvl?: number; // sprmPIlvl: list nesting level (0-based)
@@ -313,6 +317,11 @@ function decodeCharSprms(g: Uint8Array, fonts: string[] = []): CharProps {
   return p;
 }
 
+// Positioned-frame sprms (anchor, position, size, wrap, distance from text), carried as stored.
+const FRAME_SPRMS = new Set([0x261b, 0x8418, 0x8419, 0x841a, 0x442b, 0x2423, 0x842e, 0x842f, 0x2462]);
+// A floating table's anchor, position and distance from text (on its row marks).
+const TPOS_SPRMS = new Set([0x360d, 0x940e, 0x940f, 0x9410, 0x9411, 0x941e, 0x941f, 0x3465]);
+
 function decodeParaSprms(g: Uint8Array): ParaProps {
   const dv = new DataView(g.buffer, g.byteOffset, g.byteLength);
   const p: ParaProps = {};
@@ -336,6 +345,8 @@ function decodeParaSprms(g: Uint8Array): ParaProps {
     else len = [1, 1, 2, 4, 2, 2, 0, 3][spra]!;
     const v = g.subarray(i, i + len);
     i += len;
+    if (FRAME_SPRMS.has(op)) p.frame = [...(p.frame ?? []), op & 0xff, op >> 8, ...v];
+    if (TPOS_SPRMS.has(op)) p.tpos = [...(p.tpos ?? []), op & 0xff, op >> 8, ...v];
     if (op === 0x2403 || op === 0x2461) p.align = v[0];
     else if (op === 0x840f) p.indentTwips = dv.getInt16(i - len, true);
     else if (op === 0x2416) p.inTable = v[0] !== 0;
@@ -441,7 +452,14 @@ function lookup<T>(spans: Span<T>[], fc: number): T | undefined {
   return undefined;
 }
 
-// Map each style index (istd) to a heading level 1..6, by reading each STD's sti (the
+// A list given through the paragraph style; the heading style too when no h1..h6 tag says it.
+function lstyleAttr(pp: ParaProps, inCell: boolean): string {
+  if (!pp.listFromStyle) return "";
+  const h = pp.headingSti && (inCell || pp.headingSti > 6) ? ` data-doc-hstyle="${pp.headingSti}"` : "";
+  return ` data-doc-lstyle="1"${h}`;
+}
+
+// Map each style index (istd) to its heading sti 1..9, by reading each STD's sti (the
 // low 12 bits of its first u16; sti 1..9 = Heading 1..9).
 function parseStyleHeadings(table: Uint8Array, fc: number, lcb: number): Map<number, number> {
   const map = new Map<number, number>();
@@ -455,7 +473,7 @@ function parseStyleHeadings(table: Uint8Array, fc: number, lcb: number): Map<num
     i += 2;
     if (cbStd === 0) continue;
     const sti = dv.getUint16(i, true) & 0xfff;
-    if (sti >= 1 && sti <= 9) map.set(istd, Math.min(sti, 6));
+    if (sti >= 1 && sti <= 9) map.set(istd, sti);
     i += cbStd;
   }
   return map;
@@ -621,6 +639,7 @@ function renderNoteBody(
   styleChpAt: (cp: number) => CharProps | undefined = () => undefined,
   paraAt: (cp: number) => ParaProps | undefined = () => undefined,
   listLabel: (ilfo: number, ilvl: number) => ListLabel | null = () => null,
+  anchorHtml: (cp: number) => string = () => "",
 ): string {
   const paras: string[] = [];
   // A table in the story (a header laid out in cells): rows of cells of paragraphs.
@@ -654,8 +673,9 @@ function renderNoteBody(
       flushTable();
       // A list paragraph in a note or text box: its marker inline, its list kept for the writer.
       const label = pp?.ilfo && pp.ilfo > 0 ? listLabel(pp.ilfo, pp.ilvl ?? 0) : null;
-      if (label && pp?.ilfo) paras.push(`<p data-doc-ilfo="${pp.ilfo}" data-doc-ilvl="${pp.ilvl ?? 0}"><span class="doc-numlabel" contenteditable="false">${esc(label.text)}${label.follow === 2 ? "" : " "}</span>${runHtml}</p>`);
-      else paras.push(`<p>${runHtml || "<br>"}</p>`);
+      const fa = pp?.frame ? ` data-doc-frame="${bytesToBase64(Uint8Array.from(pp.frame))}"` : "";
+      if (label && pp?.ilfo) paras.push(`<p data-doc-ilfo="${pp.ilfo}" data-doc-ilvl="${pp.ilvl ?? 0}"${fa}><span class="doc-numlabel" contenteditable="false">${esc(label.text)}${label.follow === 2 ? "" : " "}</span>${runHtml}</p>`);
+      else paras.push(`<p${fa}>${runHtml || "<br>"}</p>`);
     }
     runHtml = "";
     curStyle = null;
@@ -676,6 +696,8 @@ function renderNoteBody(
       leadStripped = true;
     }
     if (c === 0x08) {
+      const carried = anchorHtml(cp); // a drawn shape kept as a marker
+      if (carried) { flushRun(); runHtml += carried; continue; }
       // A drawn-frame anchor. When it leads a header/footer story, Word positions the framed content
       // (typically a page number) out of flow; if a field follows immediately, drop it so it does not
       // duplicate the inline running text (e.g. MULTINAT's footer page number showing twice).
@@ -875,13 +897,31 @@ function parseHeaderFooter(
   const base = fib.ccpText + fib.ccpFtn;
   // Header text boxes pair positionally with the 0x08 anchors across the header subdocument.
   const hBoxes = parseBoxStories(full, fib, table, fib.ccpText + fib.ccpFtn + fib.ccpHdd + fib.ccpAtn + fib.ccpEdn + fib.ccpTxbx, fib.ccpHdrTxbx, FC.plcfHdrtxbxTxt, cpToFc, charSpans, imageAt, paraAt);
+  // Drawings of the header part, keyed by CP within it: plain shapes ride as markers, text
+  // boxes keep their shape so they save in place.
+  const hShapes = parseShapes(table, fib, 1);
   const anchorsBefore = (end: number) => { let k = 0; for (let c = base; c < end; c++) if (full.charCodeAt(c) === 0x08) k++; return k; };
+  const plainAt = (c: number) => { const sh = hShapes.get(c - base); return sh?.raw && !sh.txids.length ? `<span class="doc-shape" data-doc-shape="${bytesToBase64(sh.raw)}" contenteditable="false"></span>` : ""; };
   const story = (i: number) => {
     if (cp(i + 1) <= cp(i)) return "";
     const a = base + cp(i), b = base + cp(i + 1);
-    let h = renderNoteBody(full, a, b, cpToFc, charSpans, imageAt, styleChpAt, paraAt);
+    let h = renderNoteBody(full, a, b, cpToFc, charSpans, imageAt, styleChpAt, paraAt, undefined, plainAt);
     if (hBoxes.length) {
-      for (let k = anchorsBefore(a), e = anchorsBefore(b); k < e; k++) if (hBoxes[k]) h += `<div class="docx-textbox">${hBoxes[k]}</div>`;
+      let k = anchorsBefore(a);
+      for (let c = a; c < b; c++) {
+        if (full.charCodeAt(c) !== 0x08) continue;
+        const sh = hShapes.get(c - base);
+        if (!sh) { if (hBoxes[k]) h += `<div class="docx-textbox">${hBoxes[k]}</div>`; }
+        else {
+          const own = sh.txids.map((t) => (t >>> 16) - 1).filter((n) => hBoxes[n] != null);
+          const whole = !!sh.raw && own.length === sh.txids.length;
+          own.forEach((n, i) => {
+            const attr = whole && i === 0 ? `${sh.txid ? "" : ` data-doc-group="${own.length}"`} data-doc-shape="${bytesToBase64(sh.raw!)}"` : "";
+            h += `<div class="docx-textbox"${attr}>${hBoxes[n]}</div>`;
+          });
+        }
+        k++;
+      }
     }
     return h;
   };
@@ -1167,18 +1207,21 @@ function parseFloats(wd: Uint8Array, table: Uint8Array, fib: ReturnType<typeof p
   return floats;
 }
 
-// Plain drawn shapes (lines, rectangles, arrows: no picture, no text) of the main document, by
-// anchor CP: the FSPA (26 bytes) plus the shape's OfficeArt container, carried back unchanged.
-function parseShapes(table: Uint8Array, fib: ReturnType<typeof parseFib>): Map<number, Uint8Array> {
-  const out = new Map<number, Uint8Array>();
-  const spa = fib.fc(FC.plcfspaMom);
+// Drawn shapes carried back unchanged, by anchor CP: the FSPA (26 bytes) plus the shape's
+// OfficeArt container. Plain shapes (lines, rectangles, arrows: no picture, no text) and text
+// boxes (txid set: the box's story is 1-based txid >> 16). part 1 = the header drawing.
+// Every anchored drawing gets an entry: raw only when carried; txids lists the stories of the
+// text boxes it holds (one for a box, several for a group), so anchors never take a wrong story.
+interface CarriedShape { raw?: Uint8Array; txid?: number; txids: number[] }
+function parseShapes(table: Uint8Array, fib: ReturnType<typeof parseFib>, part: 0 | 1 = 0): Map<number, CarriedShape> {
+  const out = new Map<number, CarriedShape>();
+  const spa = fib.fc(part ? FC.plcfspaHdr : FC.plcfspaMom);
   const dgg = fib.fc(FC.dggInfo);
   if (spa.lcb < 34 || (spa.lcb - 4) % 30 !== 0 || !dgg.lcb || dgg.fc + dgg.lcb > table.length) return out;
   const dv = new DataView(table.buffer, table.byteOffset, table.byteLength);
   const rec = (o: number) => ({ ver: dv.getUint16(o, true) & 0xf, type: dv.getUint16(o + 2, true), len: dv.getUint32(o + 4, true) });
   const end = dgg.fc + dgg.lcb;
-  // Containers of the main drawing (dgglbl 0) under its shape group, keyed by their own spid.
-  const bySpid = new Map<number, Uint8Array>();
+  const bySpid = new Map<number, CarriedShape>();
   const firstSpid = (o: number, e: number): number => {
     for (let q = o; q + 8 <= e;) {
       const r = rec(q);
@@ -1188,36 +1231,58 @@ function parseShapes(table: Uint8Array, fib: ReturnType<typeof parseFib>): Map<n
     }
     return -1;
   };
-  // A shape (or group of shapes) is plain when nothing in it points at a picture, text or embedded object.
-  const plain = (o: number, e: number): boolean => {
+  // What a container holds: null when it points at a picture or embedded object (not carried),
+  // else the txid of its text, if any (-1 = a textbox record of a group, not carried either).
+  const scan = (o: number, e: number, top: boolean): { txid: number } | null => {
+    let txid = 0;
     for (let q = o; q + 8 <= e;) {
       const r = rec(q);
-      if (q + 8 + r.len > e) return false;
-      if (r.type === 0xf00d) return false; // client textbox
+      if (q + 8 + r.len > e) return null;
+      if (r.type === 0xf00d) txid = top && r.len >= 4 ? dv.getUint32(q + 8, true) : -1;
       if (r.type === 0xf00b || r.type === 0xf122) {
         const n = (dv.getUint16(q, true) >> 4) & 0xfff;
         for (let k = 0; k < n; k++) {
           const id = dv.getUint16(q + 8 + k * 6, true) & 0x3fff;
-          if (id === 0x0080 || id === 0x0104 || id === 0x0186 || id === 0x0105 || id === 0x010c) return false;
+          if (id === 0x0104 || id === 0x0186 || id === 0x0105 || id === 0x010c) return null;
+          if (id === 0x0080) txid = top ? dv.getUint32(q + 10 + k * 6, true) : -1; // lTxid
         }
       }
-      if (r.ver === 0xf && !plain(q + 8, q + 8 + r.len)) return false;
+      if (r.ver === 0xf) {
+        const inner = scan(q + 8, q + 8 + r.len, false);
+        if (!inner) return null;
+        if (inner.txid) txid = -1;
+      }
       q += 8 + r.len;
     }
-    return true;
+    return { txid };
+  };
+  // The story ids of every text box in a container, in order.
+  const allTxids = (o: number, e: number): number[] => {
+    const ids: number[] = [];
+    for (let q = o; q + 8 <= e;) {
+      const r = rec(q);
+      if (q + 8 + r.len > e) break;
+      if (r.type === 0xf00d && r.len >= 4) { const t = dv.getUint32(q + 8, true); if (!ids.includes(t)) ids.push(t); }
+      else if (r.type === 0xf00b) {
+        const n = (dv.getUint16(q, true) >> 4) & 0xfff;
+        for (let k = 0; k < n; k++) if ((dv.getUint16(q + 8 + k * 6, true) & 0x3fff) === 0x0080) { const t = dv.getUint32(q + 10 + k * 6, true); if (t && !ids.includes(t)) ids.push(t); }
+      } else if (r.ver === 0xf) for (const t of allTxids(q + 8, q + 8 + r.len)) if (!ids.includes(t)) ids.push(t);
+      q += 8 + r.len;
+    }
+    return ids;
   };
   let o = dgg.fc;
   if (o + 8 > end || rec(o).type !== 0xf000) return out;
   o += 8 + rec(o).len;
   while (o + 8 <= end) {
-    // Each drawing is a dgglbl byte (0 = main document) then its Dg container; tolerate a bare one.
+    // Each drawing is a dgglbl byte (0 = main document, 1 = headers) then its Dg container; tolerate a bare one.
     const bare = rec(o).type === 0xf002;
     const lbl = bare ? 0 : table[o]!;
     const at = bare ? o : o + 1;
     const dg = rec(at);
     if (dg.type !== 0xf002) break;
     const dgEnd = at + 8 + dg.len;
-    if (lbl === 0) {
+    if (lbl === part) {
       for (let q = at + 8; q + 8 <= dgEnd; q += 8 + rec(q).len) {
         if (rec(q).type !== 0xf003) continue;
         const gEnd = q + 8 + rec(q).len;
@@ -1227,9 +1292,16 @@ function parseShapes(table: Uint8Array, fib: ReturnType<typeof parseFib>): Map<n
           if (first) { first = false; continue; } // the group patriarch
           if (r.type !== 0xf004 && r.type !== 0xf003) continue;
           const cEnd = c + 8 + r.len;
-          if (cEnd > gEnd || !plain(c + 8, cEnd)) continue;
+          if (cEnd > gEnd) continue;
+          const info = scan(c + 8, cEnd, r.type === 0xf004);
           const spid = firstSpid(c + 8, cEnd);
-          if (spid >= 0) bySpid.set(spid, table.slice(c, cEnd));
+          if (spid < 0) continue;
+          const txids = allTxids(c + 8, cEnd).filter((t) => (t & 0xffff) === 0); // a linked box after the first shows no story
+          // Carried: a plain shape, a text box that is the first of its chain, or a group (its
+          // boxes then save as one drawing with several stories).
+          const single = info && info.txid >= 0 && (info.txid & 0xffff) === 0;
+          const group = info && info.txid < 0 && r.type === 0xf003 && txids.length > 0;
+          bySpid.set(spid, { ...(single || group ? { raw: table.slice(c, cEnd) } : {}), ...(single && info!.txid ? { txid: info!.txid } : {}), txids });
         }
       }
     }
@@ -1241,10 +1313,11 @@ function parseShapes(table: Uint8Array, fib: ReturnType<typeof parseFib>): Map<n
     const f = spa.fc + (n + 1) * 4 + k * 26;
     const c = bySpid.get(dv.getUint32(f, true));
     if (!c) continue;
-    const raw = new Uint8Array(26 + c.length);
+    if (!c.raw) { out.set(cp, { txids: c.txids }); continue; }
+    const raw = new Uint8Array(26 + c.raw.length);
     raw.set(table.subarray(f, f + 26), 0);
-    raw.set(c, 26);
-    out.set(cp, raw);
+    raw.set(c.raw, 26);
+    out.set(cp, { raw, txid: c.txid, txids: c.txids });
   }
   return out;
 }
@@ -1351,16 +1424,22 @@ function readParts(bytes: Uint8Array): DocParts {
   };
   for (const sp of paraSpans) {
     if (sp.props.istd != null) {
-      sp.props.headingLevel = headings.get(sp.props.istd);
+      const hSti = headings.get(sp.props.istd);
+      sp.props.headingSti = hSti;
+      sp.props.headingLevel = hSti && Math.min(hSti, 6);
       const style = styleChps.get(sp.props.istd);
       if (style) {
         sp.props.styleChp = deltaChp(style.chp);
         // Inherit list membership / page-break / spacing from the style when the paragraph is silent.
-        if (sp.props.ilfo == null) sp.props.ilfo = style.pap.ilfo;
+        if (sp.props.ilfo == null && style.pap.ilfo) { sp.props.ilfo = style.pap.ilfo; sp.props.listFromStyle = true; }
         if (sp.props.ilvl == null) sp.props.ilvl = style.pap.ilvl;
+        // the same list given again on the paragraph still reads as the style's
+        else if (!sp.props.listFromStyle && style.pap.ilfo && sp.props.ilfo === style.pap.ilfo && sp.props.ilvl === (style.pap.ilvl ?? 0)) sp.props.listFromStyle = true;
         if (sp.props.pageBreakBefore == null) sp.props.pageBreakBefore = style.pap.pageBreakBefore;
         if (sp.props.spaceBeforeTw == null) sp.props.spaceBeforeTw = style.pap.spaceBeforeTw;
         if (sp.props.spaceAfterTw == null) sp.props.spaceAfterTw = style.pap.spaceAfterTw;
+        if (sp.props.frame == null) sp.props.frame = style.pap.frame;
+        if (sp.props.align == null) sp.props.align = style.pap.align;
       }
     }
   }
@@ -1523,11 +1602,12 @@ function buildHtml(
   bookmarks: { starts: Map<number, string[]>; ends: Map<number, string[]> } = { starts: new Map(), ends: new Map() },
   cmtRanges: { open: Map<number, string>; close: Map<number, string> } = { open: new Map(), close: new Map() },
   dataStream?: Uint8Array,
-  shapes: Map<number, Uint8Array> = new Map(),
+  shapes: Map<number, CarriedShape> = new Map(),
   oleMath: (id: number) => string | null = () => null,
   drawShape: (raw: Uint8Array, cp: number) => string | null = (raw) => docShapeSvg(raw),
 ): string {
   let inShapeResult = false; // in a SHAPE field's result: its 0x01 fallback picture shows the drawing
+  let shapeBoxShown = false; // ...unless the drawing was a text box, kept as one
   const blocks: Block[] = [];
   // An embedded OLE object (EMBED field whose separator is marked fOle2): its preview PICFs.
   let pendingOle: PendingOle | null = null;
@@ -1548,6 +1628,18 @@ function buildHtml(
     return `<span class="docx-eq-raw" contenteditable="false" title="Imported equation (not editable)">⟨equation⟩</span>`;
   };
   const pendingTextboxes: string[] = []; // boxes anchored in the current paragraph, emitted after it
+  const usedBoxes = new Set<number>();
+  // A box's div; one read with its shape carries the shape so the box saves where it was.
+  const boxDiv = (k: number, raw?: Uint8Array, inline = false): string => {
+    usedBoxes.add(k);
+    return `<div class="docx-textbox"${raw ? ` data-doc-shape="${bytesToBase64(raw)}"` : ""}${raw && inline ? ' data-doc-inline="1"' : ""}>${textboxes[k]}</div>`;
+  };
+  // A drawing Word lays out inline sits in a SHAPE field's result.
+  const inShapeField = (cp: number): boolean => {
+    if (text.charCodeAt(cp - 1) !== 0x14) return false;
+    const open = text.lastIndexOf("\x13", cp - 1);
+    return open >= 0 && /^\s*SHAPE\b/i.test(text.slice(open + 1, cp - 1));
+  };
   let runHtml = ""; // accumulated inline HTML of the current paragraph
   let curStyle: string | null = null;
   let curText = "";
@@ -1590,17 +1682,20 @@ function buildHtml(
   let rowCells: string[] = [];
   let cellParas: string[] = []; // finished paragraphs of the current cell
   // Tables nested in a cell: nest[k] is the open table at depth k + 2.
-  const nest: { rows: string[][]; cells: string[]; paras: string[] }[] = [];
+  const nest: { rows: string[][]; cells: string[]; paras: string[]; tpos?: number[] }[] = [];
   const closeNested = (depth: number): void => {
     while (nest.length > depth - 1) {
       const n = nest.pop()!;
       if (n.paras.length) n.cells.push(n.paras.join(""));
       if (n.cells.length) n.rows.push(n.cells);
       const td = (c: string) => `<td style="border:1px solid #999;padding:2px 6px">${c || "<br>"}</td>`;
-      const html = `<table style="border-collapse:collapse">${n.rows.map((r) => `<tr>${r.map(td).join("")}</tr>`).join("")}</table>`;
+      const tp = n.tpos ? ` data-doc-tpos="${bytesToBase64(Uint8Array.from(n.tpos))}"` : "";
+      const html = `<table style="border-collapse:collapse"${tp}>${n.rows.map((r) => `<tr>${r.map(td).join("")}</tr>`).join("")}</table>`;
       (nest.length ? nest[nest.length - 1].paras : cellParas).push(html);
     }
   };
+  let tableFrame: number[] | undefined; // a table placed in a positioned frame (its first row's)
+  let tablePos: number[] | undefined; // a floating table's position (its first row's)
   const flushTable = (): void => {
     if (!tableRows.length) return;
     const row = (cells: string[], r: number): string => `<tr>${cells.map((c, i) => {
@@ -1616,12 +1711,14 @@ function buildHtml(
     const bodyRows = tableRows.slice(head).map((c, i) => row(c, i + head)).join("");
     blocks.push({
       tag: "table",
-      attr: ' style="border-collapse:collapse"',
+      attr: ' style="border-collapse:collapse"' + (tableFrame ? ` data-doc-frame="${bytesToBase64(Uint8Array.from(tableFrame))}"` : "") + (tablePos ? ` data-doc-tpos="${bytesToBase64(Uint8Array.from(tablePos))}"` : ""),
       inner: headRows ? `<thead>${headRows}</thead><tbody>${bodyRows}</tbody>` : bodyRows,
     });
     tableRows = [];
     tableRowShd = [];
     tableRowHdr = [];
+    tableFrame = undefined;
+    tablePos = undefined;
   };
 
   const flushRun = (): void => {
@@ -1647,14 +1744,17 @@ function buildHtml(
       const cellLabel = pp.ilfo && pp.ilfo > 0 && !pp.ttp ? numberer?.next(pp.ilfo, pp.ilvl ?? 0) : null;
       let pAttr = styles.filter((x) => x.startsWith("text-align")).map((x) => ` style="${x}"`).join("");
       if (cellLabel) {
-        pAttr += ` data-doc-ilfo="${pp.ilfo}" data-doc-ilvl="${pp.ilvl ?? 0}"${numAttr(cellLabel)}`;
+        pAttr += ` data-doc-ilfo="${pp.ilfo}" data-doc-ilvl="${pp.ilvl ?? 0}"${lstyleAttr(pp, true)}${numAttr(cellLabel)}`;
         runHtml = `<span class="doc-numlabel" contenteditable="false">${esc(cellLabel.text)}${cellLabel.follow === 2 ? "" : " "}</span>${runHtml}`;
       }
+      if (pp.frame && !tableFrame) tableFrame = pp.frame;
+      if (pp.tpos && !tablePos && (pp.itap ?? 1) <= 1) tablePos = pp.tpos;
       const depth = Math.max(1, pp.itap ?? 1);
       closeNested(depth);
       if (depth > 1) {
         while (nest.length < depth - 1) nest.push({ rows: [], cells: [], paras: [] });
         const n = nest[depth - 2];
+        if (pp.tpos && !n.tpos) n.tpos = pp.tpos;
         const pHtml = `<p${pAttr}>${runHtml || "<br>"}</p>`;
         if (pp.innerTtp) {
           if (runHtml || n.paras.length) n.cells.push(n.paras.join("") + (runHtml ? pHtml : ""));
@@ -1676,7 +1776,13 @@ function buildHtml(
         cellParas = [];
         return html;
       };
-      if (!pp.ttp && text.charCodeAt(cp) === PARA) {
+      // Text boxes anchored here stay in the cell, right after their anchor paragraph.
+      if (pendingTextboxes.length && !pp.ttp) {
+        cellParas.push(`<p${pAttr}>${runHtml || "<br>"}</p>`, ...pendingTextboxes);
+        pendingTextboxes.length = 0;
+        runHtml = "";
+        if (text.charCodeAt(cp) !== PARA) rowCells.push(cellParas.join("")), cellParas = [];
+      } else if (!pp.ttp && text.charCodeAt(cp) === PARA) {
         cellParas.push(`<p${pAttr}>${runHtml || "<br>"}</p>`);
       } else if (pp.ttp) {
         // The row terminator: Word/LibreOffice put the last cell's content on the ttp
@@ -1703,7 +1809,7 @@ function buildHtml(
     const label = pp?.ilfo && pp.ilfo > 0 && !pp.inTable ? numberer?.next(pp.ilfo, pp.ilvl ?? 0) : null;
     if (label && pp?.ilfo) {
       const ilvl = pp.ilvl ?? 0;
-      listAttr = ` data-doc-ilfo="${pp.ilfo}" data-doc-ilvl="${ilvl}"${numAttr(label)}`;
+      listAttr = ` data-doc-ilfo="${pp.ilfo}" data-doc-ilvl="${ilvl}"${lstyleAttr(pp, false)}${numAttr(label)}`;
       if (curHeading >= 1) runHtml = `<span class="doc-numlabel" contenteditable="false">${esc(label.text)}${label.follow === 2 ? "" : " "}</span>${runHtml}`;
       else {
         list = { ordered: label.ordered, label: label.text + (label.follow === 2 ? "" : " "), ilfo: pp.ilfo };
@@ -1712,21 +1818,23 @@ function buildHtml(
     }
     // A paragraph flagged "page break before" starts a new page: an inline manual-break marker the
     // paginator honours (it breaks before a block that contains one).
-    if (pp?.pageBreakBefore) runHtml = `<span class="docx-pagebreak" contenteditable="false" data-docx-pagebreak="manual"></span>${runHtml}`;
+    // Word breaks once when the paragraph's text already opens on a manual break.
+    const brkSpan = '<span class="docx-pagebreak" contenteditable="false" data-docx-pagebreak="manual"></span>';
+    if (pp?.pageBreakBefore && !runHtml.replace(/^<span class="doc-numlabel"[^>]*>[^<]*<\/span>/, "").startsWith(brkSpan)) runHtml = brkSpan + runHtml;
     const secAttr = pendingSecBreak ? ` data-rdoc-secbreak="${esc(pendingSecBreak).replace(/"/g, "&quot;")}"` : "";
     pendingSecBreak = "";
     if (paraFloatReserve > 0) styles.push(`min-height:${paraFloatReserve}px`);
     paraFloatReserve = 0;
     const cls = paraHasFloat ? ' class="docx-float-anchor"' : "";
     paraHasFloat = false;
-    const attr = cls + (styles.length ? ` style="${styles.join(";")}"` : "") + secAttr + listAttr;
+    const frameAttr = pp?.frame ? ` data-doc-frame="${bytesToBase64(Uint8Array.from(pp.frame))}"` : "";
+    const attr = cls + (styles.length ? ` style="${styles.join(";")}"` : "") + secAttr + listAttr + frameAttr;
     const tag = curHeading >= 1 && curHeading <= 6 ? `h${curHeading}` : "p";
     // A trailing line break needs a second <br>: a browser does not show the last one.
     blocks.push({ tag, attr, inner: runHtml.endsWith("<br>") ? runHtml + "<br>" : runHtml || "<br>", list });
     // A text box anchored in this paragraph renders as a bordered block right after it (its
     // float position is not modelled; on save it degrades to a plain paragraph).
-    for (const box of pendingTextboxes)
-      blocks.push({ tag: "div", attr: ' class="docx-textbox"', inner: box });
+    for (const box of pendingTextboxes) blocks.push({ tag: "", attr: "", inner: box });
     pendingTextboxes.length = 0;
     runHtml = "";
     curStyle = null;
@@ -1771,6 +1879,7 @@ function buildHtml(
       const kind = fieldKind(instr);
       flushRun();
       inShapeResult = /^\s*SHAPE\b/i.test(instr);
+      shapeBoxShown = false;
       const sepProps = lookup(charSpans, cpToFc(cp));
       if (sepProps?.ole && sepProps.picOffset !== undefined && /^\s*EMBED\b/i.test(instr)) {
         pendingOle = { instr, id: sepProps.picOffset >>> 0, pics: [] };
@@ -1806,6 +1915,7 @@ function buildHtml(
     }
     if (c === FIELD_END) {
       inShapeResult = false;
+      shapeBoxShown = false;
       if (pendingOle && !inInstr) {
         flushRun();
         runHtml += emitOle(pendingOle);
@@ -1825,11 +1935,11 @@ function buildHtml(
         // Discard the (empty) first-TOC-paragraph accumulation and emit the toc div as its own
         // block; the last entry's own paragraph mark is swallowed so it adds no empty <p>.
         curText = ""; runHtml = ""; curStyle = null;
-        // A title sharing the TOC's first paragraph keeps its own paragraph, and its page break.
+        // A title sharing the TOC's first paragraph keeps its own paragraph. Word lays the entries
+        // out on the title's page, so a page break just before the field is dropped.
         const brk = '<span class="docx-pagebreak" contenteditable="false" data-docx-pagebreak="manual"></span>';
         const title = tocLead.split(brk).join("");
         if (title.replace(/<[^>]+>/g, "").trim()) blocks.push({ tag: "p", attr: "", inner: title });
-        if (title !== tocLead) blocks.push({ tag: "p", attr: "", inner: brk });
         tocLead = "";
         blocks.push({ tag: "div", attr: ' class="docx-field-toc"', inner: "" });
         pendingToc = false;
@@ -1918,7 +2028,7 @@ function buildHtml(
     if (c === 0x01) {
       // A picture placeholder: its CHPX carries the Data-stream offset of the image.
       const pp = lookup(charSpans, cpToFc(cp));
-      const off = pp?.fData ? undefined : pp?.picOffset;
+      const off = pp?.fData || shapeBoxShown ? undefined : pp?.picOffset;
       if (off !== undefined) {
         const img = imageAt(off);
         if (img) { flushRun(); runHtml += img; }
@@ -1941,17 +2051,31 @@ function buildHtml(
         if (f.reserve) paraFloatReserve = Math.max(paraFloatReserve, f.dy + f.h);
       }
       // A plain drawn shape: kept as an invisible marker that carries it back on save.
-      const shape = inShapeResult ? undefined : shapes.get(cp);
-      if (shape && !injected) {
+      // (in a SHAPE field's result the 0x01 fallback picture shows the drawing instead)
+      const shape = shapes.get(cp);
+      if (shape?.raw && !shape.txids.length && !injected && !inShapeResult) {
         flushRun();
-        const drawn = drawShape(shape, cp); // drawn read-only from its type, fill, line and position
-        runHtml += `<span class="doc-shape" data-doc-shape="${bytesToBase64(shape)}" contenteditable="false">${drawn ?? ""}</span>`;
+        const drawn = drawShape(shape.raw, cp); // drawn read-only from its type, fill, line and position
+        runHtml += `<span class="doc-shape" data-doc-shape="${bytesToBase64(shape.raw)}" contenteditable="false">${drawn ?? ""}</span>`;
         if (drawn) paraHasFloat = true;
+        continue;
+      }
+      if (shape && !injected) {
+        // The drawing names its stories: a carried box keeps its shape; a carried group puts its
+        // shape on the first of its boxes, with how many follow.
+        const stories = shape.txids.map((t) => (t >>> 16) - 1).filter((k) => k >= 0 && k < textboxes.length && !usedBoxes.has(k));
+        const whole = !!shape.raw && stories.length === shape.txids.length;
+        if (inShapeResult && stories.length) shapeBoxShown = true;
+        stories.forEach((k, i) => {
+          const div = boxDiv(k, whole && i === 0 ? shape.raw : undefined, inShapeField(cp));
+          pendingTextboxes.push(whole && i === 0 && !shape.txid ? div.replace('<div class="docx-textbox"', `<div class="docx-textbox" data-doc-group="${stories.length}"`) : div);
+        });
         continue;
       }
       // No floating image placed here: pair the anchor with the next textbox story (placed after
       // this paragraph). A deduped float still falls through to its textbox, which shows the image.
-      if (!injected && textboxIdx < textboxes.length) pendingTextboxes.push(textboxes[textboxIdx++]);
+      while (textboxIdx < textboxes.length && usedBoxes.has(textboxIdx)) textboxIdx++;
+      if (!injected && textboxIdx < textboxes.length) pendingTextboxes.push(boxDiv(textboxIdx++));
       continue;
     }
     if (c === 0x1f || c === 0x00 || c === 0x03) continue;
@@ -1984,7 +2108,7 @@ function buildHtml(
   // Any textbox whose anchor we could not place (e.g. anchored outside the main story) is
   // appended so its content is never silently dropped.
   for (; textboxIdx < textboxes.length; textboxIdx++)
-    blocks.push({ tag: "div", attr: ' class="docx-textbox"', inner: textboxes[textboxIdx] });
+    if (!usedBoxes.has(textboxIdx)) blocks.push({ tag: "", attr: "", inner: boxDiv(textboxIdx) });
   return blocksToHtml(blocks) || "<p><br></p>";
 }
 
@@ -2048,6 +2172,7 @@ function blocksToHtml(blocks: Block[]): string {
     } else {
       const b = blocks[i];
       if (b.tag === "table") out.push(`<table${b.attr}>${b.inner}</table>`);
+      else if (!b.tag) out.push(b.inner); // already-built markup (a text box)
       else out.push(`<${b.tag}${b.attr}>${b.inner}</${b.tag}>`);
       i++;
     }

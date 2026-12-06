@@ -1575,6 +1575,7 @@ export function createRichEditor(container: HTMLElement, adapter: Adapter, optio
   };
 
   const repaginate = () => {
+    if (destroyed || typeof document === "undefined") return; // fired after teardown
     if (!paginated || editingBand) return;
     footnotesPerPage = false; // only the single-section path places footnotes per page
     mergeSplitTables(doc); // undo a prior table split so every path measures whole tables
@@ -1758,8 +1759,9 @@ export function createRichEditor(container: HTMLElement, adapter: Adapter, optio
   document.addEventListener("selectionchange", onSelectionChange);
 
   let afterReflow = () => {}; // assigned once the toolbar exists (toggles change buttons)
+  let destroyed = false; // set on destroy: late timers, frames and load events then do nothing
   const reflow = () => {
-    if (editingBand) return; // don't yank the band currently being edited
+    if (destroyed || editingBand) return; // don't yank the band currently being edited
     repaginate();
     renderNotes();
     applyZoom();
@@ -1976,8 +1978,8 @@ export function createRichEditor(container: HTMLElement, adapter: Adapter, optio
   // background tabs, so also use a timeout), and again whenever heights can shift: after
   // fonts and images load, on container width change, and (debounced) on every edit.
   reflow();
-  requestAnimationFrame(reflow);
-  setTimeout(reflow, 150);
+  const firstFrame = requestAnimationFrame(reflow);
+  reflowTimer = window.setTimeout(reflow, 150);
   // Vertical reads right-to-left, so start scrolled to the rightmost page (page 1).
   if (isVertical()) {
     const scrollRight = () => { scroll.scrollLeft = scroll.scrollWidth; };
@@ -2295,6 +2297,8 @@ export function createRichEditor(container: HTMLElement, adapter: Adapter, optio
       lastBlocks = handler ? blockSnapshot(doc) : null;
     },
     destroy() {
+      destroyed = true;
+      cancelAnimationFrame(firstFrame);
       document.removeEventListener("selectionchange", onSelectionChange);
       peerCarets.teardown();
       for (const u of fontUrls) URL.revokeObjectURL(u);
