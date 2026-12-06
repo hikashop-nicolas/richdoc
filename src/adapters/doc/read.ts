@@ -205,6 +205,7 @@ interface ParaProps {
   itap?: number; // sprmPItap: table nesting depth (2+ = a table inside a cell)
   innerCell?: boolean; // sprmPFInnerTableCell: ends a cell of a nested table
   innerTtp?: boolean; // sprmPFInnerTtp: ends a row of a nested table
+  frame?: number[]; // the sprms that place the paragraph in a positioned frame, as stored
   tableHeader?: boolean; // sprmTFTableHeader: this row repeats as a header on each page
   ilfo?: number; // sprmPIlfo: list-format index (>0 = a list item)
   ilvl?: number; // sprmPIlvl: list nesting level (0-based)
@@ -303,6 +304,9 @@ function decodeCharSprms(g: Uint8Array, fonts: string[] = []): CharProps {
   return p;
 }
 
+// Positioned-frame sprms (anchor, position, size, wrap, distance from text), carried as stored.
+const FRAME_SPRMS = new Set([0x261b, 0x8418, 0x8419, 0x841a, 0x442b, 0x2423, 0x842e, 0x842f, 0x2462]);
+
 function decodeParaSprms(g: Uint8Array): ParaProps {
   const dv = new DataView(g.buffer, g.byteOffset, g.byteLength);
   const p: ParaProps = {};
@@ -326,6 +330,7 @@ function decodeParaSprms(g: Uint8Array): ParaProps {
     else len = [1, 1, 2, 4, 2, 2, 0, 3][spra]!;
     const v = g.subarray(i, i + len);
     i += len;
+    if (FRAME_SPRMS.has(op)) p.frame = [...(p.frame ?? []), op & 0xff, op >> 8, ...v];
     if (op === 0x2403 || op === 0x2461) p.align = v[0];
     else if (op === 0x840f) p.indentTwips = dv.getInt16(i - len, true);
     else if (op === 0x2416) p.inTable = v[0] !== 0;
@@ -1046,18 +1051,19 @@ function parseFloats(wd: Uint8Array, table: Uint8Array, fib: ReturnType<typeof p
   return floats;
 }
 
-// Plain drawn shapes (lines, rectangles, arrows: no picture, no text) of the main document, by
-// anchor CP: the FSPA (26 bytes) plus the shape's OfficeArt container, carried back unchanged.
-function parseShapes(table: Uint8Array, fib: ReturnType<typeof parseFib>): Map<number, Uint8Array> {
-  const out = new Map<number, Uint8Array>();
-  const spa = fib.fc(FC.plcfspaMom);
+// Drawn shapes carried back unchanged, by anchor CP: the FSPA (26 bytes) plus the shape's
+// OfficeArt container. Plain shapes (lines, rectangles, arrows: no picture, no text) and text
+// boxes (txid set: the box's story is 1-based txid >> 16). part 1 = the header drawing.
+interface CarriedShape { raw: Uint8Array; txid?: number }
+function parseShapes(table: Uint8Array, fib: ReturnType<typeof parseFib>, part: 0 | 1 = 0): Map<number, CarriedShape> {
+  const out = new Map<number, CarriedShape>();
+  const spa = fib.fc(part ? FC.plcfspaHdr : FC.plcfspaMom);
   const dgg = fib.fc(FC.dggInfo);
   if (spa.lcb < 34 || (spa.lcb - 4) % 30 !== 0 || !dgg.lcb || dgg.fc + dgg.lcb > table.length) return out;
   const dv = new DataView(table.buffer, table.byteOffset, table.byteLength);
   const rec = (o: number) => ({ ver: dv.getUint16(o, true) & 0xf, type: dv.getUint16(o + 2, true), len: dv.getUint32(o + 4, true) });
   const end = dgg.fc + dgg.lcb;
-  // Containers of the main drawing (dgglbl 0) under its shape group, keyed by their own spid.
-  const bySpid = new Map<number, Uint8Array>();
+  const bySpid = new Map<number, CarriedShape>();
   const firstSpid = (o: number, e: number): number => {
     for (let q = o; q + 8 <= e;) {
       const r = rec(q);
@@ -1067,36 +1073,42 @@ function parseShapes(table: Uint8Array, fib: ReturnType<typeof parseFib>): Map<n
     }
     return -1;
   };
-  // A shape is plain when nothing in it points at a picture, text or embedded object.
-  const plain = (o: number, e: number): boolean => {
+  // What a container holds: null when it points at a picture or embedded object (not carried),
+  // else the txid of its text, if any (-1 = a textbox record of a group, not carried either).
+  const scan = (o: number, e: number, top: boolean): { txid: number } | null => {
+    let txid = 0;
     for (let q = o; q + 8 <= e;) {
       const r = rec(q);
-      if (q + 8 + r.len > e) return false;
-      if (r.type === 0xf00d || r.type === 0xf00f) return false; // client textbox / child anchor of a textbox
+      if (q + 8 + r.len > e) return null;
+      if (r.type === 0xf00d) txid = top && r.len >= 4 ? dv.getUint32(q + 8, true) : -1;
       if (r.type === 0xf00b || r.type === 0xf122) {
         const n = (dv.getUint16(q, true) >> 4) & 0xfff;
         for (let k = 0; k < n; k++) {
           const id = dv.getUint16(q + 8 + k * 6, true) & 0x3fff;
-          if (id === 0x0080 || id === 0x0104 || id === 0x0186 || id === 0x0105 || id === 0x010c) return false;
+          if (id === 0x0104 || id === 0x0186 || id === 0x0105 || id === 0x010c) return null;
         }
       }
-      if (r.ver === 0xf && !plain(q + 8, q + 8 + r.len)) return false;
+      if (r.ver === 0xf) {
+        const inner = scan(q + 8, q + 8 + r.len, false);
+        if (!inner) return null;
+        if (inner.txid) txid = -1;
+      }
       q += 8 + r.len;
     }
-    return true;
+    return { txid };
   };
   let o = dgg.fc;
   if (o + 8 > end || rec(o).type !== 0xf000) return out;
   o += 8 + rec(o).len;
   while (o + 8 <= end) {
-    // Each drawing is a dgglbl byte (0 = main document) then its Dg container; tolerate a bare one.
+    // Each drawing is a dgglbl byte (0 = main document, 1 = headers) then its Dg container; tolerate a bare one.
     const bare = rec(o).type === 0xf002;
     const lbl = bare ? 0 : table[o]!;
     const at = bare ? o : o + 1;
     const dg = rec(at);
     if (dg.type !== 0xf002) break;
     const dgEnd = at + 8 + dg.len;
-    if (lbl === 0) {
+    if (lbl === part) {
       for (let q = at + 8; q + 8 <= dgEnd; q += 8 + rec(q).len) {
         if (rec(q).type !== 0xf003) continue;
         const gEnd = q + 8 + rec(q).len;
@@ -1106,9 +1118,12 @@ function parseShapes(table: Uint8Array, fib: ReturnType<typeof parseFib>): Map<n
           if (first) { first = false; continue; } // the group patriarch
           if (r.type !== 0xf004 && r.type !== 0xf003) continue;
           const cEnd = c + 8 + r.len;
-          if (cEnd > gEnd || !plain(c + 8, cEnd)) continue;
+          if (cEnd > gEnd) continue;
+          const info = scan(c + 8, cEnd, r.type === 0xf004);
+          // A linked box after the first of its chain (low word set) shows no story of its own.
+          if (!info || info.txid < 0 || (info.txid & 0xffff) !== 0) continue;
           const spid = firstSpid(c + 8, cEnd);
-          if (spid >= 0) bySpid.set(spid, table.slice(c, cEnd));
+          if (spid >= 0) bySpid.set(spid, { raw: table.slice(c, cEnd), ...(info.txid ? { txid: info.txid } : {}) });
         }
       }
     }
@@ -1120,10 +1135,10 @@ function parseShapes(table: Uint8Array, fib: ReturnType<typeof parseFib>): Map<n
     const f = spa.fc + (n + 1) * 4 + k * 26;
     const c = bySpid.get(dv.getUint32(f, true));
     if (!c) continue;
-    const raw = new Uint8Array(26 + c.length);
+    const raw = new Uint8Array(26 + c.raw.length);
     raw.set(table.subarray(f, f + 26), 0);
-    raw.set(c, 26);
-    out.set(cp, raw);
+    raw.set(c.raw, 26);
+    out.set(cp, { raw, txid: c.txid });
   }
   return out;
 }
@@ -1361,7 +1376,7 @@ function buildHtml(
   bookmarks: { starts: Map<number, string[]>; ends: Map<number, string[]> } = { starts: new Map(), ends: new Map() },
   cmtRanges: { open: Map<number, string>; close: Map<number, string> } = { open: new Map(), close: new Map() },
   dataStream?: Uint8Array,
-  shapes: Map<number, Uint8Array> = new Map(),
+  shapes: Map<number, CarriedShape> = new Map(),
 ): string {
   const blocks: Block[] = [];
   const numberer = docLists ? new ListNumberer(docLists) : null;
@@ -1380,6 +1395,12 @@ function buildHtml(
     return `<span class="docx-eq-raw" contenteditable="false" title="Imported equation (not editable)">⟨equation⟩</span>`;
   };
   const pendingTextboxes: string[] = []; // boxes anchored in the current paragraph, emitted after it
+  const usedBoxes = new Set<number>();
+  // A box's div; one read with its shape carries the shape so the box saves where it was.
+  const boxDiv = (k: number, raw?: Uint8Array): string => {
+    usedBoxes.add(k);
+    return `<div class="docx-textbox"${raw ? ` data-doc-shape="${bytesToBase64(raw)}"` : ""}>${textboxes[k]}</div>`;
+  };
   let runHtml = ""; // accumulated inline HTML of the current paragraph
   let curStyle: string | null = null;
   let curText = "";
@@ -1433,6 +1454,7 @@ function buildHtml(
       (nest.length ? nest[nest.length - 1].paras : cellParas).push(html);
     }
   };
+  let tableFrame: number[] | undefined; // a table placed in a positioned frame (its first row's)
   const flushTable = (): void => {
     if (!tableRows.length) return;
     const row = (cells: string[], r: number): string => `<tr>${cells.map((c, i) => {
@@ -1448,12 +1470,13 @@ function buildHtml(
     const bodyRows = tableRows.slice(head).map((c, i) => row(c, i + head)).join("");
     blocks.push({
       tag: "table",
-      attr: ' style="border-collapse:collapse"',
+      attr: ' style="border-collapse:collapse"' + (tableFrame ? ` data-doc-frame="${bytesToBase64(Uint8Array.from(tableFrame))}"` : ""),
       inner: headRows ? `<thead>${headRows}</thead><tbody>${bodyRows}</tbody>` : bodyRows,
     });
     tableRows = [];
     tableRowShd = [];
     tableRowHdr = [];
+    tableFrame = undefined;
   };
 
   const flushRun = (): void => {
@@ -1482,6 +1505,7 @@ function buildHtml(
         pAttr += ` data-doc-ilfo="${pp.ilfo}" data-doc-ilvl="${pp.ilvl ?? 0}"${numAttr(cellLabel)}`;
         runHtml = `<span class="doc-numlabel" contenteditable="false">${esc(cellLabel.text)}${cellLabel.follow === 2 ? "" : " "}</span>${runHtml}`;
       }
+      if (pp.frame && !tableFrame) tableFrame = pp.frame;
       const depth = Math.max(1, pp.itap ?? 1);
       closeNested(depth);
       if (depth > 1) {
@@ -1551,14 +1575,14 @@ function buildHtml(
     paraFloatReserve = 0;
     const cls = paraHasFloat ? ' class="docx-float-anchor"' : "";
     paraHasFloat = false;
-    const attr = cls + (styles.length ? ` style="${styles.join(";")}"` : "") + secAttr + listAttr;
+    const frameAttr = pp?.frame ? ` data-doc-frame="${bytesToBase64(Uint8Array.from(pp.frame))}"` : "";
+    const attr = cls + (styles.length ? ` style="${styles.join(";")}"` : "") + secAttr + listAttr + frameAttr;
     const tag = curHeading >= 1 && curHeading <= 6 ? `h${curHeading}` : "p";
     // A trailing line break needs a second <br>: a browser does not show the last one.
     blocks.push({ tag, attr, inner: runHtml.endsWith("<br>") ? runHtml + "<br>" : runHtml || "<br>", list });
     // A text box anchored in this paragraph renders as a bordered block right after it (its
     // float position is not modelled; on save it degrades to a plain paragraph).
-    for (const box of pendingTextboxes)
-      blocks.push({ tag: "div", attr: ' class="docx-textbox"', inner: box });
+    for (const box of pendingTextboxes) blocks.push({ tag: "", attr: "", inner: box });
     pendingTextboxes.length = 0;
     runHtml = "";
     curStyle = null;
@@ -1748,14 +1772,20 @@ function buildHtml(
       }
       // A plain drawn shape: kept as an invisible marker that carries it back on save.
       const shape = shapes.get(cp);
-      if (shape && !injected) {
+      if (shape && !shape.txid && !injected) {
         flushRun();
-        runHtml += `<span class="doc-shape" data-doc-shape="${bytesToBase64(shape)}" contenteditable="false"></span>`;
+        runHtml += `<span class="doc-shape" data-doc-shape="${bytesToBase64(shape.raw)}" contenteditable="false"></span>`;
+        continue;
+      }
+      const story = shape?.txid ? (shape.txid >>> 16) - 1 : -1;
+      if (!injected && story >= 0 && story < textboxes.length && !usedBoxes.has(story)) {
+        pendingTextboxes.push(boxDiv(story, shape!.raw));
         continue;
       }
       // No floating image placed here: pair the anchor with the next textbox story (placed after
       // this paragraph). A deduped float still falls through to its textbox, which shows the image.
-      if (!injected && textboxIdx < textboxes.length) pendingTextboxes.push(textboxes[textboxIdx++]);
+      while (textboxIdx < textboxes.length && usedBoxes.has(textboxIdx)) textboxIdx++;
+      if (!injected && textboxIdx < textboxes.length) pendingTextboxes.push(boxDiv(textboxIdx++));
       continue;
     }
     if (c === 0x1f || c === 0x00 || c === 0x03) continue;
@@ -1788,7 +1818,7 @@ function buildHtml(
   // Any textbox whose anchor we could not place (e.g. anchored outside the main story) is
   // appended so its content is never silently dropped.
   for (; textboxIdx < textboxes.length; textboxIdx++)
-    blocks.push({ tag: "div", attr: ' class="docx-textbox"', inner: textboxes[textboxIdx] });
+    if (!usedBoxes.has(textboxIdx)) blocks.push({ tag: "", attr: "", inner: boxDiv(textboxIdx) });
   return blocksToHtml(blocks) || "<p><br></p>";
 }
 
@@ -1852,6 +1882,7 @@ function blocksToHtml(blocks: Block[]): string {
     } else {
       const b = blocks[i];
       if (b.tag === "table") out.push(`<table${b.attr}>${b.inner}</table>`);
+      else if (!b.tag) out.push(b.inner); // already-built markup (a text box)
       else out.push(`<${b.tag}${b.attr}>${b.inner}</${b.tag}>`);
       i++;
     }

@@ -454,6 +454,24 @@ describe("doc write -> read round trip", () => {
     expect(parts.body).toMatch(/data-rdoc-secbreak="[^"]*&quot;w&quot;:794/); // first section = portrait
   });
 
+  it("saves a text box read with its shape as a positioned text box", () => {
+    const bytes = gunzipSync(Uint8Array.from(atob(TEXTBOX_DOC_GZ_B64), (c) => c.charCodeAt(0)));
+    const parts = docToParts(bytes);
+    const out = htmlToDoc(parts.body, parts.page);
+    const shapes = (h: string) => [...h.matchAll(/<div class="docx-textbox" data-doc-shape="([^"]+)"><p>([^<]*)<\/p>/g)].map((m) => [atob(m[1]!).slice(4, 22), m[2]]);
+    expect(shapes(parts.body).length).toBe(2);
+    // Same anchors, same rectangles, same text: the boxes are real text boxes again.
+    expect(shapes(docToParts(out).body)).toEqual(shapes(parts.body));
+    expect(parseFib(readCfb(out).get("WordDocument")!).ccpTxbx).toBeGreaterThan(0);
+  });
+
+  it("keeps paragraphs and tables placed in a positioned frame", () => {
+    const fr = btoa(String.fromCharCode(0x1b, 0x26, 0x20, 0x18, 0x84, 0x15, 0x00, 0x19, 0x84, 0x0b, 0x00));
+    const html = docToHtml(htmlToDoc(`<p data-doc-frame="${fr}">framed</p><table data-doc-frame="${fr}"><tr><td>A1</td></tr></table><p>after</p>`));
+    expect(html).toContain(`<p data-doc-frame="${fr}">framed</p>`);
+    expect(html).toMatch(new RegExp(`<table [^>]*data-doc-frame="${fr.replace(/[+/=]/g, "\\$&")}"`));
+  });
+
   it("carries a plain floating shape back on save with its anchor and position", () => {
     const bytes = gunzipSync(Uint8Array.from(atob(SHAPE_DOC_GZ_B64), (c) => c.charCodeAt(0)));
     const shapeOf = (html: string) => /data-doc-shape="([^"]+)"/.exec(html)?.[1];
@@ -492,8 +510,8 @@ describe("doc write -> read round trip", () => {
     const html = docToParts(bytes).body;
     // Each box renders as a bordered div in document order, right after its anchor paragraph.
     // Styling is via the .docx-textbox class in the stylesheet, not inline.
-    expect(html).toMatch(/Anchor one\.<\/p><div class="docx-textbox"><p>Box ALPHA content\.<\/p><\/div>/);
-    expect(html).toMatch(/Anchor two\.<\/p><div class="docx-textbox"><p>Box BETA content\.<\/p><\/div>/);
+    expect(html).toMatch(/Anchor one\.<\/p><div class="docx-textbox"[^>]*><p>Box ALPHA content\.<\/p><\/div>/);
+    expect(html).toMatch(/Anchor two\.<\/p><div class="docx-textbox"[^>]*><p>Box BETA content\.<\/p><\/div>/);
     // Body text around the boxes is preserved in order.
     expect(html).toMatch(/First body line\..*Middle body line\..*Last body line\./);
   });
