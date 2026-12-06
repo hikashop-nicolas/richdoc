@@ -822,3 +822,22 @@ describe("nested lists", () => {
     expect(items.map((li) => li.style.listStyleType.replace(/["']/g, "").trim())).toEqual(["1.", "a.", "i.", "1.", "2.", "•", "◦", "▪"]);
   });
 });
+
+describe("paragraph borders and page variants", () => {
+  it("saves paragraph borders, a trailing bordered paragraph included", () => {
+    const html = docToHtml(htmlToDoc('<p>a</p><p style="border-top:2px dashed #0000ff;border-left:1px double #000000">b</p><p style="border-bottom:1px solid #c00000"><br></p><p><br></p>'));
+    expect(html).toContain('style="border-top:2px dashed #0000ff;border-left:1px double #000000"');
+    expect(html).toContain('<p style="border-bottom:1px solid #c00000"><br></p>');
+  });
+
+  it("saves a different first page and odd/even pages", () => {
+    const ad = createDocAdapter(htmlToDoc("<p>x</p>"));
+    const parts = ad.read();
+    const out = createDocAdapter(ad.write("<p>x</p>", [{ path: "header", html: "<p>H</p>" }, { path: "header:first", html: "<p>F</p>" }, { path: "header:even", html: "<p>E</p>" }], { edited: [], deletedComments: [] } as never, { ...(parts.page ?? { widthPx: 816, heightPx: 1056, margin: { top: 96, right: 96, bottom: 96, left: 96 } }), titlePage: true, evenOdd: true }) as Uint8Array).read();
+    expect(out.page?.titlePage).toBe(true);
+    expect(out.page?.evenOdd).toBe(true);
+    expect(out.headerFirst?.html).toContain("F");
+    expect(out.headerEven?.html).toContain("E");
+    expect(out.header).toContain("H");
+  });
+});
