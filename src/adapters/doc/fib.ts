@@ -16,6 +16,9 @@ export const FC = {
   sttbfffn: 15,
   plcffldMom: 16, // field boundaries in the main document (CPs + FLD per field char)
   plcffldHdr: 17, // the same for the header/footer subdocument
+  plcffldFtn: 18, // ... the footnote subdocument
+  plcffldAtn: 19, // ... the comment subdocument
+  plcffldEdn: 48, // ... the endnote subdocument
   sttbfAtnBkmk: 37, // one entry per commented range
   plcfAtnBkf: 42, // where each commented range opens
   plcfAtnBkl: 43, // where each commented range closes

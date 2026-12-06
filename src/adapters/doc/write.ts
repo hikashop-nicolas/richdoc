@@ -1474,9 +1474,11 @@ export function htmlToDoc(bodyHtml: string, page?: PageGeometry, notes?: Note[],
   // Each subdocument keeps its own field table. Without the header/footer one, a reader sees
   // the 0x13/0x14/0x15 characters in a band as ordinary text and shows the field's
   // instruction next to its value: a page number in a footer rendered as "Page PAGE 1".
-  const hddFields = ccpHdd
-    ? fieldChars.filter((fc) => fc.cp >= hddBaseCp && fc.cp < hddBaseCp + ccpHdd).map((fc) => ({ ...fc, cp: fc.cp - hddBaseCp }))
+  const subFields = (base: number, ccp: number) => ccp
+    ? fieldChars.filter((fc) => fc.cp >= base && fc.cp < base + ccp).map((fc) => ({ ...fc, cp: fc.cp - base }))
     : [];
+  const hddFields = subFields(hddBaseCp, ccpHdd);
+  const ftnFields = subFields(ftnBase, ccpFtn), ednFields = subFields(ednBase, ccpEdn), atnFields = subFields(cmtBase, ccpAtn);
   const relTo = (base: number, cps: number[]) => cps.map((c) => c - base);
   const ftnRefCps = refCps.footnote, ednRefCps = refCps.endnote, atnRefCps = refCps.comment;
   const ftnTxtCps = relTo(ftnBase, txtCps.footnote), ednTxtCps = relTo(ednBase, txtCps.endnote), atnTxtCps = relTo(cmtBase, txtCps.comment);
@@ -1734,6 +1736,9 @@ export function htmlToDoc(bodyHtml: string, page?: PageGeometry, notes?: Note[],
   })();
   const fldPlc = writeFldPlc(mainFields, ccpText);
   const fldHdrPlc = writeFldPlc(hddFields, ccpHdd);
+  const fldFtnPlc = writeFldPlc(ftnFields, ccpFtn);
+  const fldEdnPlc = writeFldPlc(ednFields, ccpEdn);
+  const fldAtnPlc = writeFldPlc(atnFields, ccpAtn);
   // SttbfRMark: revision author names as an extended Sttbf (double-byte, no extra data).
   const rmSttb = ((): { fc: number; lcb: number } => {
     if (!rmAuthorList.length) return { fc: 0, lcb: 0 };
@@ -1811,6 +1816,9 @@ export function htmlToDoc(bodyHtml: string, page?: PageGeometry, notes?: Note[],
       [FC.plcfHdd, hddPlc.fc, hddPlc.lcb],
       [FC.plcffldMom, fldPlc.fc, fldPlc.lcb],
       [FC.plcffldHdr, fldHdrPlc.fc, fldHdrPlc.lcb],
+      [FC.plcffldFtn, fldFtnPlc.fc, fldFtnPlc.lcb],
+      [FC.plcffldEdn, fldEdnPlc.fc, fldEdnPlc.lcb],
+      [FC.plcffldAtn, fldAtnPlc.fc, fldAtnPlc.lcb],
       [FC.sttbfAtnBkmk, atnBkmkSttb.fc, atnBkmkSttb.lcb],
       [FC.plcfAtnBkf, atnBkf.fc, atnBkf.lcb],
       [FC.plcfAtnBkl, atnBkl.fc, atnBkl.lcb],

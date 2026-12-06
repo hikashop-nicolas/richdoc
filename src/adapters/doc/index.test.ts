@@ -295,6 +295,20 @@ describe("doc write -> read round trip", () => {
     expect(parts.notes?.map((n) => n.html.replace(/<[^>]+>/g, ""))).toEqual(["First note.", "Second note.", "End note."]);
   });
 
+  it("writes a field table for fields inside notes", () => {
+    const body = '<p>x<sup class="docx-fnref" data-fn-id="fn1" data-fn-kind="footnote"></sup><sup class="docx-fnref" data-fn-id="en1" data-fn-kind="endnote"></sup></p>';
+    const field = '<span class="docx-field" data-field="AUTHOR" contenteditable="false">Ann</span>';
+    const notes: Note[] = [
+      { id: "fn1", kind: "footnote", html: `<p>By ${field}</p>` },
+      { id: "en1", kind: "endnote", html: `<p>End ${field}</p>` },
+    ];
+    const s = readCfb(htmlToDoc(body, undefined, notes));
+    const fib = parseFib(s.get("WordDocument")!);
+    // begin, separator and end of one field each, plus the terminating CP: 3 * 4 + 4 + 3 * 2 bytes
+    expect(fib.fc(FC.plcffldFtn).lcb).toBe(22);
+    expect(fib.fc(FC.plcffldEdn).lcb).toBe(22);
+  });
+
   it("keeps run formatting inside a footnote body", () => {
     const body = '<p>x<sup class="docx-fnref" data-fn-id="fn1" data-fn-kind="footnote"></sup></p>';
     const notes: Note[] = [{ id: "fn1", kind: "footnote", html: "<p>plain <b>bold</b> tail</p>" }];
