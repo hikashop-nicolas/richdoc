@@ -1,4 +1,4 @@
-import { writeCfb } from "./cfb";
+import { readCfbStorage, writeCfb, type CfbStorage } from "./cfb";
 import { FC } from "./fib";
 import { docDop, docListSource, type ListSource } from "./read";
 import { B64, b64 } from "./templates";
@@ -43,6 +43,8 @@ interface Run {
   shape?: Uint8Array; // a plain drawn shape carried from the source: its FSPA + OfficeArt container
   float?: { bytes: Uint8Array; mime: string; xTw: number; yTw: number; wTw: number; hTw: number; reserve: boolean }; // an anchored floating picture (0x08)
   formData?: Uint8Array; // a form field's data (NilPICFAndBinData), written to the Data stream
+  rawPic?: Uint8Array; // a source picture's PICF, written to the Data stream as it was
+  oleId?: number; // on an EMBED field separator: the ObjectPool storage id of its object
   picLoc?: number; // sprmCPicLocation: this picture's offset in the Data stream (set during assembly)
   fldFlt?: number; // on a 0x13 field-begin char: the field type (PAGE=33, NUMPAGES=26, TOC=13, EQ=49, HYPERLINK=88)
   rev?: "ins" | "del"; // a tracked insertion / deletion
@@ -229,6 +231,14 @@ function trailingBr(el: Element): boolean {
   return true;
 }
 
+function b64Bytes(s: string): Uint8Array {
+  const bin = atob(s);
+  return Uint8Array.from(bin, (ch) => ch.charCodeAt(0));
+}
+
+// The source file's embedded objects for the write in progress, and the ones the body still uses.
+const writeCtx: { ole: (id: number) => CfbStorage | null; used: Set<number> } = { ole: () => null, used: new Set() };
+
 function collectRuns(node: Node, f: Fmt, runs: Run[]): void {
   for (const child of Array.from(node.childNodes)) {
     if (child.nodeType === 3) {
@@ -300,6 +310,34 @@ function collectRuns(node: Node, f: Fmt, runs: Run[]): void {
         if (id) runs.push({ ...mkRun("", f), cmtRange: { id, end: true } });
         continue;
       }
+      const rawAttr = el.getAttribute("data-doc-pic");
+      if (el.classList.contains("doc-ole")) {
+        // An embedded object: the EMBED field again around its preview, its storage copied over.
+        const id = Number(el.getAttribute("data-doc-ole"));
+        const instr = el.getAttribute("data-doc-ole-instr") || "";
+        const raw = rawAttr ? b64Bytes(rawAttr) : null;
+        if (el.hasAttribute("data-doc-ole-eq")) {
+          // An equation re-edited in the editor (it now has LaTeX) or removed no longer matches its object.
+          const eq = el.querySelector(".docx-eq");
+          if (!eq) continue;
+          if (eq.hasAttribute("data-latex")) { const t = (eq.querySelector("math") ?? eq).textContent ?? ""; if (t) runs.push(mkRun(t, f)); continue; }
+        }
+        if (writeCtx.ole(id) && /^\s*EMBED\b/i.test(instr)) {
+          writeCtx.used.add(id);
+          runs.push({ ...mkRun("\x13", f), special: true, fldFlt: 58 });
+          runs.push(mkRun(instr, f));
+          runs.push({ ...mkRun("\x14", f), special: true, oleId: id });
+          if (raw) runs.push({ ...mkRun("\x01", f), special: true, rawPic: raw });
+          runs.push({ ...mkRun("\x15", f), special: true });
+        } else if (raw) runs.push({ ...mkRun("\x01", f), special: true, rawPic: raw });
+        continue;
+      }
+      // A source picture left as it was (a placeholder, or an <img> nobody resized): its PICF as read.
+      if (rawAttr && (el.classList.contains("doc-pic") || (tag === "img" && !/(^|;)\s*(width|height)\s*:/i.test(el.getAttribute("style") || "") && !el.hasAttribute("width") && !el.hasAttribute("height")))) {
+        runs.push({ ...mkRun("\x01", f), special: true, rawPic: b64Bytes(rawAttr) });
+        continue;
+      }
+      if (el.classList.contains("doc-pic")) continue;
       if (tag === "img" && el.classList.contains("docx-float")) {
         const fr = floatRun(el as HTMLElement, f);
         if (fr) runs.push(fr);
@@ -555,6 +593,14 @@ function chpxGrpprl(r: Run, fontFtc: (name: string) => number, rmIbst: (author: 
     b.u16(rmIbst(r.rmAuthor ?? ""));
     b.u16(del ? 0x6864 : 0x6805); // sprmCDttmRMarkDel / sprmCDttmRMark: date
     b.u32(encodeDttm(r.rmDate));
+  }
+  if (r.oleId !== undefined) {
+    b.u16(0x080a); // sprmCFOle2
+    b.u8(1);
+    b.u16(0x0856); // sprmCFObj
+    b.u8(1);
+    b.u16(0x6a03); // sprmCPicLocation: the object's ObjectPool storage id
+    b.u32(r.oleId);
   }
   if (r.picLoc !== undefined) {
     b.u16(0x6a03); // sprmCPicLocation: this picture's byte offset in the Data stream
@@ -1414,11 +1460,28 @@ export interface HeaderFooter {
 }
 
 export interface DocWriteOptions {
-  /** The file being edited: its list definitions are carried over for the paragraphs that use them. */
+  /** The file being edited: its list definitions and embedded objects are carried over where used. */
   source?: Uint8Array;
 }
 
 export function htmlToDoc(bodyHtml: string, page?: PageGeometry, notes?: Note[], comments?: DocComment[], hf?: HeaderFooter, opts: DocWriteOptions = {}): Uint8Array {
+  const src = opts.source;
+  const cache = new Map<number, CfbStorage | null>();
+  writeCtx.ole = (id) => {
+    if (!src || !Number.isFinite(id)) return null;
+    if (!cache.has(id)) { try { cache.set(id, readCfbStorage(src, ["ObjectPool", `_${id}`])); } catch { cache.set(id, null); } }
+    return cache.get(id)!;
+  };
+  writeCtx.used = new Set();
+  try {
+    return writeDoc(bodyHtml, page, notes, comments, hf, opts);
+  } finally {
+    writeCtx.ole = () => null;
+    writeCtx.used = new Set();
+  }
+}
+
+function writeDoc(bodyHtml: string, page?: PageGeometry, notes?: Note[], comments?: DocComment[], hf?: HeaderFooter, opts: DocWriteOptions = {}): Uint8Array {
   const mainParas = parseHtml(bodyHtml);
   const listSrc = opts.source ? docListSource(opts.source) : undefined;
 
@@ -1470,6 +1533,7 @@ export function htmlToDoc(bodyHtml: string, page?: PageGeometry, notes?: Note[],
   const dataBuf = new Buf();
   for (const p of paras) for (const r of p.runs) {
     if (r.formData) { r.picLoc = dataBuf.length; dataBuf.bytes(r.formData); continue; }
+    if (r.rawPic) { r.picLoc = dataBuf.length; dataBuf.bytes(r.rawPic); continue; }
     if (!r.image) continue;
     const kind = BLIP_KINDS[r.image.mime];
     if (!kind) continue;
@@ -1928,7 +1992,13 @@ export function htmlToDoc(bodyHtml: string, page?: PageGeometry, notes?: Note[],
     ...(dataBuf.length ? [{ name: "Data", data: dataBuf.done() }] : []),
     { name: "SummaryInformation", data: b64(B64.SUMMARY) },
     { name: "DocumentSummaryInformation", data: b64(B64.DOCSUMMARY) },
-  ]);
+  ], objectPool());
+}
+
+// The ObjectPool storage holding the embedded objects the written body still references.
+function objectPool(): CfbStorage[] {
+  const kids = [...writeCtx.used].map((id) => writeCtx.ole(id)).filter((s): s is CfbStorage => !!s);
+  return kids.length ? [{ name: "ObjectPool", children: kids }] : [];
 }
 
 function patchFib(

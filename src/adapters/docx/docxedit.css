@@ -113,6 +113,10 @@
 .docx-textbox > p:last-child { margin-bottom: 0; }
 /* An imported .doc equation we could not decode to MathML: an inert, clearly-labelled marker
    (better than silently dropping it or fabricating possibly-wrong math). */
+.doc-ole[data-label] { display: inline-block; box-sizing: border-box; border: 1px dashed #9aa0a6; background: #f1f3f4; vertical-align: bottom; overflow: hidden; user-select: none; }
+.doc-ole[data-label]::after { content: attr(data-label); display: block; padding: 2px 4px; font: 11px sans-serif; color: #5f6368; }
+.doc-ole[data-doc-ole-drawn] { border: 0; background: none; }
+.doc-ole[data-doc-ole-drawn]::after { content: none; }
 .docx-eq-raw { display: inline-block; padding: 0 4px; border: 1px dashed #999; border-radius: 3px; color: #888; font-style: italic; user-select: none; }
 
 /* Insert-table grid picker (drag/hover to choose size). */
@@ -343,6 +347,7 @@
    its anchor paragraph and drawn behind the text (negative z-index), non-interactive. The image can
    overflow its one-line anchor paragraph, which is expected. */
 .docx-float-anchor { position: relative; }
+.doc-shape > svg { position: absolute; display: block; overflow: visible; pointer-events: none; user-select: none; }
 .docx-float { position: absolute; z-index: -1; pointer-events: none; max-width: none; user-select: none; }
 .docxedit-pagecard { position: absolute; left: 0; width: 100%; background: #fff; box-sizing: border-box; box-shadow: 0 2px 12px rgba(0, 0, 0, .45); }
 /* Page border: an inset box drawn on every card, off the document's page geometry. */
