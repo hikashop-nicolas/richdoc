@@ -287,15 +287,20 @@ export function writeCfb(streams: CfbInput[], storages: CfbStorage[] = []): Uint
   const dirStartSector = dataSectors;
 
   // One FAT sector covers 128 sector entries (512/4). Iterate until it stabilises.
+  // Past 109 FAT sectors the rest are listed in DIFAT sectors (127 entries + a next link each).
   let fatSectorCount = 1;
+  let difatCount = 0;
   for (;;) {
-    const total = dataSectors + dirSectorCount + fatSectorCount;
+    const total = dataSectors + dirSectorCount + fatSectorCount + difatCount;
     const need = Math.ceil(total / (SECTOR / 4));
-    if (need <= fatSectorCount) break;
-    fatSectorCount = need;
+    const needDifat = Math.max(0, Math.ceil((need - 109) / (SECTOR / 4 - 1)));
+    if (need <= fatSectorCount && needDifat <= difatCount) break;
+    fatSectorCount = Math.max(need, fatSectorCount);
+    difatCount = Math.max(needDifat, difatCount);
   }
   const fatStartSector = dirStartSector + dirSectorCount;
-  const totalSectors = dataSectors + dirSectorCount + fatSectorCount;
+  const difatStartSector = fatStartSector + fatSectorCount;
+  const totalSectors = dataSectors + dirSectorCount + fatSectorCount + difatCount;
 
   // FAT array.
   const fat = new Uint32Array(fatSectorCount * (SECTOR / 4)).fill(FREESECT);
@@ -307,6 +312,7 @@ export function writeCfb(streams: CfbInput[], storages: CfbStorage[] = []): Uint
   if (miniFatSectors) linkChain(miniFatStart, miniFatSectors);
   linkChain(dirStartSector, dirSectorCount);
   for (let i = 0; i < fatSectorCount; i++) fat[fatStartSector + i] = FATSECT;
+  for (let i = 0; i < difatCount; i++) fat[difatStartSector + i] = 0xfffffffc; // DIFSECT
   const miniFat = new Uint32Array(miniFatSectors * (SECTOR / 4)).fill(FREESECT);
   for (const e of miniParts) {
     const n = Math.ceil(e.size / 64);
@@ -376,8 +382,8 @@ export function writeCfb(streams: CfbInput[], storages: CfbStorage[] = []): Uint
   odv.setUint32(56, MINI_CUTOFF, true);
   odv.setUint32(60, miniFatSectors ? miniFatStart : ENDOFCHAIN, true); // first mini FAT sector
   odv.setUint32(64, miniFatSectors, true); // number of mini FAT sectors
-  odv.setUint32(68, ENDOFCHAIN, true); // first DIFAT sector (none)
-  odv.setUint32(72, 0, true); // number of DIFAT sectors
+  odv.setUint32(68, difatCount ? difatStartSector : ENDOFCHAIN, true); // first DIFAT sector
+  odv.setUint32(72, difatCount, true); // number of DIFAT sectors
   for (let i = 0; i < 109; i++) odv.setUint32(76 + i * 4, i < fatSectorCount ? fatStartSector + i : FREESECT, true);
 
   const sectorAt = (s: number) => SECTOR + s * SECTOR;
@@ -388,5 +394,13 @@ export function writeCfb(streams: CfbInput[], storages: CfbStorage[] = []): Uint
   // FAT sectors.
   const fatBytes = new Uint8Array(fat.buffer, 0, fatSectorCount * SECTOR);
   out.set(fatBytes, sectorAt(fatStartSector));
+  for (let d = 0; d < difatCount; d++) {
+    const base = sectorAt(difatStartSector + d);
+    for (let j = 0; j < SECTOR / 4 - 1; j++) {
+      const k = 109 + d * (SECTOR / 4 - 1) + j;
+      odv.setUint32(base + j * 4, k < fatSectorCount ? fatStartSector + k : FREESECT, true);
+    }
+    odv.setUint32(base + SECTOR - 4, d + 1 < difatCount ? difatStartSector + d + 1 : ENDOFCHAIN, true);
+  }
   return out;
 }

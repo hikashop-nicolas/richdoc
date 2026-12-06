@@ -32,6 +32,22 @@ describe("cfb storages", () => {
   });
 });
 
+describe("cfb large files", () => {
+  it("lists FAT sectors past the header's 109 in DIFAT sectors (output over 7 MB)", () => {
+    const big = new Uint8Array(9 * 1024 * 1024);
+    for (let i = 0; i < big.length; i += 4096) big[i] = (i >> 12) & 0xff;
+    big[big.length - 1] = 0x5a;
+    const out = writeCfb([{ name: "WordDocument", data: Uint8Array.from([1]) }, { name: "Data", data: big }]);
+    const dv = new DataView(out.buffer);
+    expect(dv.getUint32(44, true)).toBeGreaterThan(109);
+    expect(dv.getUint32(72, true)).toBeGreaterThan(0);
+    const back = readCfb(out).get("Data")!;
+    expect(back.length).toBe(big.length);
+    expect(back[big.length - 1]).toBe(0x5a);
+    expect(back[8 * 1024 * 1024]).toBe(big[8 * 1024 * 1024]);
+  });
+});
+
 describe("doc pictures the browser cannot draw", () => {
   const bytes = gunzip(PICTURES_DOC_GZ_B64);
 
