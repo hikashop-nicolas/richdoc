@@ -40,6 +40,7 @@ interface Run {
   bookmark?: { name: string; end: boolean }; // a bookmark boundary; contributes no text
   cmtRange?: { id: string; end: boolean }; // where a commented range opens or closes
   image?: { bytes: Uint8Array; mime: string; wTwips: number; hTwips: number }; // an inline picture
+  shape?: Uint8Array; // a plain drawn shape carried from the source: its FSPA + OfficeArt container
   float?: { bytes: Uint8Array; mime: string; xTw: number; yTw: number; wTw: number; hTw: number; reserve: boolean }; // an anchored floating picture (0x08)
   formData?: Uint8Array; // a form field's data (NilPICFAndBinData), written to the Data stream
   picLoc?: number; // sprmCPicLocation: this picture's offset in the Data stream (set during assembly)
@@ -274,6 +275,11 @@ function collectRuns(node: Node, f: Fmt, runs: Run[]): void {
         runs.push(mkRun(` ${kind} `, f));
         runs.push({ ...mkRun("\x01", f), special: true, formData: data });
         runs.push({ ...mkRun("\x15", f), special: true });
+        continue;
+      }
+      if (el.classList.contains("doc-shape")) {
+        const bin = atob(el.getAttribute("data-doc-shape") || "");
+        if (bin.length > 34) runs.push({ ...mkRun("\x08", f), special: true, shape: Uint8Array.from(bin, (ch) => ch.charCodeAt(0)) });
         continue;
       }
       if (el.classList.contains("doc-numlabel")) continue; // a heading's shown number comes from its list
@@ -1244,7 +1250,23 @@ function buildPictureData(bytes: Uint8Array, blip: { bt: number; type: number; i
 // FSPA rect -> position, spid -> pib -> blip.
 // ---------------------------------------------------------------------------
 
-interface FloatAnchor { cp: number; float: NonNullable<Run["float"]> }
+interface FloatAnchor { cp: number; float?: NonNullable<Run["float"]>; shape?: Uint8Array }
+
+// A carried shape container with every shape id inside renumbered from `next`; returns the count.
+function renumberSpids(c: Uint8Array, next: number): number {
+  const dv = new DataView(c.buffer, c.byteOffset, c.byteLength);
+  let n = 0;
+  const walk = (o: number, e: number): void => {
+    while (o + 8 <= e) {
+      const ver = dv.getUint16(o, true) & 0xf, type = dv.getUint16(o + 2, true), len = dv.getUint32(o + 4, true);
+      if (type === 0xf00a && o + 12 <= e) dv.setUint32(o + 8, next + n++, true);
+      else if (ver === 0xf) walk(o + 8, Math.min(e, o + 8 + len));
+      o += 8 + len;
+    }
+  };
+  walk(0, c.length);
+  return n;
+}
 
 // A 16-byte blip id derived from the image (Word uses an MD5; only used for de-dup, which we skip).
 function blipUid(bytes: Uint8Array): Uint8Array {
@@ -1278,29 +1300,42 @@ function buildFopt(pib: number): Uint8Array {
 // blip at its foDelay). spids start at 1024 (the group patriarch); float shapes are 1025, 1026, ...
 function buildFloats(anchors: FloatAnchor[], ccpText: number, delayBase: number): { fspa: Uint8Array; dgg: Uint8Array; delay: Uint8Array } {
   const SPID_GROUP = 1024;
-  const n = anchors.length;
+  const pics = anchors.filter((a) => a.float);
 
-  // Blip records into the delay area, one BSE per float (no de-dup).
+  // Blip records into the delay area, one BSE per picture float (no de-dup).
   const delay = new Buf();
-  const blips = anchors.map((a) => {
-    const kind = BLIP_KINDS[a.float.mime]!;
-    const uid = blipUid(a.float.bytes);
+  const blips = pics.map((a) => {
+    const kind = BLIP_KINDS[a.float!.mime]!;
+    const uid = blipUid(a.float!.bytes);
     const rec = new Buf();
-    escherHeader(rec, kind.inst, 0, kind.type, 16 + 1 + a.float.bytes.length);
-    rec.bytes(uid); rec.u8(0xff); rec.bytes(a.float.bytes);
+    escherHeader(rec, kind.inst, 0, kind.type, 16 + 1 + a.float!.bytes.length);
+    rec.bytes(uid); rec.u8(0xff); rec.bytes(a.float!.bytes);
     const recBytes = rec.done();
     const foDelay = delayBase + delay.length;
     delay.bytes(recBytes);
     return { kind, uid, blipRecLen: recBytes.length, foDelay };
   });
 
+  // Shape ids: pictures take one each; a carried shape (or group) takes as many as it holds.
+  let nextSpid = SPID_GROUP + 1;
+  let pib = 0;
+  const shapes = anchors.map((a) => {
+    const spid = nextSpid;
+    if (a.float) { nextSpid++; return { spid, pib: ++pib, body: null as Uint8Array | null }; }
+    const body = a.shape!.slice(26);
+    nextSpid += Math.max(1, renumberSpids(body, spid));
+    return { spid, pib: 0, body };
+  });
+  const csp = nextSpid - SPID_GROUP; // patriarch + every shape
+
   // FSPA plcf: CP array (n anchors + terminator) then a 26-byte FSPA per float.
   const fspa = new Buf();
   for (const a of anchors) fspa.u32(a.cp);
   fspa.u32(ccpText);
   anchors.forEach((a, i) => {
-    const f = a.float;
-    fspa.u32(SPID_GROUP + 1 + i); // spid
+    fspa.u32(shapes[i]!.spid);
+    if (a.shape) { fspa.bytes(a.shape.subarray(4, 22)); fspa.u32(0); return; } // source rect + flags
+    const f = a.float!;
     fspa.u32(f.xTw); fspa.u32(f.yTw); fspa.u32(f.xTw + f.wTw); fspa.u32(f.yTw + f.hTw);
     fspa.u16(0x14 | ((f.reserve ? 1 : 2) << 5)); // flags: bx=2, by=2, wr (1 = top-and-bottom, 2 = none)
     fspa.u32(0); // cTxbx
@@ -1308,11 +1343,11 @@ function buildFloats(anchors: FloatAnchor[], ccpText: number, delayBase: number)
 
   // OfficeArt drawing group.
   const fdgg = new Buf();
-  fdgg.u32(SPID_GROUP + n + 1); // spidMax
+  fdgg.u32(nextSpid); // spidMax
   fdgg.u32(2); // cidcl
-  fdgg.u32(n + 1); // cspSaved (patriarch + n shapes)
+  fdgg.u32(csp); // cspSaved
   fdgg.u32(1); // cdgSaved
-  fdgg.u32(1); fdgg.u32(SPID_GROUP + n + 1); // rgidcl[0] = { dgid, cspidCur }
+  fdgg.u32(1); fdgg.u32(nextSpid); // rgidcl[0] = { dgid, cspidCur }
   const fdggRec = escherRec(0, 0, 0xf006, fdgg.done());
 
   const bstore = new Buf();
@@ -1324,10 +1359,10 @@ function buildFloats(anchors: FloatAnchor[], ccpText: number, delayBase: number)
     bse.u8(0); bse.u8(0); bse.u8(0); bse.u8(0); // usage, cbName, unused1, unused2
     bstore.bytes(escherRec(bl.kind.bt, 2, 0xf007, bse.done()));
   }
-  const bstoreRec = escherRec(n, 0xf, 0xf001, bstore.done());
+  const bstoreRec = blips.length ? escherRec(blips.length, 0xf, 0xf001, bstore.done()) : new Uint8Array(0);
 
   const fdg = new Buf();
-  fdg.u32(n + 1); fdg.u32(SPID_GROUP + n); // csp, spidCur
+  fdg.u32(csp); fdg.u32(nextSpid - 1); // csp, spidCur
   const fdgRec = escherRec(1, 0, 0xf008, fdg.done());
 
   const spgr = new Buf();
@@ -1336,11 +1371,12 @@ function buildFloats(anchors: FloatAnchor[], ccpText: number, delayBase: number)
   grp.bytes(escherRec(0, 0, 0xf009, (() => { const g = new Buf(); g.u32(0); g.u32(0); g.u32(0); g.u32(0); return g.done(); })()));
   grp.bytes(escherRec(0, 2, 0xf00a, (() => { const g = new Buf(); g.u32(SPID_GROUP); g.u32(0x5); return g.done(); })()));
   spgr.bytes(escherRec(0, 0xf, 0xf004, grp.done()));
-  // One picture-frame shape per float.
-  anchors.forEach((_, i) => {
+  // One picture-frame shape per picture float; a carried shape goes in as stored.
+  shapes.forEach((sh) => {
+    if (sh.body) { spgr.bytes(sh.body); return; }
     const sp = new Buf();
-    sp.bytes(escherRec(0x4b, 2, 0xf00a, (() => { const g = new Buf(); g.u32(SPID_GROUP + 1 + i); g.u32(0xa00); return g.done(); })())); // FSP: picture frame, fHaveSpt | fHaveAnchor
-    sp.bytes(buildFopt(i + 1));
+    sp.bytes(escherRec(0x4b, 2, 0xf00a, (() => { const g = new Buf(); g.u32(sh.spid); g.u32(0xa00); return g.done(); })())); // FSP: picture frame, fHaveSpt | fHaveAnchor
+    sp.bytes(buildFopt(sh.pib));
     sp.bytes(escherRec(0, 0, 0xf010, (() => { const g = new Buf(); g.u32(0x80000000); return g.done(); })())); // ClientAnchor
     spgr.bytes(escherRec(0, 0xf, 0xf004, sp.done()));
   });
@@ -1477,6 +1513,7 @@ export function htmlToDoc(bodyHtml: string, page?: PageGeometry, notes?: Note[],
       if (r.text === "\x13" || r.text === "\x14" || r.text === "\x15")
         fieldChars.push({ cp: startCp, ch: r.text.charCodeAt(0), flt: r.text === "\x13" ? (r.fldFlt ?? 0) : r.text === "\x14" ? 0xff : 0x80 });
       if (r.float) floatAnchors.push({ cp: startCp, float: r.float });
+      if (r.shape) floatAnchors.push({ cp: startCp, shape: r.shape });
       for (const ch of r.text) chars.push(ch.codePointAt(0)!);
       charRuns.push({ fcStart: fcAt(startCp), fcEnd: fcAt(chars.length), grpprl: chpxGrpprl(r, fontTable.ftc, rmIbst) });
     }
@@ -1573,7 +1610,9 @@ export function htmlToDoc(bodyHtml: string, page?: PageGeometry, notes?: Note[],
   // Floating pictures store their blips in a delay area appended to WordDocument; the FSPA table and
   // the drawing group go in the table stream (added below). ccpText bounds the FSPA anchor CPs.
   const delayBase = floatAnchors.length ? Math.ceil(wdEndBase / 4) * 4 : wdEndBase;
-  const floats = floatAnchors.length ? buildFloats(floatAnchors, ccpText, delayBase) : null;
+  // Carried shapes only exist in the main document's drawing.
+  const anchorsMain = floatAnchors.filter((a) => a.float || a.cp < ccpText);
+  const floats = anchorsMain.length ? buildFloats(anchorsMain, ccpText, delayBase) : null;
   const wdEnd = floats ? delayBase + floats.delay.length : wdEndBase;
   const wdLen = Math.max(4096, Math.ceil(wdEnd / 512) * 512);
   const wd = new Uint8Array(wdLen);

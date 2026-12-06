@@ -4,7 +4,7 @@ import type { Note } from "../../core/types";
 import { isCfb, readCfb, writeCfb } from "./cfb";
 import { FC, parseFib, parsePieceTable, readPieceText } from "./fib";
 import { docToHtml, docToParts, parseSepx } from "./read";
-import { EQUATION_DOC_GZ_B64, HEADER_TEXTBOX_DOC_GZ_B64, TEXTBOX_DOC_GZ_B64 } from "./textbox.fixture";
+import { EQUATION_DOC_GZ_B64, HEADER_TEXTBOX_DOC_GZ_B64, SHAPE_DOC_GZ_B64, TEXTBOX_DOC_GZ_B64 } from "./textbox.fixture";
 import { htmlToDoc } from "./write";
 import { createDocAdapter } from "./index";
 
@@ -452,6 +452,19 @@ describe("doc write -> read round trip", () => {
     const parts = docToParts(htmlToDoc(body, page as unknown as Parameters<typeof htmlToDoc>[1]));
     expect(parts.page?.widthPx).toBe(1123); // last section = landscape
     expect(parts.body).toMatch(/data-rdoc-secbreak="[^"]*&quot;w&quot;:794/); // first section = portrait
+  });
+
+  it("carries a plain floating shape back on save with its anchor and position", () => {
+    const bytes = gunzipSync(Uint8Array.from(atob(SHAPE_DOC_GZ_B64), (c) => c.charCodeAt(0)));
+    const shapeOf = (html: string) => /data-doc-shape="([^"]+)"/.exec(html)?.[1];
+    const body = docToParts(bytes).body;
+    const raw = shapeOf(body);
+    expect(raw).toBeTruthy();
+    const again = docToParts(htmlToDoc(body)).body;
+    expect(again).toMatch(/^<p><span class="doc-shape"[^>]*><\/span>Shape anchor\.<\/p>/);
+    // The FSPA rectangle and wrap flags (bytes 4..22) come back as stored.
+    const rect = (b64: string) => atob(b64).slice(4, 22);
+    expect(rect(shapeOf(again)!)).toBe(rect(raw!));
   });
 
   it("keeps a table nested inside a cell", () => {

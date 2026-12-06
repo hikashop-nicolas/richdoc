@@ -1046,6 +1046,88 @@ function parseFloats(wd: Uint8Array, table: Uint8Array, fib: ReturnType<typeof p
   return floats;
 }
 
+// Plain drawn shapes (lines, rectangles, arrows: no picture, no text) of the main document, by
+// anchor CP: the FSPA (26 bytes) plus the shape's OfficeArt container, carried back unchanged.
+function parseShapes(table: Uint8Array, fib: ReturnType<typeof parseFib>): Map<number, Uint8Array> {
+  const out = new Map<number, Uint8Array>();
+  const spa = fib.fc(FC.plcfspaMom);
+  const dgg = fib.fc(FC.dggInfo);
+  if (spa.lcb < 34 || (spa.lcb - 4) % 30 !== 0 || !dgg.lcb || dgg.fc + dgg.lcb > table.length) return out;
+  const dv = new DataView(table.buffer, table.byteOffset, table.byteLength);
+  const rec = (o: number) => ({ ver: dv.getUint16(o, true) & 0xf, type: dv.getUint16(o + 2, true), len: dv.getUint32(o + 4, true) });
+  const end = dgg.fc + dgg.lcb;
+  // Containers of the main drawing (dgglbl 0) under its shape group, keyed by their own spid.
+  const bySpid = new Map<number, Uint8Array>();
+  const firstSpid = (o: number, e: number): number => {
+    for (let q = o; q + 8 <= e;) {
+      const r = rec(q);
+      if (r.type === 0xf00a) return dv.getUint32(q + 8, true);
+      if (r.ver === 0xf) { const v = firstSpid(q + 8, q + 8 + r.len); if (v >= 0) return v; }
+      q += 8 + r.len;
+    }
+    return -1;
+  };
+  // A shape is plain when nothing in it points at a picture, text or embedded object.
+  const plain = (o: number, e: number): boolean => {
+    for (let q = o; q + 8 <= e;) {
+      const r = rec(q);
+      if (q + 8 + r.len > e) return false;
+      if (r.type === 0xf00d || r.type === 0xf00f) return false; // client textbox / child anchor of a textbox
+      if (r.type === 0xf00b || r.type === 0xf122) {
+        const n = (dv.getUint16(q, true) >> 4) & 0xfff;
+        for (let k = 0; k < n; k++) {
+          const id = dv.getUint16(q + 8 + k * 6, true) & 0x3fff;
+          if (id === 0x0080 || id === 0x0104 || id === 0x0186 || id === 0x0105 || id === 0x010c) return false;
+        }
+      }
+      if (r.ver === 0xf && !plain(q + 8, q + 8 + r.len)) return false;
+      q += 8 + r.len;
+    }
+    return true;
+  };
+  let o = dgg.fc;
+  if (o + 8 > end || rec(o).type !== 0xf000) return out;
+  o += 8 + rec(o).len;
+  while (o + 8 <= end) {
+    // Each drawing is a dgglbl byte (0 = main document) then its Dg container; tolerate a bare one.
+    const bare = rec(o).type === 0xf002;
+    const lbl = bare ? 0 : table[o]!;
+    const at = bare ? o : o + 1;
+    const dg = rec(at);
+    if (dg.type !== 0xf002) break;
+    const dgEnd = at + 8 + dg.len;
+    if (lbl === 0) {
+      for (let q = at + 8; q + 8 <= dgEnd; q += 8 + rec(q).len) {
+        if (rec(q).type !== 0xf003) continue;
+        const gEnd = q + 8 + rec(q).len;
+        let first = true;
+        for (let c = q + 8; c + 8 <= gEnd; c += 8 + rec(c).len) {
+          const r = rec(c);
+          if (first) { first = false; continue; } // the group patriarch
+          if (r.type !== 0xf004 && r.type !== 0xf003) continue;
+          const cEnd = c + 8 + r.len;
+          if (cEnd > gEnd || !plain(c + 8, cEnd)) continue;
+          const spid = firstSpid(c + 8, cEnd);
+          if (spid >= 0) bySpid.set(spid, table.slice(c, cEnd));
+        }
+      }
+    }
+    o = dgEnd;
+  }
+  const n = (spa.lcb - 4) / 30;
+  for (let k = 0; k < n; k++) {
+    const cp = dv.getUint32(spa.fc + k * 4, true);
+    const f = spa.fc + (n + 1) * 4 + k * 26;
+    const c = bySpid.get(dv.getUint32(f, true));
+    if (!c) continue;
+    const raw = new Uint8Array(26 + c.length);
+    raw.set(table.subarray(f, f + 26), 0);
+    raw.set(c, 26);
+    out.set(cp, raw);
+  }
+  return out;
+}
+
 /** A source document's list definitions and font names, for the writer to carry them over. */
 export interface ListSource {
   lists: DocLists;
@@ -1189,8 +1271,9 @@ export function docToParts(bytes: Uint8Array): DocParts {
   const rmFc = fib.fc(FC.sttbfRMark);
   const rmAuthors = parseSttbStrings(table, rmFc.fc, rmFc.lcb);
   const floats = parseFloats(wd, table, fib);
+  const shapes = parseShapes(table, fib);
   return {
-    body: buildHtml(text, cpToFc, charSpans, paraSpans, refMap, cmtRefMap, imageAt, rmAuthors, sectionBreaks, textboxes, { mathml: equationMathml, present: !!eqNative }, floats, docLists, bookmarks, cmtRanges, dataStream),
+    body: buildHtml(text, cpToFc, charSpans, paraSpans, refMap, cmtRefMap, imageAt, rmAuthors, sectionBreaks, textboxes, { mathml: equationMathml, present: !!eqNative }, floats, docLists, bookmarks, cmtRanges, dataStream, shapes),
     page,
     notes: notes.length ? notes : undefined,
     comments: comments.length ? comments : undefined,
@@ -1278,6 +1361,7 @@ function buildHtml(
   bookmarks: { starts: Map<number, string[]>; ends: Map<number, string[]> } = { starts: new Map(), ends: new Map() },
   cmtRanges: { open: Map<number, string>; close: Map<number, string> } = { open: new Map(), close: new Map() },
   dataStream?: Uint8Array,
+  shapes: Map<number, Uint8Array> = new Map(),
 ): string {
   const blocks: Block[] = [];
   const numberer = docLists ? new ListNumberer(docLists) : null;
@@ -1661,6 +1745,13 @@ function buildHtml(
         // A wrapping float (top-and-bottom / square) reserves its vertical extent: make the anchor
         // paragraph at least tall enough to contain it so following content flows below, not over it.
         if (f.reserve) paraFloatReserve = Math.max(paraFloatReserve, f.dy + f.h);
+      }
+      // A plain drawn shape: kept as an invisible marker that carries it back on save.
+      const shape = shapes.get(cp);
+      if (shape && !injected) {
+        flushRun();
+        runHtml += `<span class="doc-shape" data-doc-shape="${bytesToBase64(shape)}" contenteditable="false"></span>`;
+        continue;
       }
       // No floating image placed here: pair the anchor with the next textbox story (placed after
       // this paragraph). A deduped float still falls through to its textbox, which shows the image.
