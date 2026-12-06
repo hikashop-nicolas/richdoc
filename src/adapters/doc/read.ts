@@ -3,6 +3,7 @@ import { parseFib, parsePieceTable, readPieceText, FC, type Piece } from "./fib"
 import { ListNumberer, parseDocLists, type DocLists, type ListLabel } from "./lists";
 import { parseFormField } from "./formfield";
 import { mtefToMathml } from "./mtef";
+import { docShapeSvg } from "./shapes";
 import { bytesToBase64 } from "../../core/util";
 import type { CommentThread, Note, PageGeometry } from "../../core/types";
 
@@ -1888,7 +1889,9 @@ function buildHtml(
       const shape = shapes.get(cp);
       if (shape && !injected) {
         flushRun();
-        runHtml += `<span class="doc-shape" data-doc-shape="${bytesToBase64(shape)}" contenteditable="false"></span>`;
+        const drawn = docShapeSvg(shape); // drawn read-only from its type, fill, line and position
+        runHtml += `<span class="doc-shape" data-doc-shape="${bytesToBase64(shape)}" contenteditable="false">${drawn ?? ""}</span>`;
+        if (drawn) paraHasFloat = true;
         continue;
       }
       // No floating image placed here: pair the anchor with the next textbox story (placed after

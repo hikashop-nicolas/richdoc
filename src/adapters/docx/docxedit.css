@@ -345,6 +345,7 @@
    its anchor paragraph and drawn behind the text (negative z-index), non-interactive. The image can
    overflow its one-line anchor paragraph, which is expected. */
 .docx-float-anchor { position: relative; }
+.doc-shape > svg { position: absolute; display: block; overflow: visible; pointer-events: none; user-select: none; }
 .docx-float { position: absolute; z-index: -1; pointer-events: none; max-width: none; user-select: none; }
 .docxedit-pagecard { position: absolute; left: 0; width: 100%; background: #fff; box-sizing: border-box; box-shadow: 0 2px 12px rgba(0, 0, 0, .45); }
 /* Page border: an inset box drawn on every card, off the document's page geometry. */

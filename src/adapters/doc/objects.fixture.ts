@@ -28,3 +28,26 @@ export const PICTURES_DOC_GZ_B64 =
   "+p+jOva9cnhh88gXu+DnmPElA/qD36vD1b8AfCLzdUKXG3bwImbsFJ95eByEK2kRPP8itnt88PlDNU/OHvkR6Od9veAT/gMb9qEk" +
   "ACYAAA==";
 
+// A LibreOffice-built .doc with two plain shapes: a red rectangle outlined in blue ("Rectangle here.")
+// and a green line ending in an arrowhead ("Arrow here.").
+export const DRAWN_SHAPES_DOC_GZ_B64 =
+  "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";

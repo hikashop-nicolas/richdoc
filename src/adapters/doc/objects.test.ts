@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { readCfb, readCfbStorage, writeCfb } from "./cfb";
 import { docToParts, extractImageHtml } from "./read";
 import { htmlToDoc } from "./write";
-import { PICTURES_DOC_GZ_B64 } from "./objects.fixture";
+import { DRAWN_SHAPES_DOC_GZ_B64, PICTURES_DOC_GZ_B64 } from "./objects.fixture";
 import { EQUATION_DOC_GZ_B64 } from "./textbox.fixture";
 
 const gunzip = (b64: string) => gunzipSync(Uint8Array.from(atob(b64), (c) => c.charCodeAt(0)));
@@ -92,6 +92,26 @@ describe("doc embedded objects", () => {
     const out = save(bytes, body);
     expect(readCfbStorage(out, ["ObjectPool"])).toBeNull();
     expect(docToParts(out).body).toContain("x2+1");
+  });
+});
+
+describe("doc vector shapes", () => {
+  const bytes = gunzip(DRAWN_SHAPES_DOC_GZ_B64);
+
+  it("draws a plain rectangle and an arrow from their shape records, still carried on save", () => {
+    const body = docToParts(bytes).body;
+    const shapes = [...body.matchAll(/<span class="doc-shape" data-doc-shape="([^"]+)" contenteditable="false"><svg [^>]*style="([^"]+)">(.*?)<\/svg><\/span>/g)];
+    expect(shapes.length).toBe(2);
+    const [rect, line] = shapes;
+    // 1cm, 0.5cm from the anchor; 3cm x 2cm.
+    expect(rect[2]).toMatch(/^left:37\.8px;top:18\.87px;width:113\.33px;height:75\.53px/);
+    expect(rect[3]).toMatch(/<path d="M0,0 L113\.33,0 L113\.33,75\.53 L0,75\.53 Z" fill="#ff0000" stroke="#0000ff"/);
+    expect(line[3]).toContain('stroke="#00aa00"');
+    expect(line[3]).toMatch(/data-head|fill="#00aa00" stroke="none"/); // the end arrowhead
+    expect(body).toMatch(/<p class="docx-float-anchor">/);
+    const again = docToParts(htmlToDoc(body)).body;
+    // Written back, the shapes read and draw the same (shape ids are renumbered on write).
+    expect([...again.matchAll(/<span class="doc-shape"[^>]*>(<svg.*?<\/svg>)<\/span>/g)].map((m) => m[1])).toEqual(shapes.map((m) => /<svg.*<\/svg>/.exec(m[0])![0]));
   });
 });
 

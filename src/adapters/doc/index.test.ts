@@ -461,7 +461,7 @@ describe("doc write -> read round trip", () => {
     const raw = shapeOf(body);
     expect(raw).toBeTruthy();
     const again = docToParts(htmlToDoc(body)).body;
-    expect(again).toMatch(/^<p><span class="doc-shape"[^>]*><\/span>Shape anchor\.<\/p>/);
+    expect(again).toMatch(/^<p[^>]*><span class="doc-shape"[^>]*>(<svg.*<\/svg>)?<\/span>Shape anchor\.<\/p>/);
     // The FSPA rectangle and wrap flags (bytes 4..22) come back as stored.
     const rect = (b64: string) => atob(b64).slice(4, 22);
     expect(rect(shapeOf(again)!)).toBe(rect(raw!));
