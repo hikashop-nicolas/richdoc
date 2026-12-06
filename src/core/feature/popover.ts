@@ -12,6 +12,26 @@ export interface Popovers {
   teardown(): void;
 }
 
+/** The part of `wrap` on screen, in wrap coordinates, with a 4px margin: a wrap wider than a
+    phone's viewport must not push a bar past its edge. */
+export function visibleSpan(wrap: HTMLElement): { lo: number; hi: number } {
+  const wr = wrap.getBoundingClientRect();
+  const vv = window.visualViewport;
+  const vl = vv ? vv.offsetLeft : 0;
+  const vw = vv ? vv.width : window.innerWidth;
+  const lo = Math.max(0, vl - wr.left) + 4;
+  const hi = Math.min(wr.width || vw, vl + vw - wr.left) - 4;
+  return hi - lo > 40 ? { lo, hi } : { lo: 4, hi: Math.max(44, (wr.width || vw) - 4) };
+}
+
+/** Put a floating bar or panel at `left` (wrap coordinates) inside the visible span; a bar wider
+    than the span is narrowed so it wraps (or scrolls) instead of running off screen. */
+export function fitX(el: HTMLElement, wrap: HTMLElement, left: number): void {
+  const { lo, hi } = visibleSpan(wrap);
+  el.style.maxWidth = `${hi - lo}px`;
+  el.style.left = `${Math.max(lo, Math.min(left, hi - el.offsetWidth))}px`;
+}
+
 export function setupPopovers(wrap: HTMLElement, bar: HTMLElement): Popovers {
   const panels: { btn: HTMLButtonElement; el: HTMLElement }[] = [];
   let open: { btn: HTMLButtonElement; el: HTMLElement } | null = null;
@@ -19,7 +39,7 @@ export function setupPopovers(wrap: HTMLElement, bar: HTMLElement): Popovers {
     if (!open) return;
     const wr = wrap.getBoundingClientRect(), br = bar.getBoundingClientRect(), b = open.btn.getBoundingClientRect();
     const el = open.el;
-    el.style.left = `${Math.max(4, Math.min(b.left - wr.left, wr.width - el.offsetWidth - 4))}px`;
+    fitX(el, wrap, b.left - wr.left);
     const above = br.top - wr.top - el.offsetHeight - 6;
     el.style.top = `${above >= 4 ? above : br.bottom - wr.top + 6}px`;
   };

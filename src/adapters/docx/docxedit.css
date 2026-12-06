@@ -497,6 +497,8 @@
   background: var(--rdoc-chrome, #2b2f36); border: 1px solid var(--rdoc-border, #1c1f24); border-radius: 8px; box-shadow: 0 6px 20px rgba(0,0,0,.5);
 }
 .docxedit-imgbar[hidden] { display: none; }
+/* A bar never runs past a phone's edge: it wraps onto a second row instead. */
+.docxedit-imgbar { max-width: calc(100vw - 16px); flex-wrap: wrap; }
 .docxedit-imgbar-btn {
   display: inline-flex; align-items: center; justify-content: center; min-width: 26px; height: 26px; padding: 0 5px;
   font: 12px system-ui, sans-serif; background: var(--rdoc-btn, #3a3f47); color: var(--rdoc-text, #e6e6e6); border: 1px solid var(--rdoc-btn-border, #4a4f57); border-radius: 5px; cursor: pointer;
