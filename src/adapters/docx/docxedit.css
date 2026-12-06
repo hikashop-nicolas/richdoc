@@ -824,3 +824,14 @@
 .docx-shape-box[data-geom] > .rdoc-shape-geom { position: absolute; overflow: visible; pointer-events: none; }
 .docx-shape-box > .rdoc-shape-art, .docx-shape-box > .rdoc-shape-art > svg { display: block; width: 100%; height: 100%; overflow: visible; pointer-events: none; }
 .docx-shape-box[data-geom] > .docx-shape-body { position: relative; }
+
+/* Form fields and content controls: shaded as Word shades them; filled in place. */
+.rdoc-field { background: rgba(128, 128, 128, .18); border-radius: 2px; cursor: pointer; white-space: pre-wrap; }
+.rdoc-field.is-selected { outline: 1px solid #4472c4; outline-offset: 1px; }
+.rdoc-field[data-field="dropdown"]::after, .rdoc-field[data-field="combo"]::after { content: "\25BE"; margin-left: 2px; opacity: .6; }
+.rdoc-field[data-field="text"] { cursor: text; }
+.rdoc-field-text { display: inline-block; min-width: 1.5em; outline: none; }
+.rdoc-field-list { display: flex; flex-direction: column; min-width: 140px; max-height: 260px; overflow: auto; }
+.rdoc-field-list [aria-selected="true"] { font-weight: 600; }
+.rdoc-field-props { display: flex; flex-direction: column; gap: 6px; min-width: 220px; }
+.rdoc-field-opts { resize: vertical; font: inherit; }

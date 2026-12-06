@@ -7,6 +7,8 @@ import { blockBorders, type BlockBorderSide } from "../../core/util";
 import { blocksFromBody } from "../docx/shapes";
 import { buildShapeRaw, placeArtRaw } from "./shape-records";
 import { frameBytes } from "./frames";
+import { buildFFData, newFFData, parseFFData } from "./formfield";
+import { EMPTY_TEXT, fieldOf, textOf } from "../../core/feature/form-fields";
 import { splitRaw } from "./shape-html";
 import { readShape } from "./shapes";
 import { defaultLevel, isStyledTree, nfcOf, treeLevels, type LevelSpec } from "../../core/liststyle";
@@ -333,6 +335,10 @@ function collectRuns(node: Node, f: Fmt, runs: Run[]): void {
         continue;
       }
       if (el.classList.contains("docx-cmark")) continue; // docx comment markers carry no text
+      if (el.classList.contains("rdoc-field")) {
+        runs.push(...formFieldRuns(el as HTMLElement, f));
+        continue;
+      }
       if (el.classList.contains("doc-formfield")) {
         // A legacy dropdown / checkbox: the field again, its state from the source data.
         const kind = el.getAttribute("data-ff-kind") === "FORMCHECKBOX" ? "FORMCHECKBOX" : "FORMDROPDOWN";
@@ -625,6 +631,45 @@ function colgroupEdges(table: Element, cols: number): number[] | null {
   const edges = [0];
   for (const x of w) edges.push(edges[edges.length - 1]! + Math.round(x * 15)); // px -> twips
   return edges;
+}
+
+/** A form field as a legacy field: begin, FORMTEXT / FORMCHECKBOX / FORMDROPDOWN, its FFData,
+ *  and for a text field its typed text as the result. Its data is kept as read unless changed. */
+function formFieldRuns(el: HTMLElement, f: Fmt): Run[] {
+  const info = fieldOf(el);
+  const type = info.kind === "checkbox" ? 1 : info.kind === "dropdown" || info.kind === "combo" ? 2 : 0;
+  const src = el.getAttribute("data-ff");
+  const raw = src ? Uint8Array.from(atob(src), (ch) => ch.charCodeAt(0)) : null;
+  let ff = raw ? parseFFData(raw, 0) : null;
+  if (ff && ff.type !== type) ff = null;
+  let data: Uint8Array;
+  if (raw && ff && !el.hasAttribute("data-field-dirty")) data = raw;
+  else {
+    ff ??= newFFData(type);
+    ff.name = info.name;
+    if (type === 1) { ff.res = info.checked ? 1 : 0; ff.def = info.def === "1" ? 1 : 0; }
+    else if (type === 2) {
+      ff.entries = info.options.slice(0, 25); // Word keeps 25 entries at most
+      const at = ff.entries.indexOf(info.value);
+      ff.res = at < 0 ? 0 : at;
+    } else {
+      ff.textDef = info.def;
+      if (info.kind === "date") { ff.bits = (ff.bits & ~(7 << 11)) | (2 << 11); ff.format = info.format; }
+    }
+    data = buildFFData(ff);
+  }
+  const kind = type === 1 ? "FORMCHECKBOX" : type === 2 ? "FORMDROPDOWN" : "FORMTEXT";
+  const out: Run[] = [
+    { ...mkRun("\x13", f), special: true, fldFlt: type === 1 ? 71 : type === 2 ? 83 : 70 },
+    mkRun(` ${kind} `, f),
+    { ...mkRun("\x01", f), special: true, formData: data },
+  ];
+  if (type === 0) {
+    const text = (info.kind === "date" ? info.value : textOf(el)) || EMPTY_TEXT;
+    out.push({ ...mkRun("\x14", f), special: true }, mkRun(text, f));
+  }
+  out.push({ ...mkRun("\x15", f), special: true });
+  return out;
 }
 
 const frameShape = (el: Element): HTMLElement | null =>

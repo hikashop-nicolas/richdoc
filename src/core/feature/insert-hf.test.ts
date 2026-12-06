@@ -74,7 +74,7 @@ describe("Insert menu", () => {
       expect(m.menu.hidden).toBe(false);
       expect(m.insertBtn.getAttribute("aria-expanded")).toBe("true");
       const groups = Array.from(m.menu.querySelectorAll('[role="group"]')).map((g) => g.getAttribute("aria-label"));
-      expect(groups).toEqual(["Text", "Media", "Structure", "Fields"]);
+      expect(groups).toEqual(["Text", "Media", "Structure", "Forms", "Fields"]);
       for (const label of ["Header", "Footer", "Horizontal line", "Section break", "Table of contents", "Footnote", "Endnote", "Comment", "Page number"]) expect(m.entry(label), label).toBeTruthy();
       expect(!!m.entry("Page break")).toBe(f.name !== "odt");
       expect(!!m.entry("Equation")).toBe(f.name !== "doc");

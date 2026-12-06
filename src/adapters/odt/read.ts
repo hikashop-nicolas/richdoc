@@ -6,6 +6,7 @@ import { t } from "../../core/i18n";
 import type { CommentThread, PageBorder, PageGeometry } from "../../core/types";
 import { defaultLevel, type LevelSpec, type LvlFmt } from "../../core/liststyle";
 import { collectShapeStyles, isShapeTag, shapeHtml, type ShapeCtx } from "./shapes";
+import { fieldHtml } from "../../core/feature/form-fields";
 import { ODF_ALIGN, escapeHtml, escapeAttr, inlinePass, blockPass, passthroughAttr, serializePassthrough, FMT0, IMG_MIME, odtTableRows } from "./shared";
 import type { Fmt, PFmt } from "./shared";
 import { collectGraphicStyles, readOdtLayout } from "./image-layout";
@@ -96,6 +97,7 @@ interface RCtx {
   eaSplit: boolean; // the document sets East Asian fonts/sizes: wrap East Asian text runs
   script: { script: "a" | "l" }; // running script of the current paragraph (weak chars follow it)
   shapes: ShapeCtx; // graphic styles and markers for drawing shapes
+  controls?: Map<string, Element>; // form controls (office:forms) by id, for draw:control
 }
 
 /** Page geometry (compact JSON) from a style:page-layout-properties element, for per-section
@@ -703,6 +705,67 @@ const wrapFmt = (inner: string, f: Fmt): string => {
   return s;
 };
 
+// --- form fields ---------------------------------------------------------------------------
+// Form controls (office:forms, placed in the text by draw:control) and the text fields
+// text:drop-down / text:text-input read as the editor's form fields.
+const FORM = "urn:oasis:names:tc:opendocument:xmlns:form:1.0";
+function formControls(body: Element): Map<string, Element> {
+  const out = new Map<string, Element>();
+  for (const forms of Array.from(body.children).filter((c) => c.tagName === "office:forms"))
+    for (const c of Array.from(forms.getElementsByTagName("*"))) {
+      if (c.namespaceURI !== FORM) continue;
+      const id = c.getAttribute("form:id") ?? c.getAttribute("xml:id");
+      if (id) out.set(id, c);
+    }
+  return out;
+}
+
+function controlHtml(dc: Element, ctx: RCtx): string | null {
+  const id = dc.getAttribute("draw:control") ?? "";
+  const c = ctx.controls?.get(id);
+  if (!c) return null;
+  const extra = ` data-odt-control="${escapeAttr(id)}" data-odt-draw="${escapeAttr(serializePassthrough(dc))}"`;
+  const name = c.getAttribute("form:name") ?? "";
+  const opts = (tag: string) => Array.from(c.children).filter((o) => o.tagName === tag);
+  switch (c.localName) {
+    case "checkbox": {
+      const def = c.getAttribute("form:state") === "checked";
+      const cur = c.getAttribute("form:current-state");
+      return fieldHtml({ kind: "checkbox", name, checked: cur ? cur === "checked" : def, def: def ? "1" : "" }, extra);
+    }
+    case "listbox": {
+      const o = opts("form:option");
+      const options = o.map((e) => e.getAttribute("form:label") ?? e.getAttribute("form:value") ?? "");
+      const sel = o.findIndex((e) => e.getAttribute("form:current-selected") === "true");
+      const dflt = o.findIndex((e) => e.getAttribute("form:selected") === "true");
+      return fieldHtml({ kind: "dropdown", name, options, value: options[sel >= 0 ? sel : dflt >= 0 ? dflt : 0] ?? "" }, extra);
+    }
+    case "combobox": {
+      const options = opts("form:item").map((e) => e.getAttribute("form:label") ?? "");
+      return fieldHtml({ kind: "combo", name, options, value: c.getAttribute("form:current-value") ?? c.getAttribute("form:value") ?? "" }, extra);
+    }
+    case "date": {
+      const iso = (c.getAttribute("form:current-value") ?? c.getAttribute("form:value") ?? "").slice(0, 10);
+      return fieldHtml({ kind: "date", name, date: iso, value: iso, format: "yyyy-MM-dd" }, extra);
+    }
+    case "text":
+    case "formatted-text":
+      return fieldHtml({ kind: "text", name }, extra, escapeHtml(c.getAttribute("form:current-value") ?? c.getAttribute("form:value") ?? ""));
+  }
+  return null;
+}
+
+function textFieldHtml(el: Element): string {
+  const extra = ` data-odt-field="${el.localName}" data-odt-field-xml="${escapeAttr(serializePassthrough(el))}"`;
+  if (el.localName === "text-input") return fieldHtml({ kind: "text", name: el.getAttribute("text:description") ?? "" }, extra, escapeHtml(el.textContent ?? ""));
+  const labels = Array.from(el.children).filter((c) => c.tagName === "text:label");
+  const options = labels.map((l) => l.getAttribute("text:value") ?? "");
+  // Its shown text follows the labels; else the selected label.
+  const shown = Array.from(el.childNodes).filter((n) => n.nodeType === 3).map((n) => n.textContent).join("");
+  const sel = labels.find((l) => l.getAttribute("text:current-selected") === "true")?.getAttribute("text:value");
+  return fieldHtml({ kind: "dropdown", name: el.getAttribute("text:name") ?? "", options, value: shown || sel || options[0] || "" }, extra);
+}
+
 function inlineToHtml(el: Element, ctx: RCtx): string {
   let html = "";
   for (const id of ctx.openIns) html += `<ins class="docx-ins"${revAttrs(ctx.changes.get(id))}>`;
@@ -835,6 +898,13 @@ function inlineToHtml(el: Element, ctx: RCtx): string {
         html += `<a class="docx-xref" data-rdoc-xref="${escapeAttr(name)}" data-rdoc-xref-fmt="${fmt}" contenteditable="false">${escapeHtml(child.textContent ?? "")}</a>`;
         break;
       }
+      case "draw:control":
+        html += controlHtml(child, ctx) ?? inlinePass(child);
+        break;
+      case "text:drop-down":
+      case "text:text-input":
+        html += textFieldHtml(child);
+        break;
       case "text:sequence":
         html += seqFieldHtml(child.getAttribute("text:name") ?? "Figure", child.textContent ?? "");
         break;
@@ -1149,9 +1219,11 @@ export function odtToParts(bytes: Uint8Array, preunzipped?: Record<string, Uint8
     for (const [k, v] of collectTabStops(sdoc, lenToPx)) if (!tabStops.has(k)) tabStops.set(k, v);
   }
   const ctx: RCtx = { files, styles: collectTextStyles(doc, fontFaces), paras: collectParaStyles(doc), cellStyles: collectCellStyles(doc), tableMargins: collectTableMargins(doc), listStyles: collectListStyles(doc), listSpecs: collectListSpecs(doc), namedStyles: ps.namedPara, autoParent: collectAutoParents(doc, "paragraph"), namedCharStyles: ps.namedChar, textAutoParent: collectAutoParents(doc, "text"), threads: [], rangedNames, openComment: new Set(), changes: readChanges(body), openIns: new Set(), graphicStyles, paraBreaks, listStarts, listRun: { last: 0 }, tabStops, textStash: collectStyleStashes(doc, "text"), paraStash: collectStyleStashes(doc, "paragraph"), masterGeoms: collectMasterGeoms(files["styles.xml"], lenToPx), masterBands, notes: [], paraText: collectParaTextCss(doc, fontFaces), eaSplit: hasAsianProps(files["styles.xml"], content), script: { script: "l" }, shapes: collectShapeStyles([doc, stylesDoc], lenToPx) };
+  ctx.controls = formControls(body);
   let html = "";
   for (const block of Array.from(body.children)) {
     if (block.tagName === "text:tracked-changes") continue; // metadata, parsed into ctx.changes
+    if (block.tagName === "office:forms") continue; // read through draw:control; the writer keeps it
     html += blockToHtml(block, ctx);
   }
   return { body: html || "<p><br></p>", comments: ctx.threads, header, footer, headerEven, footerEven, headerFirst, footerFirst, sectionBands, notes: ctx.notes, page, paragraphStyles: ps.paragraphStyles, characterStyles: ps.characterStyles, styleDefs: ps.styleDefs, styleCss, noteCss: ps.noteCss, ...fontDefaults };

@@ -181,6 +181,8 @@ export interface Capabilities {
   images: boolean;
   /** Inserting and editing shapes and text boxes; "edit" edits existing shapes only. */
   shapes?: boolean | "edit";
+  /** The form fields / content controls Insert > Forms can add (filling read ones needs none). */
+  formFields?: ("checkbox" | "dropdown" | "combo" | "text" | "date")[];
   /** Inserting new tables (existing tables are always editable when present). */
   tables: boolean;
   headerFooter: boolean;

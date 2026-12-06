@@ -254,7 +254,8 @@ describe("doc write -> read round trip", () => {
     const raw = new Uint8Array([total & 0xff, total >> 8, 0, 0, 0x44, 0, ...new Array(62).fill(0), ...ff]);
     const span = `<span class="doc-formfield" data-ff-kind="FORMDROPDOWN" data-ff="${btoa(String.fromCharCode(...raw))}" contenteditable="false">riri</span>`;
     const html = docToHtml(htmlToDoc(`<p>Duck: ${span}</p>`));
-    expect(html).toMatch(/<span class="doc-formfield" data-ff-kind="FORMDROPDOWN" data-ff="[^"]+" contenteditable="false">riri<\/span>/);
+    // Read back as a form field the editor fills in; older markup still saves.
+    expect(html).toMatch(/<span class="rdoc-field" contenteditable="false" data-field="dropdown" data-field-name="Drop" data-field-options="\[&quot;fifi&quot;,&quot;riri&quot;\]" data-field-value="riri" data-ff="[^"]+">riri<\/span>/);
   });
 
   it("preserves table cell shading (sprmTDefTableShd)", () => {

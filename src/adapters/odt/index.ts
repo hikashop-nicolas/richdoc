@@ -91,6 +91,7 @@ export function createOdtAdapter(bytes: Uint8Array, preunzipped?: Record<string,
     shapes: odtShapeHooks(() => (unzipped ??= preunzipped ?? unzipSync(original))),
     capabilities: {
       shapes: true,
+      formFields: ["checkbox", "dropdown", "combo", "text", "date"],
       floatsFromParagraph: true,
       comments: true,
       commentReplies: false,

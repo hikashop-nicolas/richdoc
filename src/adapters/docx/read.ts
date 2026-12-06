@@ -15,6 +15,7 @@ import { readDocDefaults, readThemeColors, readThemeFonts, rFontsLatin, themeCol
 import { shapeHtml } from "./shapes";
 import { findSmartArtDrawing, smartArtSvg } from "./smartart";
 import { chartHtml } from "./charts";
+import { EMPTY_TEXT, fieldHtml } from "../../core/feature/form-fields";
 import type { ThemeFonts } from "./fonts";
 
 // The theme fonts of the document being read, so run and style fonts given as a theme
@@ -1038,7 +1039,7 @@ function inlineToHtml(p: Element, ctx: RenderCtx): string {
       continue;
     }
     if (el.tagName === "w:r" && fldCharType(el) === "begin") {
-      field = { depth: 1, phase: "instr", instr: "", result: "", raw: inlinePassthrough(el) };
+      field = { depth: 1, phase: "instr", instr: "", result: "", raw: inlinePassthrough(el), begin: el };
       continue;
     }
     if (el.tagName === "w:commentRangeStart") {
@@ -1085,6 +1086,8 @@ function inlineToHtml(p: Element, ctx: RenderCtx): string {
       else if (seq) html += seqFieldHtml(seq, el.textContent ?? "");
       else if (info) html += infoFieldHtml(info, el.textContent ?? "");
       else html += inlinePassthrough(el); // an unmodeled simple field stays as-is
+    } else if (el.tagName === "w:sdt" && sdtFieldHtml(el)) {
+      html += sdtFieldHtml(el);
     } else if (el.tagName === "w:hyperlink") {
       const id = el.getAttributeNS(R, "id") ?? el.getAttribute("r:id") ?? "";
       const anchor = el.getAttribute("w:anchor"); // an internal link to a bookmark
@@ -1412,9 +1415,11 @@ function instrTextOf(run: Element): string {
 }
 // State for a complex field (fldChar begin ... instr ... separate ... result ... end). `raw` is the
 // per-run passthrough used verbatim when the field is not one we model; `result` is the cached text.
-interface FieldState { depth: number; phase: "instr" | "result"; instr: string; result: string; raw: string }
+interface FieldState { depth: number; phase: "instr" | "result"; instr: string; result: string; raw: string; begin?: Element }
 // Turn a finished complex field into a cross-ref / caption seq element, or its verbatim passthrough.
 function finishField(field: FieldState): string {
+  const form = legacyFormField(field);
+  if (form) return form;
   const ref = parseRefInstr(field.instr);
   if (ref) return xrefHtml(ref.name, ref.fmt, field.result);
   const seq = parseSeqInstr(field.instr);
@@ -1423,6 +1428,67 @@ function finishField(field: FieldState): string {
   if (info) return infoFieldHtml(info, field.result);
   return field.raw; // TOC / unknown: keep the original runs
 }
+// --- form fields ---------------------------------------------------------------------------
+// A legacy form field (FORMTEXT / FORMCHECKBOX / FORMDROPDOWN with its w:ffData) and an inline
+// content control (checkbox, dropdown, combo box, date, plain text) read as the editor's form
+// fields. Their source XML rides along (data-docx-ff / data-docx-sdt), as does their run look.
+const W14 = "http://schemas.microsoft.com/office/word/2010/wordml";
+const lkid = (el: Element | undefined | null, name: string) => (el ? Array.from(el.children).find((c) => c.localName === name) : undefined);
+const lkids = (el: Element | undefined | null, name: string) => (el ? Array.from(el.children).filter((c) => c.localName === name) : []);
+const wval = (el: Element | undefined) => el?.getAttribute("w:val") ?? el?.getAttributeNS(W14, "val") ?? el?.getAttribute("w14:val") ?? null;
+const onOff = (el: Element | undefined) => !!el && !/^(0|false|off)$/i.test(wval(el) ?? "1");
+const xmlAttr = (name: string, el: Element, extra: Record<string, string> = {}) => {
+  const clone = el.cloneNode(true) as Element;
+  for (const [k, v] of Object.entries({ ...NS_DECLS, ...extra })) { try { clone.setAttributeNS(XMLNS, k, v); } catch { /* present */ } }
+  return ` ${name}="${escapeAttr(new XMLSerializer().serializeToString(clone))}"`;
+};
+const rprAttr = (run: Element | undefined) => { const rPr = lkid(run, "rPr"); return rPr ? xmlAttr("data-docx-rpr", rPr) : ""; };
+
+function legacyFormField(field: FieldState): string | null {
+  const k = /^\s*FORM(TEXT|CHECKBOX|DROPDOWN)\b/i.exec(field.instr)?.[1]?.toUpperCase();
+  const ff = field.begin?.getElementsByTagName("w:ffData")[0];
+  if (!k || !ff) return null;
+  const name = wval(lkid(ff, "name")) ?? "";
+  const extra = xmlAttr("data-docx-ff", ff) + rprAttr(field.begin);
+  const cb = lkid(ff, "checkBox"), dd = lkid(ff, "ddList"), ti = lkid(ff, "textInput");
+  if (k === "CHECKBOX" && cb) {
+    const def = onOff(lkid(cb, "default"));
+    return fieldHtml({ kind: "checkbox", name, checked: lkid(cb, "checked") ? onOff(lkid(cb, "checked")) : def, def: def ? "1" : "" }, extra);
+  }
+  if (k === "DROPDOWN" && dd) {
+    const options = lkids(dd, "listEntry").map((e) => wval(e) ?? "");
+    const at = Number(wval(lkid(dd, "result")) ?? wval(lkid(dd, "default")) ?? 0) || 0;
+    return fieldHtml({ kind: "dropdown", name, options, value: options[at] ?? options[0] ?? "" }, extra);
+  }
+  if (k !== "TEXT") return null;
+  const type = wval(lkid(ti, "type")) ?? "regular";
+  if (type === "date") return fieldHtml({ kind: "date", name, value: field.result, format: wval(lkid(ti, "format")) ?? "" }, extra);
+  return fieldHtml({ kind: "text", name, def: wval(lkid(ti, "default")) ?? "" }, extra, escapeHtml(field.result || EMPTY_TEXT));
+}
+
+/** An inline content control the editor fills in, or "" for any other (kept as it was). */
+function sdtFieldHtml(sdt: Element): string {
+  const pr = lkid(sdt, "sdtPr"), content = lkid(sdt, "sdtContent");
+  if (!pr || !content || lkids(content, "p").length || lkids(content, "tbl").length) return "";
+  const name = wval(lkid(pr, "alias")) ?? wval(lkid(pr, "tag")) ?? "";
+  const text = Array.from(content.getElementsByTagName("w:t")).map((t) => t.textContent ?? "").join("");
+  const run = content.getElementsByTagName("w:r")[0];
+  let extra = xmlAttr("data-docx-sdt", pr, { "xmlns:w14": W14 }) + rprAttr(run);
+  if (lkid(pr, "showingPlcHdr")) extra += ` data-docx-plc="${escapeAttr(text)}"`;
+  const cb = lkid(pr, "checkbox"), dd = lkid(pr, "dropDownList"), combo = lkid(pr, "comboBox"), date = lkid(pr, "date");
+  if (cb && cb.namespaceURI === W14) return fieldHtml({ kind: "checkbox", name, checked: onOff(lkid(cb, "checked")) }, extra);
+  if (dd || combo) {
+    const options = lkids(dd ?? combo, "listItem").map((li) => li.getAttribute("w:displayText") ?? li.getAttribute("w:value") ?? "");
+    return fieldHtml({ kind: dd ? "dropdown" : "combo", name, options, value: text }, extra);
+  }
+  if (date) {
+    const full = date.getAttribute("w:fullDate") ?? "";
+    return fieldHtml({ kind: "date", name, value: text, format: wval(lkid(date, "dateFormat")) ?? "", date: full.slice(0, 10) }, extra);
+  }
+  if (lkid(pr, "text")) return fieldHtml({ kind: "text", name }, extra, escapeHtml(text));
+  return "";
+}
+
 // A caption auto-number field; the engine renumbers each sequence on reflow.
 function seqFieldHtml(id: string, cached: string): string {
   return `<span class="docx-field docx-field-seq" data-field="seq" data-seq="${escapeAttr(id)}" contenteditable="false">${escapeHtml(cached)}</span>`;

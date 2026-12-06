@@ -1,7 +1,8 @@
 import { readCfb, readCfbStorage, type CfbInput } from "./cfb";
 import { parseFib, parsePieceTable, readPieceText, FC, type Piece } from "./fib";
 import { ListNumberer, parseDocLists, type DocLists, type ListLabel } from "./lists";
-import { parseFormField } from "./formfield";
+import { ffState, parseFormField, textType, type FormField } from "./formfield";
+import { EMPTY_TEXT, fieldHtml } from "../../core/feature/form-fields";
 import { mtefToMathml } from "./mtef";
 import { docShapeSvg } from "./shapes";
 import { bytesToBase64 } from "../../core/util";
@@ -1874,14 +1875,25 @@ function buildHtml(
   let suppressResult = false; // skip the field result text (a live field span replaces it)
   let tocLead = "";
   let instrPicCp = -1;
-  // A dropdown / checkbox form field: its shown state, with its data kept for the writer.
-  const formField = (): boolean => {
-    const k = /^\s*(FORMDROPDOWN|FORMCHECKBOX)\b/i.exec(instr)?.[1]?.toUpperCase();
+  // A legacy form field: shown and filled as a form field, with its data kept for the writer. A
+  // text field's result is read as its typed text (ffText marks where it starts).
+  let ffText = null as { ff: FormField; at: number } | null;
+  const ffHtml = (f: FormField, resultHtml = ""): string => {
+    const extra = `data-ff="${bytesToBase64(f.raw)}"`, ff = f.ff;
+    if (f.kind === "checkbox") return fieldHtml({ kind: "checkbox", name: ff.name, checked: !!ffState(ff), def: ff.def ? "1" : "" }, extra);
+    if (f.kind === "dropdown") return fieldHtml({ kind: "dropdown", name: ff.name, options: ff.entries, value: f.display }, extra);
+    const plain = resultHtml.replace(/<[^>]+>/g, "").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&amp;/g, "&");
+    if (textType(ff) === 2) return fieldHtml({ kind: "date", name: ff.name, value: plain, format: ff.format }, extra);
+    return fieldHtml({ kind: "text", name: ff.name, def: ff.textDef }, extra, resultHtml || EMPTY_TEXT);
+  };
+  const formField = (atSep = false): boolean => {
+    const k = /^\s*(FORMDROPDOWN|FORMCHECKBOX|FORMTEXT)\b/i.exec(instr)?.[1]?.toUpperCase();
     if (!k || instrPicCp < 0) return false;
     const off = lookup(charSpans, cpToFc(instrPicCp))?.picOffset;
     const ff = off != null ? parseFormField(dataStream, off) : null;
     if (!ff) return false;
-    runHtml += `<span class="doc-formfield" data-ff-kind="${k}" data-ff="${bytesToBase64(ff.raw)}" contenteditable="false">${esc(ff.display)}</span>`;
+    if (ff.kind === "text" && atSep) { ffText = { ff, at: runHtml.length }; return true; }
+    runHtml += ffHtml(ff);
     return true;
   };
   let pendingToc = false; // inside a TOC field's result (emit an empty toc div; engine rebuilds it)
@@ -2117,8 +2129,8 @@ function buildHtml(
       if (sepProps?.ole && sepProps.picOffset !== undefined && /^\s*EMBED\b/i.test(instr)) {
         pendingOle = { instr, id: sepProps.picOffset >>> 0, pics: [] };
         suppressResult = true;
-      } else if (formField()) {
-        suppressResult = true; // its result is only placeholder spaces
+      } else if (formField(true)) {
+        suppressResult = !ffText; // a checkbox's or dropdown's result is only placeholder spaces
       } else if (url) {
         runHtml += `<a href="${esc(url).replace(/"/g, "&quot;")}">`;
         anchorOpen = true;
@@ -2182,7 +2194,11 @@ function buildHtml(
         continue;
       }
       flushRun();
-      if (anchorOpen) { runHtml += "</a>"; anchorOpen = false; }
+      if (ffText && !inInstr) {
+        const inner = runHtml.slice(ffText.at);
+        runHtml = runHtml.slice(0, ffText.at) + ffHtml(ffText.ff, inner);
+        ffText = null;
+      } else if (anchorOpen) { runHtml += "</a>"; anchorOpen = false; }
       else if (inInstr && formField()) { /* shown from its data */ }
       else if (inInstr) {
         // A field with no separator (e.g. ruby, stored as an EQ field with no result).
