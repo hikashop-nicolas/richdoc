@@ -10,6 +10,7 @@ import type { BlockBorderSide } from "../../core/util";
 import type { NewStyle, Note, PageBorder, PageGeometry } from "../../core/types";
 import { NS, fmtKey, FMT0, ODF_ALIGN, importPassthrough, IMG_MIME, equivalentStyleName, odtTableRows } from "./shared";
 import type { Fmt } from "./shared";
+import { isStyledTree, treeLevels, type LevelSpec } from "../../core/liststyle";
 import { applyFrameLayout } from "./image-layout";
 
 const pxToCm = (px: number): string => `${Math.round((px / (96 / 2.54)) * 1000) / 1000}cm`;
@@ -640,6 +641,46 @@ function htmlInlineToOdf(node: Node, parent: Element, f: Fmt, ctx: OdfCtx, rprSt
   }
 }
 
+const ODF_NUM: Record<string, string> = { decimal: "1", lowerLetter: "a", upperLetter: "A", lowerRoman: "i", upperRoman: "I" };
+let odtStyledListSeq = 0;
+/** A list style from a styled list's levels: a number level shows its prefix, the counters of
+    the levels its label names (text:display-levels) and its suffix; a bullet level its glyph. */
+function styledListStyle(ctx: OdfCtx, levels: LevelSpec[], start: number): string {
+  const ls = ctx.doc.createElementNS(NS.text, "text:list-style");
+  const name = `OT_LS${++odtStyledListSeq}`;
+  ls.setAttributeNS(NS.style, "style:name", name);
+  for (let l = 1; l <= 10; l++) {
+    const spec = levels[Math.min(l - 1, levels.length - 1)]!;
+    const bullet = spec.fmt === "bullet";
+    const lvl = ctx.doc.createElementNS(NS.text, bullet ? "text:list-level-style-bullet" : "text:list-level-style-number");
+    lvl.setAttributeNS(NS.text, "text:level", String(l));
+    if (bullet) lvl.setAttributeNS(NS.text, "text:bullet-char", spec.text || "•");
+    else {
+      const marks = [...spec.text.matchAll(/%[1-9]/g)];
+      const first = marks[0]?.index ?? 0;
+      const last = marks.length ? marks[marks.length - 1]!.index! + 2 : 0;
+      lvl.setAttributeNS(NS.style, "style:num-format", ODF_NUM[spec.fmt] ?? "1");
+      if (spec.text.slice(0, first)) lvl.setAttributeNS(NS.style, "style:num-prefix", spec.text.slice(0, first));
+      if (spec.text.slice(last)) lvl.setAttributeNS(NS.style, "style:num-suffix", spec.text.slice(last));
+      if (marks.length > 1) lvl.setAttributeNS(NS.text, "text:display-levels", String(marks.length));
+      if (l === 1 && start > 1) lvl.setAttributeNS(NS.text, "text:start-value", String(start));
+    }
+    const lp = ctx.doc.createElementNS(NS.style, "style:list-level-properties");
+    lp.setAttributeNS(NS.text, "text:list-level-position-and-space-mode", "label-alignment");
+    const la = ctx.doc.createElementNS(NS.style, "style:list-level-label-alignment");
+    la.setAttributeNS(NS.text, "text:label-followed-by", "listtab");
+    la.setAttributeNS(NS.fo, "fo:margin-left", `${l * 0.635}cm`);
+    la.setAttributeNS(NS.fo, "fo:text-indent", "-0.635cm");
+    lp.appendChild(la);
+    lvl.appendChild(lp);
+    ls.appendChild(lvl);
+  }
+  const reused = equivalentStyleName(ctx.auto, ls);
+  if (reused) return reused;
+  ctx.auto.appendChild(ls);
+  return name;
+}
+
 /** A 10-level list style, all-number or all-bullet, cached on the context. Each text:list
     element carries the style matching its own tag, so nesting ol/ul in any order round-trips. */
 function listStyleFor(ctx: OdfCtx, ordered: boolean, start = 1): string {
@@ -679,11 +720,13 @@ function listStyleFor(ctx: OdfCtx, ordered: boolean, start = 1): string {
   return name;
 }
 
-function htmlListToOdf(el: HTMLElement, ctx: OdfCtx): Element {
+function htmlListToOdf(el: HTMLElement, ctx: OdfCtx, styled?: string): Element {
   const ordered = el.tagName.toLowerCase() === "ol";
   const start = ordered ? Math.max(1, parseInt(el.getAttribute("start") || "1", 10) || 1) : 1;
   const list = ctx.doc.createElementNS(NS.text, "text:list");
-  list.setAttributeNS(NS.text, "text:style-name", listStyleFor(ctx, ordered, start));
+  // A list styled in the editor: one list style from its levels, for the list and its sublists.
+  if (styled === undefined && isStyledTree(el)) styled = styledListStyle(ctx, treeLevels(el), start);
+  list.setAttributeNS(NS.text, "text:style-name", styled ?? listStyleFor(ctx, ordered, start));
   for (const li of Array.from(el.children)) {
     if (li.tagName.toLowerCase() !== "li") continue;
     const item = ctx.doc.createElementNS(NS.text, "text:list-item");
@@ -692,7 +735,7 @@ function htmlListToOdf(el: HTMLElement, ctx: OdfCtx): Element {
     item.appendChild(p);
     for (const nested of Array.from(li.children)) {
       const nt = nested.tagName.toLowerCase();
-      if (nt === "ul" || nt === "ol") item.appendChild(htmlListToOdf(nested as HTMLElement, ctx));
+      if (nt === "ul" || nt === "ol") item.appendChild(htmlListToOdf(nested as HTMLElement, ctx, styled));
     }
     list.appendChild(item);
   }

@@ -19,10 +19,12 @@ export interface ShortcutDeps {
   insertLink: () => void;
   insertFurigana: () => void;
   insertSectionBreak: (() => void) | null;
+  /** Demote (1) or promote (-1) a list item, as the indent buttons do. */
+  listIndent: (li: HTMLElement, dir: 1 | -1) => void;
 }
 
 export function setupShortcuts(deps: ShortcutDeps) {
-  const { wrap, inEditingHost, caps, getActiveEl, exec, beginFormatChange, styleSel, selectedBlocks, mark, syncToolbarState, insertLink, insertFurigana, insertSectionBreak } = deps;
+  const { wrap, inEditingHost, caps, getActiveEl, exec, beginFormatChange, styleSel, selectedBlocks, mark, syncToolbarState, insertLink, insertFurigana, insertSectionBreak, listIndent } = deps;
 
   const applyBlockTag = (tag: string) => {
     getActiveEl().focus();
@@ -99,9 +101,31 @@ export function setupShortcuts(deps: ShortcutDeps) {
     sel.addRange(range);
     mark();
   };
+  // The list item whose start the caret is at (a collapsed caret before any of its text).
+  const itemAtStart = (): HTMLElement | null => {
+    const sel = window.getSelection();
+    const range = sel && sel.rangeCount ? sel.getRangeAt(0) : null;
+    if (!range || !range.collapsed) return null;
+    const c = range.startContainer;
+    const li = (c.nodeType === 1 ? (c as Element) : c.parentElement)?.closest("li") as HTMLElement | null;
+    if (!li) return null;
+    const before = document.createRange();
+    before.setStart(li, 0);
+    before.setEnd(range.startContainer, range.startOffset);
+    return before.toString().replace(/\u200b/g, "") === "" ? li : null;
+  };
   const onTab = (e: KeyboardEvent) => {
     if (e.key !== "Tab" || e.metaKey || e.ctrlKey || e.altKey) return;
     if (!inEditingHost(e.target as HTMLElement | null)) return;
+    // Tab / Shift+Tab at the start of a list item demotes / promotes it, as in Word.
+    const li = itemAtStart();
+    if (li) {
+      e.preventDefault();
+      listIndent(li, e.shiftKey ? -1 : 1);
+      mark();
+      syncToolbarState();
+      return;
+    }
     if (e.shiftKey) {
       const sel = window.getSelection();
       const range = sel && sel.rangeCount ? sel.getRangeAt(0) : null;

@@ -484,6 +484,12 @@ const dict: Dict = {
   tableVBottom: "Align bottom",
   tableHeaderRow: "Repeat as header row",
   tableBorders: "Cell borders",
+  // List menu.
+  listMenu: "List styles and numbering",
+  listBullets: "Bullets",
+  listNumbers: "Numbers",
+  listMultilevel: "Multilevel",
+  listStartAtLabel: "Start at",
 };
 
 export default dict;

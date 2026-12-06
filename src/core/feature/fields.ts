@@ -4,6 +4,7 @@
 // editable body; the only outward effect is asking for one more reflow when a TOC's height changed.
 import { t } from "../i18n";
 import { renumberLists } from "../listnum";
+import { labelStyledLists } from "../liststyle";
 
 export interface FieldsDeps {
   doc: HTMLElement; // the editable body
@@ -51,6 +52,7 @@ export function setupFields(deps: FieldsDeps) {
     // or a pageless view) so the division never yields Infinity in a page number.
     const pageAt = (el: HTMLElement) => (pageStep > 0 ? Math.max(1, Math.floor(el.offsetTop / pageStep) + 1) : 1);
     renumberLists(doc); // list items read from a file show their live number
+    labelStyledLists(doc); // and lists styled in the editor their chosen labels
     for (const f of Array.from(doc.querySelectorAll<HTMLElement>('.docx-field[data-field="NUMPAGES"]'))) f.textContent = String(cardCount);
     for (const f of Array.from(doc.querySelectorAll<HTMLElement>('.docx-field[data-field="PAGE"]')))
       f.textContent = formatPage(vertical ? 1 : pageAt(f));

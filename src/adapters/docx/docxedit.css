@@ -150,6 +150,22 @@
 .docxedit-shape-gallery-item { display: grid; place-items: center; height: 30px; padding: 0; border: 0; border-radius: 5px; background: transparent; color: var(--rdoc-canvas, #e6e8ec); cursor: pointer; }
 .docxedit-shape-gallery-item:hover, .docxedit-shape-gallery-item:focus-visible { background: var(--rdoc-btn, #3a3f47); outline: none; }
 .docxedit-shape-gallery-item:focus-visible { box-shadow: 0 0 0 2px var(--rdoc-accent, #6e7bff); }
+/* The list menu: bullet, number and multilevel styles as swatches, then the numbering items. */
+.docxedit-menu.docxedit-list-menu { width: min(264px, calc(100vw - 24px)); max-height: min(70vh, 520px); overflow-y: auto; }
+.docxedit-list-head { font: 600 11px/1 system-ui, sans-serif; letter-spacing: .02em; color: var(--rdoc-canvas, #e6e8ec); opacity: .7; padding: 8px 6px 4px; }
+.docxedit-list-grid { display: grid; grid-template-columns: repeat(6, 1fr); gap: 2px; }
+.docxedit-list-grid.is-multi { grid-template-columns: repeat(2, 1fr); }
+.docxedit-list-swatch { font: 14px/1 system-ui, sans-serif; height: 32px; padding: 0 4px; border: 1px solid transparent; border-radius: 5px; background: transparent; color: var(--rdoc-canvas, #e6e8ec); cursor: pointer; white-space: nowrap; }
+.docxedit-list-grid.is-multi .docxedit-list-swatch { font-size: 12px; }
+.docxedit-list-swatch:hover, .docxedit-list-swatch:focus-visible { background: var(--rdoc-btn, #3a3f47); outline: none; }
+.docxedit-list-swatch:focus-visible, .docxedit-menu-item:focus-visible { box-shadow: 0 0 0 2px var(--rdoc-accent, #6e7bff); outline: none; }
+.docxedit-list-start { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 4px 10px; font: 13px/1 system-ui, sans-serif; color: var(--rdoc-canvas, #e6e8ec); }
+.docxedit-list-start input { width: 64px; font: inherit; padding: 4px 6px; border-radius: 4px; border: 1px solid var(--rdoc-btn-border, #4a4f57); background: var(--rdoc-btn, #3a3f47); color: inherit; }
+@media (pointer: coarse) {
+  .docxedit-list-swatch { height: 40px; font-size: 16px; }
+  .docxedit-list-menu .docxedit-menu-item { padding: 11px 12px; font-size: 15px; }
+  .docxedit-list-start input { height: 36px; }
+}
 .docxedit-menu-sep { height: 1px; margin: 4px 2px; background: var(--rdoc-btn-border, #4a4f57); }
 /* New-style dialog */
 .docxedit-dialog-overlay { position: fixed; inset: 0; z-index: 1000; display: flex; align-items: center; justify-content: center; background: rgba(0,0,0,.45); }
