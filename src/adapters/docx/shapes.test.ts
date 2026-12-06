@@ -255,3 +255,12 @@ describe("editing shapes and text boxes", () => {
     });
   });
 });
+
+describe("drawn outline view", () => {
+  it("gives a flat line a view with height, taking in the stroke's overhang", async () => {
+    const { geomSvg } = await import("./shapes");
+    const spPr = new DOMParser().parseFromString('<wps:spPr xmlns:wps="w" xmlns:a="a"><a:prstGeom prst="line"><a:avLst/></a:prstGeom></wps:spPr>', "application/xml").documentElement;
+    const svg = geomSvg(spPr, 150, 0, { line: "000000", lineW: 2 })!;
+    expect(svg).toContain('viewBox="-2 -2 154 4"');
+  });
+});

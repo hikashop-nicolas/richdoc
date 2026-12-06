@@ -149,7 +149,8 @@ export function geomSvg(spPr: Element | undefined, w: number, h: number, look: L
   const fh = xfrm?.getAttribute("flipH") === "1" || xfrm?.getAttribute("flipH") === "true";
   const fv = xfrm?.getAttribute("flipV") === "1" || xfrm?.getAttribute("flipV") === "true";
   const flip = fh || fv ? ` transform="translate(${fh ? r2(w) : 0},${fv ? r2(h) : 0}) scale(${fh ? -1 : 1},${fv ? -1 : 1})"` : "";
-  return `<svg class="rdoc-shape-geom" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${r2(w)} ${r2(h)}" preserveAspectRatio="none" aria-hidden="true" style="left:${-bw}px;top:${-bw}px;width:calc(100% + ${2 * bw}px);height:calc(100% + ${2 * bw}px)" stroke-linejoin="round"><g${flip}>${body}</g></svg>`;
+  // The view takes in the stroke's overhang, as the element does: a flat line keeps a height.
+  return `<svg class="rdoc-shape-geom" xmlns="http://www.w3.org/2000/svg" viewBox="${r2(-bw)} ${r2(-bw)} ${r2(w + 2 * bw)} ${r2(h + 2 * bw)}" preserveAspectRatio="none" aria-hidden="true" style="left:${-bw}px;top:${-bw}px;width:calc(100% + ${2 * bw}px);height:calc(100% + ${2 * bw}px)" stroke-linejoin="round"><g${flip}>${body}</g></svg>`;
 }
 const r2 = (n: number) => String(Math.round(n * 100) / 100);
 
