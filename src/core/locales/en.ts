@@ -195,6 +195,8 @@ const dict: Dict = {
   caption: "Caption",
   imageOptions: "Image options",
   replacePicture: "Replace picture",
+  smallCaps: "Small caps",
+  allCaps: "All caps",
   resetPictureSize: "Reset size",
   captionPrompt: "Caption text:",
   addCaption: "Add / edit caption",

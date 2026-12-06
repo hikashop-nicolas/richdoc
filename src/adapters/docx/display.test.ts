@@ -52,11 +52,11 @@ describe("docx run properties shown from the preserved rPr", () => {
   const run = (rPr: string, t = "x") => `<w:p><w:r><w:rPr>${rPr}</w:rPr><w:t>${t}</w:t></w:r></w:p>`;
   it("shows caps, small caps, double strike, hidden text, spacing and underline styles", () => {
     const { body } = docxToParts(docx(run('<w:caps/><w:spacing w:val="40"/>') + run("<w:smallCaps/><w:dstrike/>") + run("<w:vanish/>") + run('<w:u w:val="double"/>') + run('<w:caps w:val="0"/>')));
-    expect(body).toMatch(/class="docx-caps" style="letter-spacing:2pt"/);
-    expect(body).toContain('class="docx-smallcaps docx-dstrike"');
+    expect(body).toMatch(/style="letter-spacing:2pt"><span style="text-transform:uppercase">x/);
+    expect(body).toMatch(/class="docx-dstrike"><span style="font-variant:small-caps">x/);
     expect(body).toContain('class="docx-hidden"');
     expect(body).toMatch(/class="docx-u-double"><u>x<\/u>/);
-    expect(body).not.toMatch(/docx-caps"[^>]*><\/span>|class="docx-caps"><span|class="docx-caps">x/); // caps off: no class
+    expect(body).toContain('<span style="text-transform:none">x</span>'); // caps turned off over a style
   });
 
   it("does not let the display styles leak into the saved run", () => {

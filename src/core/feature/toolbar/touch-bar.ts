@@ -4,7 +4,7 @@
 // below it goes above that callout instead.
 import { t } from "../../i18n";
 import { colorChooser, setupPopovers } from "../popover";
-import { linkIcon } from "./icons";
+import { clearFormatIcon, linkIcon } from "./icons";
 
 export interface TouchBarDeps {
   wrap: HTMLElement;
@@ -23,7 +23,7 @@ export interface TouchBarDeps {
 const HANDLE_ROOM = 30; // below the selection: the drag handles hang about this far
 const CALLOUT_ROOM = 56; // above it: the OS copy/paste callout
 const ICONS = {
-  clear: '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M3 3h8M7 3 5 13M9.5 9.5l4 4M13.5 9.5l-4 4"/></svg>',
+  clear: clearFormatIcon,
   color: '<svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M4 12 7 3h2l3 9h-1.8l-.7-2.2H6.5L5.8 12H4zm3-3.7h2L8 5.1 7 8.3z"/></svg>',
   more: '<svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><circle cx="3.5" cy="8" r="1.4"/><circle cx="8" cy="8" r="1.4"/><circle cx="12.5" cy="8" r="1.4"/></svg>',
 };

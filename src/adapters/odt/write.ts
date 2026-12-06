@@ -40,7 +40,7 @@ function ensureAutoStyles(doc: Document, beforeTag = "office:body"): Element {
 // Modeled style:text-properties attributes, stripped from a stashed style before
 // the DOM-derived formatting is applied (so removals stick); everything else in the
 // stash survives. Underline/strike attrs are handled separately to keep flavours.
-const MODELED_TP_W = ["fo:font-weight", "style:font-weight-asian", "style:font-weight-complex", "fo:font-style", "style:font-style-asian", "style:font-style-complex", "style:text-position", "fo:color", "fo:background-color", "fo:font-family", "style:font-name", "fo:font-size", "style:font-size-asian", "style:font-size-complex"];
+const MODELED_TP_W = ["fo:font-weight", "style:font-weight-asian", "style:font-weight-complex", "fo:font-style", "style:font-style-asian", "style:font-style-complex", "style:text-position", "fo:color", "fo:background-color", "fo:font-family", "style:font-name", "fo:font-size", "style:font-size-asian", "style:font-size-complex", "fo:text-transform", "fo:font-variant"];
 const UNDERLINE_TP = ["style:text-underline-style", "style:text-underline-width", "style:text-underline-color", "style:text-underline-type", "style:text-underline-mode"];
 const STRIKE_TP = ["style:text-line-through-style", "style:text-line-through-type", "style:text-line-through-mode"];
 
@@ -104,6 +104,8 @@ function styleFor(doc: Document, auto: Element, created: Map<string, string>, f:
     tp.setAttributeNS(NS.style, "style:text-line-through-type", "single");
   }
   if (f.vertAlign) tp.setAttributeNS(NS.style, "style:text-position", f.vertAlign === "super" ? "super 58%" : "sub 58%");
+  if (f.caps) tp.setAttributeNS(NS.fo, "fo:text-transform", "uppercase");
+  if (f.smallCaps) tp.setAttributeNS(NS.fo, "fo:font-variant", "small-caps");
   if (f.color) tp.setAttributeNS(NS.fo, "fo:color", `#${f.color}`);
   if (f.bg) tp.setAttributeNS(NS.fo, "fo:background-color", `#${f.bg}`);
   if (f.font) {
@@ -636,6 +638,8 @@ function htmlInlineToOdf(node: Node, parent: Element, f: Fmt, ctx: OdfCtx, rprSt
       sizePt: hp ? hp / 2 : f.sizePt,
       eaSizePt: ptValue(el.style.getPropertyValue("--rdoc-ea-size")) ?? f.eaSizePt,
       cStyle: el.getAttribute("data-rdoc-cstyle") || f.cStyle,
+      caps: el.style.getPropertyValue("text-transform") ? el.style.getPropertyValue("text-transform").includes("uppercase") : f.caps,
+      smallCaps: el.style.getPropertyValue("font-variant") ? el.style.getPropertyValue("font-variant").includes("small-caps") : f.smallCaps,
     };
     htmlInlineToOdf(el, parent, next, ctx, stash4);
   }

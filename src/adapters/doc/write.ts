@@ -170,8 +170,9 @@ function applyInlineStyle(f: Fmt, el: Element): Fmt {
   if (/font-style:\s*italic/i.test(style)) out.i = true;
   if (/text-decoration:[^;]*underline/i.test(style)) out.u = true;
   if (/text-decoration:[^;]*line-through/i.test(style)) out.strike = true;
-  if (/text-transform:\s*uppercase/i.test(style)) out.caps = true;
-  if (/font-variant:\s*small-caps/i.test(style)) out.smallCaps = true;
+  const tt = style.match(/text-transform:\s*([\w-]+)/i), fv = style.match(/font-variant:\s*([\w-]+)/i);
+  if (tt) out.caps = tt[1]!.toLowerCase() === "uppercase"; // "none" turns off an outer setting
+  if (fv) out.smallCaps = fv[1]!.toLowerCase() === "small-caps";
   const size = style.match(/font-size:\s*([\d.]+)pt/i);
   if (size) out.sizeHalf = Math.round(parseFloat(size[1]) * 2);
   const col = style.match(/(?:^|[;\s])color:\s*([^;]+)/i);
