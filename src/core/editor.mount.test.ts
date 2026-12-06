@@ -1,4 +1,4 @@
-import { beforeAll, describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it, vi } from "vitest";
 import { strToU8, zipSync } from "fflate";
 import { createDocxEditor } from "../adapters/docx/index";
 import { createOdtEditor } from "../adapters/odt/index";
@@ -1266,5 +1266,22 @@ describe("reading mode", () => {
     expect(host.querySelector(".docxedit-fs-btn")).toBeNull();
     ed.destroy();
     host.remove();
+  });
+});
+
+describe("editor teardown", () => {
+  it("does not lay out pages once destroyed, even when the page environment is gone", () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "requestAnimationFrame", "cancelAnimationFrame"] });
+    try {
+      const host = document.createElement("div");
+      document.body.appendChild(host);
+      createDocxEditor(host, DOCX).destroy();
+      // A test environment torn down before the editor's first-layout timer fires.
+      vi.stubGlobal("document", undefined);
+      expect(() => vi.advanceTimersByTime(500)).not.toThrow();
+    } finally {
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
+    }
   });
 });
