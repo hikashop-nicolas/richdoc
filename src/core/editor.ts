@@ -278,7 +278,9 @@ export function createRichEditor(container: HTMLElement, adapter: Adapter, optio
   }
   // Footnote / endnote bodies, keyed by id. Each is an editable block placed in the notes area
   // at the bottom of the page holding its reference; editing it is the save source.
-  const noteBands = new Map<string, { el: HTMLElement; kind: "footnote" | "endnote" }>();
+  // Keyed by kind + id: footnote and endnote ids are separate sequences, so both often hold "1".
+  const noteBands = new Map<string, { el: HTMLElement; kind: "footnote" | "endnote"; id: string }>();
+  const noteKey = (kind: string, id: string) => `${kind}:${id}`;
   for (const n of parts.notes ?? []) {
     const el = document.createElement("div");
     el.className = "docxedit-note";
@@ -287,7 +289,7 @@ export function createRichEditor(container: HTMLElement, adapter: Adapter, optio
     el.innerHTML = n.html || "<p><br></p>";
     el.addEventListener("focus", () => { activeEl = el; });
     el.addEventListener("input", () => mark("note"));
-    noteBands.set(n.id, { el, kind: n.kind });
+    noteBands.set(noteKey(n.kind, n.id), { el, kind: n.kind, id: n.id });
   }
   // A band counts as empty when it has no text and no image, so an abandoned new one
   // (created by a double-click but never typed in) is dropped instead of being saved.
@@ -696,7 +698,7 @@ export function createRichEditor(container: HTMLElement, adapter: Adapter, optio
       const kind = ref.getAttribute("data-fn-kind") === "endnote" ? "endnote" : "footnote";
       const num = kind === "endnote" ? ++en : ++fn;
       ref.textContent = String(num);
-      return { ref, kind, num, id: ref.getAttribute("data-fn-id") ?? "" };
+      return { ref, kind, num, id: noteKey(kind, ref.getAttribute("data-fn-id") ?? "") };
     });
   };
   // A "N. <editable note body>" row for the notes area / a page's footnote area.
@@ -792,7 +794,7 @@ export function createRichEditor(container: HTMLElement, adapter: Adapter, optio
     nb.appendChild(p);
     nb.addEventListener("focus", () => { activeEl = nb; });
     nb.addEventListener("input", () => mark("note"));
-    noteBands.set(id, { el: nb, kind });
+    noteBands.set(noteKey(kind, id), { el: nb, kind, id });
     mark();
     reflow();
     setTimeout(() => { nb.focus(); placeCaret(nb, 0); }, 0);
@@ -2181,9 +2183,9 @@ export function createRichEditor(container: HTMLElement, adapter: Adapter, optio
       if (geometry.evenOdd && footerEven) editedParts.push({ path: parts.footerEven?.path ?? "footer:even", html: footerEven.innerHTML });
       for (const { el, path } of secBands.values()) if (!isBandEmpty(el)) editedParts.push({ path, html: el.innerHTML }); // distinct per-section bands
       // Footnote / endnote bodies still referenced in the body, in document order.
-      const refIds = new Set(Array.from(doc.querySelectorAll(".docx-fnref")).map((r) => r.getAttribute("data-fn-id")));
+      const refIds = new Set(Array.from(doc.querySelectorAll(".docx-fnref")).map((r) => noteKey(r.getAttribute("data-fn-kind") === "endnote" ? "endnote" : "footnote", r.getAttribute("data-fn-id") ?? "")));
       const notes: Note[] = [];
-      for (const [id, nb] of noteBands) if (refIds.has(id)) notes.push({ id, kind: nb.kind, html: nb.el.innerHTML });
+      for (const [key, nb] of noteBands) if (refIds.has(key)) notes.push({ id: nb.id, kind: nb.kind, html: nb.el.innerHTML });
 
       // The page-wide font/size set on the surface (a new document's default) is stored as the
       // document default, so the file opens in the font it was written in.
