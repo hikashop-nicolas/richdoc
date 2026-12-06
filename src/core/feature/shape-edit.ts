@@ -25,6 +25,7 @@ export interface ShapeEditDeps {
   hooks?: ShapeHooks;
 }
 
+const TYPE_ICON = '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" aria-hidden="true"><circle cx="5" cy="5" r="3"/><rect x="8.5" y="8.5" width="5.5" height="5.5" rx=".5"/><path d="M11.25 1.5 14 6H8.5z"/></svg>';
 const BLOCK_SEL = "[class^='docx-tb-p'], [class^='docx-tb-h'], .docx-tb-li, .docx-tb-div";
 
 /** A new shape's markup: the box (size, look) with an editable text body. */
@@ -161,8 +162,9 @@ export function setupShapeEdit(deps: ShapeEditDeps) {
   const fillBtn = colorBtn(BAR_ICONS.fill, t("shapeFill"));
   const lineBtn = colorBtn(BAR_ICONS.outline, t("shapeOutline"));
   const sizeBtn = btn(BAR_ICONS.size, t("shapeSize"));
+  const typeBtn = btn(TYPE_ICON, t("shapeType"));
   const del = btn(BAR_ICONS.trash, t("shapeDelete"));
-  bar.append(move, layoutBtn, fillBtn, lineBtn, sizeBtn, del);
+  bar.append(move, layoutBtn, typeBtn, fillBtn, lineBtn, sizeBtn, del);
   wrap.append(bar);
   const pops = setupPopovers(wrap, bar);
 
@@ -223,6 +225,37 @@ export function setupShapeEdit(deps: ShapeEditDeps) {
   sizePanel.className = "rdoc-pop-body";
   sizePanel.append(row(BAR_ICONS.width, wIn, "cm"), row(BAR_ICONS.height, hIn, "cm"), row(lock));
   pops.add(sizeBtn, t("shapeSize"), sizePanel, () => sync());
+
+  // Type: the gallery's shapes, built on first open; a pick redraws the shape as that one.
+  const typePanel = document.createElement("div");
+  typePanel.className = "rdoc-pop-body rdoc-shape-types";
+  const buildTypes = () => {
+    if (typePanel.childElementCount || !hooks?.gallery) return;
+    for (const g of hooks.gallery()) {
+      const head = document.createElement("div");
+      head.className = "docxedit-shape-gallery-head";
+      head.textContent = g.group;
+      const grid = document.createElement("div");
+      grid.className = "docxedit-shape-gallery-grid";
+      for (const it of g.items) {
+        const b = btn(it.icon, it.label, "docxedit-shape-gallery-item");
+        b.addEventListener("click", () => retype(it.id));
+        grid.appendChild(b);
+      }
+      typePanel.append(head, grid);
+    }
+  };
+  pops.add(typeBtn, t("shapeType"), typePanel, () => buildTypes());
+  const retype = (id: string) => {
+    if (!shape || !hooks?.retype) return;
+    hooks.retype(shape, id);
+    markShapeDirty(shape, "look");
+    pops.close();
+    layout();
+    mark();
+    sync();
+    place();
+  };
 
   const PX_CM = 96 / 2.54, PX_PT = 4 / 3;
   const rgbHex = (c: string): string => {
@@ -348,7 +381,7 @@ export function setupShapeEdit(deps: ShapeEditDeps) {
         for (const a of ["alignh", "relh", "relv", "x", "y"]) s.removeAttribute(`data-shape-${a}`);
       }
     },
-    wraps: () => WRAPS.map(([w]) => w),
+    wraps: (s) => hooks?.wraps?.(s) ?? WRAPS.map(([w]) => w),
   };
   const SEL = hooks?.model ? `.docx-shape, ${hooks.model.selector}` : ".docx-shape";
   const modelOf = (s: HTMLElement): ShapeModel => (hooks?.model && s.matches(hooks.model.selector) ? hooks.model : cssModel);
@@ -431,7 +464,106 @@ export function setupShapeEdit(deps: ShapeEditDeps) {
       h.style.top = `${fr!.top - wr.top + p.y * z}px`;
     });
     for (let i = pts.length; i < handleEls.length; i++) handleEls[i]!.hidden = true;
+    showResize();
   };
+
+  // Resize handles: the selected shape's corners and sides, dragged (or focused and moved with
+  // the arrow keys) to size it. A shape in the text flow grows right and down only.
+  const DIRS = ["nw", "n", "ne", "e", "se", "s", "sw", "w"] as const;
+  type Dir = (typeof DIRS)[number];
+  let rdrag: { dir: Dir; id: number; x0: number; y0: number; w0: number; h0: number; pos?: { left: number; top: number }; moved: boolean } | null = null;
+  const turned = (s: HTMLElement) => /rotate\(\s*-?[1-9]/.test(boxOf(s)?.style.transform ?? "");
+  // Its size: as laid out, else as styled (before layout).
+  const sizeOf = (s: HTMLElement) => {
+    const lk = modelOf(s).get(s), b = boxOf(s);
+    return lk ? { w: lk.w || parseFloat(b?.style.width ?? "") || 0, h: lk.h || parseFloat(b?.style.height ?? "") || 0, fixed: !!lk.fixedSize } : undefined;
+  };
+  const dirsFor = (s: HTMLElement): Dir[] => {
+    const sz = sizeOf(s);
+    if (!sz || sz.fixed || turned(s)) return [];
+    const all: Dir[] = floating(s) ? [...DIRS] : ["e", "se", "s"];
+    return sz.h < 1 ? all.filter((d) => d === "e" || d === "w") : all; // a flat line: its ends only
+  };
+  /** Size the shape from a pull of (dx, dy) on a handle, from its size (and place) at the start. */
+  const resizeBy = (s: HTMLElement, dir: Dir, dx: number, dy: number, w0: number, h0: number, pos: { left: number; top: number } | undefined, ratio: boolean) => {
+    const sx = dir.includes("e") ? 1 : dir.includes("w") ? -1 : 0, sy = dir.includes("s") ? 1 : dir.includes("n") ? -1 : 0;
+    let w = sx ? Math.max(8, w0 + sx * dx) : w0, h = sy ? Math.max(h0 < 1 ? 0 : 8, h0 + sy * dy) : h0;
+    if (ratio && sx && sy && w0 > 0 && h0 > 0) { const k = Math.max(w / w0, h / h0); w = w0 * k; h = h0 * k; }
+    const m = modelOf(s);
+    m.set(s, { ...(sx ? { w } : {}), ...(sy && h ? { h } : {}) });
+    const el = m.posEl(s);
+    if (pos && el && (sx < 0 || sy < 0)) { setShapePos(el, Math.round(pos.left + (sx < 0 ? w0 - w : 0)), Math.round(pos.top + (sy < 0 ? h0 - h : 0))); m.moved(s); }
+    layout();
+    place();
+  };
+  const resized = (s: HTMLElement, dir: Dir) => {
+    markShapeDirty(s, "look");
+    if (floating(s) && (dir.includes("n") || dir.includes("w"))) markShapeDirty(s, "pos");
+    mark();
+    sync();
+  };
+  const resizeEls = new Map<Dir, HTMLElement>();
+  const startOf = (s: HTMLElement) => {
+    const sz = sizeOf(s) ?? { w: 0, h: 0 };
+    const el = floating(s) ? modelOf(s).posEl(s) : null;
+    return { w0: sz.w, h0: sz.h, pos: el ? shapePos(el) : undefined };
+  };
+  for (const dir of DIRS) {
+    const h = document.createElement("div");
+    h.className = `rdoc-shape-resize rdoc-shape-resize-${dir}`;
+    h.hidden = true;
+    h.tabIndex = 0;
+    h.setAttribute("role", "button");
+    h.title = t("shapeResize");
+    h.setAttribute("aria-label", t("shapeResize"));
+    h.addEventListener("keydown", (e) => {
+      if (!shape || !/^Arrow(Left|Right|Up|Down)$/.test(e.key)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const k = e.shiftKey ? 10 : 1;
+      const { w0, h0, pos } = startOf(shape);
+      resizeBy(shape, dir, e.key === "ArrowLeft" ? -k : e.key === "ArrowRight" ? k : 0, e.key === "ArrowUp" ? -k : e.key === "ArrowDown" ? k : 0, w0, h0, pos, false);
+      resized(shape, dir);
+    });
+    h.addEventListener("pointerdown", (e) => {
+      if (!shape || e.button !== 0) return;
+      e.preventDefault();
+      e.stopPropagation();
+      rdrag = { dir, id: e.pointerId, x0: e.clientX, y0: e.clientY, ...startOf(shape), moved: false };
+      try { h.setPointerCapture(e.pointerId); } catch { /* no pointer */ }
+    });
+    h.addEventListener("pointermove", (e) => {
+      if (!shape || !rdrag || rdrag.id !== e.pointerId) return;
+      const z = zoom();
+      rdrag.moved = true;
+      // Shift, or the size panel's lock, keeps the proportions on a corner.
+      resizeBy(shape, rdrag.dir, (e.clientX - rdrag.x0) / z, (e.clientY - rdrag.y0) / z, rdrag.w0, rdrag.h0, rdrag.pos, e.shiftKey || lock.getAttribute("aria-pressed") === "true");
+    });
+    const end = (e: PointerEvent) => {
+      if (!rdrag || rdrag.id !== e.pointerId) return;
+      const d = rdrag;
+      rdrag = null;
+      try { h.releasePointerCapture(e.pointerId); } catch { /* not captured */ }
+      if (d.moved && shape) resized(shape, d.dir);
+    };
+    h.addEventListener("pointerup", end);
+    h.addEventListener("pointercancel", end);
+    wrap.appendChild(h);
+    resizeEls.set(dir, h);
+  }
+  function showResize() {
+    const dirs = new Set(shape ? dirsFor(shape) : []);
+    const box = shape ? (shape.querySelector<HTMLElement>(":scope > .odt-shape-box, :scope > .docx-shape-box") ?? shape) : null;
+    const r = box?.getBoundingClientRect(), wr = wrap.getBoundingClientRect();
+    for (const [dir, h] of resizeEls) {
+      h.hidden = !dirs.has(dir) || !r;
+      if (h.hidden || !r) continue;
+      const x = dir.includes("w") ? r.left : dir.includes("e") ? r.right : (r.left + r.right) / 2;
+      const y = dir.includes("n") ? r.top : dir.includes("s") ? r.bottom : (r.top + r.bottom) / 2;
+      h.style.left = `${x - wr.left}px`;
+      h.style.top = `${y - wr.top}px`;
+    }
+  }
 
   const place = () => {
     showHandles();
@@ -460,6 +592,7 @@ export function setupShapeEdit(deps: ShapeEditDeps) {
     move.hidden = !floating(shape) && !wrapped(shape);
     fillBtn.disabled = lineBtn.disabled = !!lk.group && !lk.groupLook;
     sizeBtn.disabled = !!lk.fixedSize;
+    typeBtn.hidden = !hooks?.retype || !hooks.gallery || !shape.hasAttribute("data-shape-prst");
     const w = wrapOf(shape), can = new Set(m.wraps(shape));
     layoutBtn.innerHTML = WRAP_ICONS[w];
     for (const [k, b] of wrapItems) {
@@ -658,7 +791,7 @@ export function setupShapeEdit(deps: ShapeEditDeps) {
   // Clicking in a shape selects it (the bar shows while its text is edited); elsewhere deselects.
   const onDown = (e: MouseEvent) => {
     const el = e.target as HTMLElement;
-    if (bar.contains(el) || pops.contains(el) || el.closest?.(".rdoc-shape-handle")) return;
+    if (bar.contains(el) || pops.contains(el) || el.closest?.(".rdoc-shape-handle, .rdoc-shape-resize")) return;
     // A click on a shape (its frame or its text) selects it; the text keeps the caret.
     const s = el.closest?.(SEL) as HTMLElement | null;
     select(s && inRegion(s) ? s : null);
@@ -717,6 +850,7 @@ export function setupShapeEdit(deps: ShapeEditDeps) {
     drag = null;
     bar.remove();
     for (const h of handleEls) h.remove();
+    for (const h of resizeEls.values()) h.remove();
     pops.teardown();
   };
   return { insert, select, layout, teardown };

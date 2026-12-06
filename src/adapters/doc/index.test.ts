@@ -8,6 +8,15 @@ import { EQUATION_DOC_GZ_B64, HEADER_TEXTBOX_DOC_GZ_B64, SHAPE_DOC_GZ_B64, STYLE
 import { htmlToDoc } from "./write";
 import { createDocAdapter } from "./index";
 
+// The text boxes and shapes of some HTML: their source bytes, their text, whether laid out inline,
+// and the paragraph text around them.
+const boxes = (html: string) => Array.from(new DOMParser().parseFromString(html, "text/html").querySelectorAll<HTMLElement>(".docx-shape, div.docx-textbox")).map((b) => ({
+  raw: b.getAttribute("data-doc-shape") ?? undefined,
+  text: (b.querySelector(".docx-shape-body") ?? b).textContent ?? "",
+  inline: b.getAttribute("data-doc-inline") === "1",
+  para: (() => { const p = b.parentElement?.closest("p")?.cloneNode(true) as HTMLElement | undefined; p?.querySelectorAll(".docx-shape").forEach((x) => x.remove()); return p?.textContent ?? ""; })(),
+}));
+
 describe("cfb", () => {
   it("round-trips stream content (padded to regular sectors)", () => {
     // The writer keeps streams in regular sectors (padded to >= the 4096 mini cutoff), so
@@ -556,8 +565,9 @@ describe("doc write -> read round trip", () => {
     const bytes = gunzipSync(Uint8Array.from(atob(TEXTBOX_DOC_GZ_B64), (c) => c.charCodeAt(0)));
     const parts = docToParts(bytes);
     const out = htmlToDoc(parts.body, parts.page);
-    const shapes = (h: string) => [...h.matchAll(/<div class="docx-textbox" data-doc-shape="([^"]+)"><p>([^<]*)<\/p>/g)].map((m) => [atob(m[1]!).slice(4, 22), m[2]]);
+    const shapes = (h: string) => boxes(h).map((b) => [atob(b.raw!).slice(4, 22), b.text]);
     expect(shapes(parts.body).length).toBe(2);
+    expect(parts.body).toMatch(/<span class="docx-shape" contenteditable="false" data-doc-shape="[^"]+"/);
     // Same anchors, same rectangles, same text: the boxes are real text boxes again.
     expect(shapes(docToParts(out).body)).toEqual(shapes(parts.body));
     expect(parseFib(readCfb(out).get("WordDocument")!).ccpTxbx).toBeGreaterThan(0);
@@ -568,10 +578,11 @@ describe("doc write -> read round trip", () => {
     const raws = [...docToParts(bytes).body.matchAll(/data-doc-shape="([^"]+)"/g)].map((m) => Uint8Array.from(atob(m[1]!), (c) => c.charCodeAt(0)));
     const b64 = (u: Uint8Array) => btoa(String.fromCharCode(...u));
     const box = (raw: Uint8Array, text: string, extra = "") => `<div class="docx-textbox"${extra} data-doc-shape="${b64(raw)}"><p>${text}</p></div>`;
-    const shapeTexts = (h: string) => [...h.matchAll(/<div class="docx-textbox"([^>]*)><p>([^<]*)<\/p>/g)].map((m) => [/data-doc-shape/.test(m[1]!), /data-doc-inline="1"/.test(m[1]!), m[2]]);
-    // In a cell: the box stays in the cell with its shape.
+    const shapeTexts = (h: string) => boxes(h).map((b) => [!!b.raw, b.inline, b.text]);
+    // In a cell: the box stays in the cell with its shape, at the end of the paragraph before it.
     const cell = docToHtml(htmlToDoc(`<table><tr><td><p>a</p>${box(raws[0]!, "IN CELL")}</td></tr></table><p>z</p>`));
-    expect(cell).toMatch(/<td[^>]*><p>a<\/p><div class="docx-textbox" data-doc-shape="[^"]+"><p>IN CELL<\/p><\/div>/);
+    expect(cell).toMatch(/<td[^>]*>a<span class="docx-shape"[^>]*data-doc-shape="[^"]+"/);
+    expect(boxes(cell).map((b) => b.text)).toEqual(["IN CELL"]);
     // Laid out inline: still inline after a save.
     expect(shapeTexts(docToHtml(htmlToDoc(`<p>x</p>${box(raws[0]!, "INLINE", ' data-doc-inline="1"')}`)))).toEqual([[true, true, "INLINE"]]);
     // A group of two boxes: one drawing (a group container) with both stories.
@@ -617,7 +628,7 @@ describe("doc write -> read round trip", () => {
     }
     const out = writeCfb([...s].map(([name, data]) => ({ name, data: name === "WordDocument" ? wd : name === fib.tableStream ? table : data })));
     const read = docToParts(out).body;
-    expect(read).toMatch(/<div class="docx-textbox"[^>]*data-doc-inline="1"[^>]*><p>BOX<\/p>/);
+    expect(boxes(read).map((b) => [b.inline, b.text])).toEqual([[true, "BOX"]]);
     expect(read).not.toContain("<img");
   });
 
@@ -644,7 +655,7 @@ describe("doc write -> read round trip", () => {
     const raw = shapeOf(body);
     expect(raw).toBeTruthy();
     const again = docToParts(htmlToDoc(body)).body;
-    expect(again).toMatch(/^<p[^>]*><span class="doc-shape"[^>]*>(<svg.*<\/svg>)?<\/span>Shape anchor\.<\/p>/);
+    expect(again).toMatch(/^<p[^>]*><span class="docx-shape"[^>]*>.*<\/span>Shape anchor\.<\/p>/);
     // The FSPA rectangle and wrap flags (bytes 4..22) come back as stored.
     const rect = (b64: string) => atob(b64).slice(4, 22);
     expect(rect(shapeOf(again)!)).toBe(rect(raw!));
@@ -703,10 +714,8 @@ describe("doc write -> read round trip", () => {
   it("reads text boxes and places them after their anchor paragraph", () => {
     const bytes = gunzipSync(Uint8Array.from(atob(TEXTBOX_DOC_GZ_B64), (c) => c.charCodeAt(0)));
     const html = docToParts(bytes).body;
-    // Each box renders as a bordered div in document order, right after its anchor paragraph.
-    // Styling is via the .docx-textbox class in the stylesheet, not inline.
-    expect(html).toMatch(/Anchor one\.<\/p><div class="docx-textbox"[^>]*><p>Box ALPHA content\.<\/p><\/div>/);
-    expect(html).toMatch(/Anchor two\.<\/p><div class="docx-textbox"[^>]*><p>Box BETA content\.<\/p><\/div>/);
+    // Each box is a shape in its anchor paragraph, in document order, its text editable inside.
+    expect(boxes(html).map((b) => [b.para, b.text])).toEqual([["Anchor one.", "Box ALPHA content."], ["Anchor two.", "Box BETA content."]]);
     // Body text around the boxes is preserved in order.
     expect(html).toMatch(/First body line\..*Middle body line\..*Last body line\./);
   });

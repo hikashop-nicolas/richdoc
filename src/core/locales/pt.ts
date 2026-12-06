@@ -279,6 +279,8 @@ const dict: Dict = {
   shapeWidthCm: "Largura (cm)",
   shapeHeightCm: "Altura (cm)",
   shapeDelete: "Eliminar forma",
+  shapeResize: "Redimensionar forma",
+  shapeType: "Tipo de forma",
   shapeMove: "Arrastar para mover a forma",
   shapeGroupLines: "Linhas",
   shapeGroupBasic: "Formas básicas",

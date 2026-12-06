@@ -279,6 +279,8 @@ const dict: Dict = {
   shapeWidthCm: "Genişlik (cm)",
   shapeHeightCm: "Yükseklik (cm)",
   shapeDelete: "Şekli sil",
+  shapeResize: "Şekli yeniden boyutlandır",
+  shapeType: "Şekil türü",
   shapeMove: "Şekli taşımak için sürükleyin",
   shapeGroupLines: "Çizgiler",
   shapeGroupBasic: "Temel şekiller",

@@ -40,6 +40,7 @@ NS = {
     "draw": "urn:oasis:names:tc:opendocument:xmlns:drawing:1.0",
     "fo": "urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0",
     "xlink": "http://www.w3.org/1999/xlink",
+    "svg": "urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0",
 }
 Q = {k: "{%s}" % v for k, v in NS.items()}
 
@@ -169,6 +170,50 @@ def normalise_volatile(text: str) -> str:
     return DATE_RE.sub("<date>", TIME_RE.sub("<time>", text))
 
 
+SHAPE_TAGS = ("custom-shape", "rect", "ellipse", "line", "connector", "frame")
+
+
+def shapes_of(root, text) -> list:
+    """The body's drawn shapes and text boxes (not pictures), in order: their kind, size,
+    place, colours and text."""
+    graphic = {}
+    for st in root.iter(Q["style"] + "style"):
+        if st.get(Q["style"] + "family") == "graphic":
+            gp = st.find(Q["style"] + "graphic-properties")
+            graphic[st.get(Q["style"] + "name")] = dict(gp.attrib) if gp is not None else {}
+    out = []
+    for el in text.iter():
+        tag = el.tag.split("}")[-1]
+        if not el.tag.startswith(Q["draw"]) or tag not in SHAPE_TAGS:
+            continue
+        if tag == "frame" and el.find(Q["draw"] + "text-box") is None:
+            continue  # a picture, counted with the images
+        g = graphic.get(el.get(Q["draw"] + "style-name"), {})
+        geo = el.find(Q["draw"] + "enhanced-geometry")
+        kind = tag if tag != "custom-shape" else (geo.get(Q["draw"] + "type") if geo is not None else "custom")
+        e = {"kind": "text-box" if tag == "frame" else kind}
+        # A text box read as a Writer frame has a border, not a stroke, and its size takes in its width.
+        border = re.match(r"([\d.]+)(pt|in|cm|mm)\s+\S+\s+(#[0-9a-fA-F]{6})", g.get(Q["fo"] + "border", ""))
+        bw = float(border[1]) * TO_IN[border[2]] if border else 0
+        for k in ("width", "height", "x", "y", "x1", "y1", "x2", "y2"):
+            v = el.get(Q["svg"] + k)
+            if v:
+                m = LEN_RE.match(v)
+                e[k] = f"{float(m[1]) * TO_IN[m[2]] - bw:.4f}in" if bw and m and k in ("width", "height") else v
+        fill = g.get(Q["draw"] + "fill")
+        if fill and fill != "none":
+            e["fill"] = g.get(Q["draw"] + "fill-color", "")
+        if border:
+            e["stroke"] = border[3]
+        elif g.get(Q["draw"] + "stroke", "solid") != "none":
+            e["stroke"] = g.get(Q["svg"] + "stroke-color", "")
+        if g.get(Q["draw"] + "marker-end"):
+            e["markerEnd"] = "yes"
+        e["text"] = " ".join(text_of(p) for p in el.iter(Q["text"] + "p")).strip()
+        out.append(e)
+    return out
+
+
 def summarise(path: Path, content_only: bool = False) -> dict:
     root = ET.parse(path).getroot()
     styles = style_table(root)
@@ -184,7 +229,9 @@ def summarise(path: Path, content_only: bool = False) -> dict:
         # Run-level formatting actually applied inside this paragraph, as a sorted set, so
         # the comparison does not depend on how the runs happen to be split.
         runs = set()
-        for span in p.iter(Q["text"] + "span"):
+        # Not the spans of a text box anchored here: the shapes summary has its text.
+        boxed = {id(x) for d in p.iter() if d.tag.startswith(Q["draw"]) for x in d.iter(Q["text"] + "span")}
+        for span in (x for x in p.iter(Q["text"] + "span") if id(x) not in boxed):
             sp = styles.get(span.get(Q["text"] + "style-name"), {})
             for k in TEXT_PROPS + ["underline"]:
                 if sp.get(k):
@@ -237,6 +284,7 @@ def summarise(path: Path, content_only: bool = False) -> dict:
         for b in root.iter(Q["text"] + tag)
     )
     images = len(list(root.iter(Q["draw"] + "image")))
+    shapes = shapes_of(root, text)
 
     header_footer = []
     master = root.find(Q["office"] + "master-styles")
@@ -254,6 +302,7 @@ def summarise(path: Path, content_only: bool = False) -> dict:
         "notes": notes,
         "links": links,
         "images": images,
+        "shapes": shapes,
         "bookmarks": bookmarks,
         "bands": header_footer,
     }
@@ -355,7 +404,8 @@ def main() -> int:
     for out_file in sorted(corpus.glob("*")):
         if out_file.suffix not in (".docx", ".odt", ".doc"):
             continue
-        src = Path("test-corpus") / out_file.name
+        # name~variant.doc: a variant written from name.doc, judged against it.
+        src = Path("test-corpus") / (out_file.stem.split("~")[0] + out_file.suffix)
         if src.exists():
             pairs.append((src, out_file))
     if not pairs:
@@ -373,14 +423,13 @@ def main() -> int:
             for side, index in (("a", 0), ("b", 1)):
                 d = tmpd / f"{side}{suffix[1:]}"
                 d.mkdir()
-                files = [p[index] for p in pairs if p[index].suffix == suffix]
+                files = list(dict.fromkeys(p[index] for p in pairs if p[index].suffix == suffix))
                 for stem, path in to_fodt_batch(soffice, files, d).items():
                     converted[(side, suffix, stem)] = path
 
         for src, out_file in pairs:
-            key = (src.suffix, src.stem)
-            a = converted.get(("a",) + key)
-            b = converted.get(("b",) + key)
+            a = converted.get(("a", src.suffix, src.stem))
+            b = converted.get(("b", out_file.suffix, out_file.stem))
             if a is None:
                 failures.append(f"{out_file.name}: LibreOffice could not convert the ORIGINAL fixture")
                 continue
@@ -393,7 +442,13 @@ def main() -> int:
             # it does not carry the original's explicit alignment and indents; comparing
             # those would report the design of the format's support, not a defect.
             content_only = src.suffix == ".doc"
-            failures.extend(diff(out_file.name, summarise(a, content_only), summarise(b, content_only)))
+            before, after = summarise(a, content_only), summarise(b, content_only)
+            if out_file.stem.endswith("~new"):
+                # Inserted anew, a wrapped shape is placed by its alignment, not its old offset.
+                for sh in before.get("shapes", []) + after.get("shapes", []):
+                    for k in ("x", "y", "x1", "y1", "x2", "y2"):
+                        sh.pop(k, None)
+            failures.extend(diff(out_file.name, before, after))
 
     if failures:
         print(f"LibreOffice reads {len(failures)} thing(s) differently after a round trip:\n")

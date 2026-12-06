@@ -3,6 +3,8 @@ import { FC } from "./fib";
 import { docDop, docHeadingStyles, docListSource, type ListSource } from "./read";
 import { B64, b64 } from "./templates";
 import type { Note, PageGeometry } from "../../core/types";
+import { blocksFromBody } from "../docx/shapes";
+import { buildShapeRaw } from "./shape-records";
 import { defaultLevel, isStyledTree, nfcOf, treeLevels, type LevelSpec } from "../../core/liststyle";
 
 // A comment reduced to what the binary stores: an author name plus plain-text body.
@@ -44,6 +46,7 @@ interface Run {
   shape?: Uint8Array; // a drawn shape carried from the source: its FSPA + OfficeArt container
   txbx?: Para[][]; // with shape: the stories of its text boxes (one, or a group's several)
   txids?: number[]; // those stories' ids in the written file ((index + 1) << 16)
+  z?: number; // with shape: its place in the drawing order
   float?: { bytes: Uint8Array; mime: string; xTw: number; yTw: number; wTw: number; hTw: number; reserve: boolean }; // an anchored floating picture (0x08)
   formData?: Uint8Array; // a form field's data (NilPICFAndBinData), written to the Data stream
   rawPic?: Uint8Array; // a source picture's PICF, written to the Data stream as it was
@@ -246,7 +249,34 @@ function b64Bytes(s: string): Uint8Array {
 type HeadingStyle = { sizeHalf?: number; b?: boolean; i?: boolean };
 // headings: the source's Heading 1..9 styles, which heading runs and styles follow
 // listDefs: one nine-level list per list tree that needs its own (numbered or styled).
-const writeCtx: { ole: (id: number) => CfbStorage | null; used: Set<number>; headings: Map<number, HeadingStyle>; listDefs: ListDef[] } = { ole: () => null, used: new Set(), headings: new Map(), listDefs: [] };
+// colW: the text column's width in px; storyDepth > 0 inside a story that holds no text boxes;
+// reorder: a shape was brought forward or sent back, so the drawing follows the shapes' z.
+const writeCtx: { ole: (id: number) => CfbStorage | null; used: Set<number>; headings: Map<number, HeadingStyle>; listDefs: ListDef[]; colW: number; storyDepth: number; reorder: boolean } = { ole: () => null, used: new Set(), headings: new Map(), listDefs: [], colW: 624, storyDepth: 0, reorder: false };
+
+// A shape of the editor's (a carried .doc shape, or a new one): its anchor run, its text box
+// story with it. Untouched, it keeps its source bytes; edited or new, its records are rebuilt.
+function shapeRuns(el: HTMLElement, f: Fmt): Run[] {
+  const body = el.querySelector<HTMLElement>(":scope > .docx-shape-box > .docx-shape-body");
+  const hasText = !!body && writeCtx.storyDepth === 0;
+  const dirty = el.getAttribute("data-shape-dirty") ?? "";
+  const src = el.getAttribute("data-doc-shape");
+  const keep = !!src && !el.hasAttribute("data-shape-new") && !/\b(look|pos|wrap|adj)\b/.test(dirty);
+  const shape = keep ? b64Bytes(src!) : buildShapeRaw(el, { colW: writeCtx.colW }, hasText);
+  if (!shape) return [];
+  if (/\bz\b/.test(dirty)) writeCtx.reorder = true;
+  let txbx: Para[][] | undefined;
+  if (hasText) {
+    const div = document.createElement("div");
+    div.appendChild(blocksFromBody(body!));
+    writeCtx.storyDepth++;
+    try { txbx = [parseHtml(div.innerHTML)]; } finally { writeCtx.storyDepth--; }
+  }
+  const z = Number(el.getAttribute("data-shape-z")) || undefined;
+  const anchor: Run = { ...mkRun("\x08", f), special: true, shape, txbx, z };
+  // Laid out in line, as read: in a SHAPE field's result.
+  if (el.hasAttribute("data-shape-wrap") || el.getAttribute("data-doc-inline") !== "1") return [anchor];
+  return [{ ...mkRun("\x13", f), special: true, fldFlt: 95 }, mkRun(" SHAPE  \\* MERGEFORMAT ", f), { ...mkRun("\x14", f), special: true }, anchor, { ...mkRun("\x15", f), special: true }];
+}
 
 function collectRuns(node: Node, f: Fmt, runs: Run[]): void {
   for (const child of Array.from(node.childNodes)) {
@@ -294,6 +324,10 @@ function collectRuns(node: Node, f: Fmt, runs: Run[]): void {
         runs.push(mkRun(` ${kind} `, f));
         runs.push({ ...mkRun("\x01", f), special: true, formData: data });
         runs.push({ ...mkRun("\x15", f), special: true });
+        continue;
+      }
+      if (el.classList.contains("docx-shape")) {
+        runs.push(...shapeRuns(el as HTMLElement, f));
         continue;
       }
       if (el.classList.contains("doc-shape")) {
@@ -1487,7 +1521,7 @@ function txbxAnchor(div: Element, f: Fmt, stories: Para[][]): Run[] {
   return [{ ...mkRun("\x13", f), special: true, fldFlt: 95 }, mkRun(" SHAPE  \\* MERGEFORMAT ", f), { ...mkRun("\x14", f), special: true }, anchor, { ...mkRun("\x15", f), special: true }];
 }
 
-interface FloatAnchor { cp: number; float?: NonNullable<Run["float"]>; shape?: Uint8Array; txids?: number[] }
+interface FloatAnchor { cp: number; float?: NonNullable<Run["float"]>; shape?: Uint8Array; txids?: number[]; z?: number }
 
 // Point a carried shape's text boxes at their stories, in order of first appearance (a linked
 // box keeps its place in the chain); returns the shape id holding each new story id.
@@ -1663,8 +1697,10 @@ function buildFloats(anchors: FloatAnchor[], ccpText: number, delayBase: number,
     grp.bytes(escherRec(0, 0, 0xf009, (() => { const g = new Buf(); g.u32(0); g.u32(0); g.u32(0); g.u32(0); return g.done(); })()));
     grp.bytes(escherRec(0, 2, 0xf00a, (() => { const g = new Buf(); g.u32(base); g.u32(0x5); return g.done(); })()));
     spgr.bytes(escherRec(0, 0xf, 0xf004, grp.done()));
-    // One picture-frame shape per picture float; a carried shape goes in as stored.
-    shapes.forEach((sh) => {
+    // One picture-frame shape per picture float; a carried shape goes in as stored. Restacked
+    // shapes go in their z order (later on top); anchors stay in text order.
+    const order = writeCtx.reorder ? list.map((a, i) => [a.z ?? 0, i] as const).sort((p, q) => p[0] - q[0] || p[1] - q[1]).map((p) => shapes[p[1]]!) : shapes;
+    order.forEach((sh) => {
       if (sh.body) { spgr.bytes(sh.body); return; }
       const sp = new Buf();
       sp.bytes(escherRec(0x4b, 2, 0xf00a, (() => { const g = new Buf(); g.u32(sh.spid); g.u32(0xa00); return g.done(); })())); // FSP: picture frame, fHaveSpt | fHaveAnchor
@@ -1745,10 +1781,14 @@ export function htmlToDoc(bodyHtml: string, page?: PageGeometry, notes?: Note[],
   };
   writeCtx.used = new Set();
   writeCtx.headings = src ? docHeadingStyles(src) : new Map();
+  writeCtx.colW = page ? page.widthPx - page.margin.left - page.margin.right : 624;
+  writeCtx.storyDepth = 0;
+  writeCtx.reorder = false;
   writeCtx.listDefs = [];
   try {
     return writeDoc(bodyHtml, page, notes, comments, hf, opts);
   } finally {
+    writeCtx.reorder = false;
     writeCtx.ole = () => null;
     writeCtx.used = new Set();
     writeCtx.headings = new Map();
@@ -1906,7 +1946,7 @@ function writeDoc(bodyHtml: string, page?: PageGeometry, notes?: Note[], comment
       if (r.text === "\x13" || r.text === "\x14" || r.text === "\x15")
         fieldChars.push({ cp: startCp, ch: r.text.charCodeAt(0), flt: r.text === "\x13" ? (r.fldFlt ?? 0) : r.text === "\x14" ? 0xff : 0x80 });
       if (r.float) floatAnchors.push({ cp: startCp, float: r.float });
-      if (r.shape) floatAnchors.push({ cp: startCp, shape: r.shape, txids: r.txids });
+      if (r.shape) floatAnchors.push({ cp: startCp, shape: r.shape, txids: r.txids, z: r.z });
       for (const ch of r.text) chars.push(ch.codePointAt(0)!);
       charRuns.push({ fcStart: fcAt(startCp), fcEnd: fcAt(chars.length), grpprl: chpxGrpprl(r, fontTable.ftc, rmIbst) });
     }
