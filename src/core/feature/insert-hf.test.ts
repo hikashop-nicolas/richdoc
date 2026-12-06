@@ -4,6 +4,7 @@ import { createDocxAdapter, createDocxEditor } from "../../adapters/docx/index";
 import { createOdtAdapter, createOdtEditor } from "../../adapters/odt/index";
 import { createDocAdapter, createDocEditor, htmlToDoc } from "../../adapters/doc/index";
 import type { RichDoc } from "../types";
+import { readFileSync } from "node:fs";
 
 beforeAll(() => {
   const g = globalThis as unknown as { ResizeObserver?: unknown };
@@ -110,6 +111,39 @@ describe("Insert menu", () => {
       m.done();
     });
   }
+});
+
+describe("Insert menu on a phone", () => {
+  it("wraps long labels instead of cutting them on coarse pointers", () => {
+    const css = readFileSync("src/adapters/docx/docxedit.css", "utf8");
+    const coarse = css.match(/@media \(pointer: coarse\) \{[^\n]*\.docxedit-insert-item \{[^}]*\}/g)?.join("") ?? "";
+    expect(coarse).toMatch(/white-space: normal/);
+  });
+});
+
+describe("Insert menu in the overflow panel", () => {
+  it("closes the panel after an entry that opens nothing below it", () => {
+    const m = mount(FORMATS[0]);
+    const ov = m.host.querySelector<HTMLElement>(".docxedit-tb-overflow")!;
+    ov.appendChild(m.insertBtn);
+    ov.hidden = false;
+    m.caretInBody();
+    m.insertBtn.click();
+    m.entry("Shape")!.click();
+    expect(ov.hidden, "kept open for the shape panel").toBe(false);
+    m.caretInBody();
+    m.insertBtn.click();
+    m.entry("Horizontal line")!.click();
+    expect(ov.hidden).toBe(true);
+    m.done();
+  });
+});
+
+describe("header/footer bar position", () => {
+  it("is placed in wrap coordinates, so it is positioned in the wrap and not the viewport", () => {
+    const css = readFileSync("src/adapters/docx/docxedit.css", "utf8");
+    expect(css).toMatch(/\.docxedit-hfbar \{[^}]*position: absolute/);
+  });
 });
 
 describe("Insert menu shapes", () => {

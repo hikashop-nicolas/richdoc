@@ -173,7 +173,7 @@
 .docxedit-insert-item { display: flex; align-items: center; gap: 8px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .docxedit-insert-icon { display: inline-grid; place-items: center; width: 16px; flex: none; opacity: .85; }
 .docxedit-insert-item:focus-visible { box-shadow: 0 0 0 2px var(--rdoc-accent, #6e7bff); outline: none; }
-@media (pointer: coarse) { .docxedit-insert-menu .docxedit-insert-item { padding: 11px 10px; font-size: 15px; } }
+@media (pointer: coarse) { .docxedit-menu.docxedit-insert-menu { width: min(340px, calc(100vw - 16px)); } .docxedit-insert-menu .docxedit-insert-item { padding: 11px 8px; font-size: 15px; white-space: normal; line-height: 1.15; } }
 .docxedit-menu-sep { height: 1px; margin: 4px 2px; background: var(--rdoc-btn-border, #4a4f57); }
 /* New-style dialog */
 .docxedit-dialog-overlay { position: fixed; inset: 0; z-index: 1000; display: flex; align-items: center; justify-content: center; background: rgba(0,0,0,.45); }
@@ -750,6 +750,8 @@
 .docxedit-shapebar { position: absolute; gap: 6px; flex-wrap: wrap; width: max-content; max-width: calc(100% - 8px); }
 .docxedit-shapebar-num { width: 56px; }
 .docxedit-tablebar { position: absolute; z-index: 40; flex-wrap: wrap; width: max-content; max-width: calc(100% - 8px); }
+/* Placed in wrap coordinates, like the table bar. */
+.docxedit-hfbar { position: absolute; z-index: 40; width: max-content; }
 .rdoc-pop-items { gap: 1px; min-width: 160px; }
 .rdoc-pop .docxedit-border-opts { margin-top: 0; padding-top: 0; border-top: 0; }
 .rdoc-pop-items .docxedit-menu-item[hidden] { display: none; }

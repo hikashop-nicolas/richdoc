@@ -1277,6 +1277,9 @@ export function setupToolbar(deps: ToolbarDeps) {
           close();
           restoreSel();
           fn();
+          // Done with the "..." panel too, unless the entry opened a panel below the button.
+          const ov = btn.closest<HTMLElement>(".docxedit-tb-overflow");
+          if (ov && tablePicker.hidden && shapesMenu.hidden) ov.hidden = true;
         });
         group.appendChild(b);
       }
