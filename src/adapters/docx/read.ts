@@ -908,6 +908,10 @@ function runToHtml(run: Element): string {
     const el = node as Element;
     if (el.tagName === "w:t" || el.tagName === "w:delText") text += escapeHtml(el.textContent ?? "");
     else if (el.tagName === "w:tab") text += '<span class="docx-tab" data-docx-tab="1" contenteditable="false">\t</span>';
+    else if (el.tagName === "w:ptab") text += `<span class="docx-tab" data-docx-tab="1" data-docx-ptab="${escapeAttr(serializePassthrough(el))}" contenteditable="false">\t</span>`;
+    else if (el.tagName === "w:noBreakHyphen") text += "\u2011";
+    else if (el.tagName === "w:softHyphen") text += "\u00AD";
+    else if (el.tagName === "w:cr") text += "<br>";
     else if (el.tagName === "w:br") {
       if (el.getAttribute("w:type") === "page") {
         flush();
@@ -989,25 +993,21 @@ function commentRefHtml(run: Element, ctx: RenderCtx): string {
 // A tracked change (w:ins / w:del) -> an <ins>/<del> carrying author/date, so it renders
 // as a suggestion and round-trips (or can be accepted/rejected) later.
 function revisionHtml(el: Element, ctx: RenderCtx): string {
-  const tag = el.tagName === "w:del" ? "del" : "ins";
+  const tag = el.tagName === "w:del" || el.tagName === "w:moveFrom" ? "del" : "ins";
   const author = el.getAttribute("w:author") ?? "";
   const date = el.getAttribute("w:date") ?? "";
-  let inner = "";
-  const run = (r: Element) => (inner += hasDrawing(r) ? imageHtml(r, ctx) : runToHtml(r));
-  for (const ch of Array.from(el.children)) {
-    if (ch.tagName === "w:r") run(ch);
-    // A deletion inside an insertion (someone removed part of another's insert) stays a deletion.
-    else if (ch.tagName === "w:ins" || ch.tagName === "w:del") inner += revisionHtml(ch, ctx);
-    else for (const r of Array.from(ch.getElementsByTagName("w:r"))) run(r);
-  }
+  // The whole inline pipeline: fields, links and nested revisions (a deletion inside an insertion stays one).
+  const { html: body, lead } = inlineChildren(el, ctx);
+  const inner = lead + body;
   if (!inner) return "";
   const title = author ? `${author}${date ? " – " + date.slice(0, 10) : ""}` : "";
-  return `<${tag} class="docx-${tag}" data-author="${escapeAttr(author)}" data-date="${escapeAttr(date)}" title="${escapeAttr(title)}">${inner}</${tag}>`;
+  const move = el.tagName === "w:moveFrom" || el.tagName === "w:moveTo" ? ` data-docx-move="${el.tagName.slice(2)}"` : "";
+  return `<${tag} class="docx-${tag}"${move} data-author="${escapeAttr(author)}" data-date="${escapeAttr(date)}" title="${escapeAttr(title)}">${inner}</${tag}>`;
 }
 
 // Runs we can model fully; anything else in a run (w:sym, w:fldChar, w:footnoteReference,
 // w:object, ...) means we must preserve the whole run verbatim rather than drop it.
-const MODELED_RUN_CHILDREN = new Set(["w:rPr", "w:t", "w:delText", "w:tab", "w:br", "w:lastRenderedPageBreak", "w:ruby"]);
+const MODELED_RUN_CHILDREN = new Set(["w:rPr", "w:t", "w:delText", "w:tab", "w:ptab", "w:noBreakHyphen", "w:softHyphen", "w:cr", "w:br", "w:lastRenderedPageBreak", "w:ruby"]);
 const runIsModeled = (run: Element): boolean => Array.from(run.children).every((c) => MODELED_RUN_CHILDREN.has(c.tagName));
 // Preserve an unmodelled element (bookmark, field, content control, math, ...) verbatim:
 // show its text read-only and carry the original XML so it round-trips on save.
@@ -1074,8 +1074,31 @@ function symHtml(run: Element, sym: Element): string {
 }
 
 function inlineToHtml(p: Element, ctx: RenderCtx): string {
+  let open = "";
+  for (const id of ctx.openComments) open += `<span class="docx-comment" data-comment-id="${escapeAttr(id)}">`;
+  const { html, lead } = inlineChildren(p, ctx);
+  let close = "";
+  for (let i = 0; i < ctx.openComments.size; i++) close += "</span>"; // closed here, reopened next paragraph
+  return lead + open + html + close;
+}
+// Containers whose children are ordinary paragraph content (smart tags, custom XML, content
+// controls, bidi overrides): read through, their own properties kept on a wrapper span.
+const INLINE_WRAPPERS = new Set(["w:smartTag", "w:customXml", "w:sdt", "w:dir", "w:bdo"]);
+// The container without its content (only its *Pr children), for the writer to refill.
+function shellXml(el: Element): string {
+  const shell = el.cloneNode(true) as Element;
+  for (const c of Array.from(shell.children)) if (!/Pr$/.test(c.localName)) shell.removeChild(c);
+  return serializePassthrough(shell);
+}
+function wrapperHtml(el: Element, ctx: RenderCtx): string {
+  const content = el.tagName === "w:sdt" ? lkid(el, "sdtContent") : el;
+  const inner = content ? inlineChildren(content, ctx) : { html: "", lead: "" };
+  return `<span class="docx-iwrap" data-docx-wrap="${escapeAttr(shellXml(el))}">${inner.lead}${inner.html}</span>`;
+}
+
+/** A paragraph's (or inline container's) children as HTML; `lead` holds wrapped floats. */
+function inlineChildren(p: Element, ctx: RenderCtx): { html: string; lead: string } {
   let html = "", lead = "";
-  for (const id of ctx.openComments) html += `<span class="docx-comment" data-comment-id="${escapeAttr(id)}">`;
   let field: FieldState | null = null;
   for (const node of Array.from(p.childNodes)) {
     if (node.nodeType !== 1) continue;
@@ -1106,7 +1129,7 @@ function inlineToHtml(p: Element, ctx: RenderCtx): string {
       const id = el.getAttribute("w:id") ?? "";
       if (ctx.openComments.delete(id)) html += "</span>";
       html += commentMark(el);
-    } else if (el.tagName === "w:ins" || el.tagName === "w:del") {
+    } else if (el.tagName === "w:ins" || el.tagName === "w:del" || el.tagName === "w:moveFrom" || el.tagName === "w:moveTo") {
       html += revisionHtml(el, ctx);
     } else if (el.tagName === "w:r") {
       // The run's own children only: a text box inside the run has notes and symbols of its own.
@@ -1148,21 +1171,25 @@ function inlineToHtml(p: Element, ctx: RenderCtx): string {
       const id = el.getAttributeNS(R, "id") ?? el.getAttribute("r:id") ?? "";
       const anchor = el.getAttribute("w:anchor"); // an internal link to a bookmark
       const href = id ? (ctx.rels.get(id) ?? "") : anchor ? "#" + anchor : "";
-      let inner = "";
-      for (const r of Array.from(el.getElementsByTagName("w:r"))) inner += hasDrawing(r) ? imageHtml(r, ctx) : runToHtml(r);
-      html += `<a href="${escapeHtml(href)}">${inner}</a>`;
+      // Its content goes through the whole pipeline, so fields inside a link (TOC page numbers) stay fields.
+      const was = IN_LINK;
+      IN_LINK = true;
+      const inner = inlineChildren(el, ctx);
+      IN_LINK = was;
+      html += `<a href="${escapeHtml(href)}">${inner.lead}${inner.html}</a>`;
+    } else if (INLINE_WRAPPERS.has(el.tagName) && (el.tagName !== "w:sdt" || lkid(el, "sdtContent"))) {
+      html += wrapperHtml(el, ctx);
     } else if (el.localName === "oMath") {
       html += eqHtml(el);
     } else if (el.localName === "oMathPara") {
       for (const om of Array.from(el.children)) if (om.localName === "oMath") html += eqHtml(om);
-    } else if (el.tagName !== "w:pPr") {
-      // Anything else (content controls, moves, unknown fields, ...) -> preserve.
+    } else if (!/Pr$/.test(el.localName)) {
+      // A container's own properties (pPr, smartTagPr, ...) are not content. Anything else (content controls, moves, unknown fields, ...) -> preserve.
       html += inlinePassthrough(el);
     }
   }
   if (field) html += field.raw; // a malformed field with no end: keep its runs verbatim
-  for (let i = 0; i < ctx.openComments.size; i++) html += "</span>"; // closed here, reopened next paragraph
-  return lead + html;
+  return { html, lead };
 }
 
 interface PInfo {
@@ -1451,8 +1478,11 @@ function parseRefInstr(instr: string): { name: string; fmt: "text" | "page" | "d
 }
 // A cross-reference: a clickable span whose text the engine recomputes; the cached text is the
 // fallback shown before the first reflow.
+// Inside a hyperlink it is a span: a link inside a link would be split out by the HTML parser.
+let IN_LINK = false;
 function xrefHtml(name: string, fmt: "text" | "page" | "direction", cached: string): string {
-  return `<a class="docx-xref" data-rdoc-xref="${escapeAttr(name)}" data-rdoc-xref-fmt="${fmt}" contenteditable="false">${escapeHtml(cached)}</a>`;
+  const tag = IN_LINK ? "span" : "a";
+  return `<${tag} class="docx-xref" data-rdoc-xref="${escapeAttr(name)}" data-rdoc-xref-fmt="${fmt}" contenteditable="false">${escapeHtml(cached)}</${tag}>`;
 }
 // A " SEQ Figure \* ARABIC " field instruction -> the sequence id, or null for any other field.
 function parseSeqInstr(instr: string): string | null {

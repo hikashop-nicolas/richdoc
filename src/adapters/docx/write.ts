@@ -455,11 +455,42 @@ function makeRun(ctx: DocxCtx, text: string, f: Fmt, del = false, change?: RprCh
   const r = ctx.doc.createElementNS(W, "w:r");
   const rPr = buildRPr(ctx, f, change, rprStash);
   if (rPr) r.appendChild(rPr);
-  const t = ctx.doc.createElementNS(W, del ? "w:delText" : "w:t");
-  t.setAttribute("xml:space", "preserve");
-  t.textContent = text;
-  r.appendChild(t);
+  // Non-breaking and optional hyphens are run elements of their own, not characters.
+  for (const part of text.split(/([\u2011\u00AD])/)) {
+    if (!part) continue;
+    if (part === "\u2011" || part === "\u00AD") { r.appendChild(ctx.doc.createElementNS(W, part === "\u2011" ? "w:noBreakHyphen" : "w:softHyphen")); continue; }
+    const t = ctx.doc.createElementNS(W, del ? "w:delText" : "w:t");
+    t.setAttribute("xml:space", "preserve");
+    t.textContent = part;
+    r.appendChild(t);
+  }
   return r;
+}
+
+const REV_PARENTS = new Set(["w:ins", "w:del", "w:moveFrom", "w:moveTo"]);
+/** A field holding `result`: a w:fldSimple, or inside a tracked change (where fldSimple is not
+    allowed) the complex begin / instruction / separate / result / end runs. */
+function appendField(ctx: DocxCtx, parent: Element, instr: string, result: Element): void {
+  if (!REV_PARENTS.has(parent.tagName)) {
+    const fld = ctx.doc.createElementNS(W, "w:fldSimple");
+    fld.setAttributeNS(W, "w:instr", instr);
+    fld.appendChild(result);
+    parent.appendChild(fld);
+    return;
+  }
+  const del = parent.tagName === "w:del" || parent.tagName === "w:moveFrom";
+  const rPr = Array.from(result.children).find((c) => c.tagName === "w:rPr");
+  const run = (child: Element): Element => {
+    const r = ctx.doc.createElementNS(W, "w:r");
+    if (rPr) r.appendChild(rPr.cloneNode(true));
+    r.appendChild(child);
+    return r;
+  };
+  const fc = (type: string) => { const e = ctx.doc.createElementNS(W, "w:fldChar"); e.setAttributeNS(W, "w:fldCharType", type); return run(e); };
+  const it = ctx.doc.createElementNS(W, del ? "w:delInstrText" : "w:instrText");
+  it.setAttribute("xml:space", "preserve");
+  it.textContent = instr;
+  parent.append(fc("begin"), run(it), fc("separate"), result, fc("end"));
 }
 
 /** A run holding a manual page break (w:br w:type="page"). */
@@ -922,10 +953,7 @@ function appendInline(ctx: DocxCtx, node: Node, parent: Element, f: Fmt, del = f
       const k = el.getAttribute("data-field") || "PAGE";
       const fmt = el.getAttribute("data-field-fmt");
       const instr = k === "seq" ? ` SEQ ${el.getAttribute("data-seq") || "Figure"} \\* ARABIC ` : ` ${k} ${fmt ? `${fmt} ` : ""}`;
-      const fld = ctx.doc.createElementNS(W, "w:fldSimple");
-      fld.setAttributeNS(W, "w:instr", instr);
-      fld.appendChild(makeRun(ctx, el.textContent || "", f, del, change, stash4));
-      parent.appendChild(fld);
+      appendField(ctx, parent, instr, makeRun(ctx, el.textContent || "", f, del, change, stash4));
       continue;
     }
     // A chart: its run as read (its part rewritten when edited), or a new chart part.
@@ -953,7 +981,8 @@ function appendInline(ctx: DocxCtx, node: Node, parent: Element, f: Fmt, del = f
     }
     // Tracked changes: <ins>/<del> -> w:ins/w:del (del runs use w:delText).
     if ((tag === "ins" || tag === "del") && el.classList.contains(`docx-${tag}`)) {
-      const w = ctx.doc.createElementNS(W, tag === "del" ? "w:del" : "w:ins");
+      const move = el.getAttribute("data-docx-move"); // a moved range keeps its move markup
+      const w = ctx.doc.createElementNS(W, move === "moveFrom" || move === "moveTo" ? `w:${move}` : tag === "del" ? "w:del" : "w:ins");
       w.setAttributeNS(W, "w:id", String(ctx.nextRevId++));
       w.setAttributeNS(W, "w:author", el.getAttribute("data-author") || "Author");
       const d = el.getAttribute("data-date");
@@ -992,9 +1021,20 @@ function appendInline(ctx: DocxCtx, node: Node, parent: Element, f: Fmt, del = f
       if (pb !== "auto") parent.appendChild(pageBreakRun(ctx));
       continue; // auto markers are display-only; Word recreates them
     }
+    // A wrapper (smart tag, custom XML, content control) refilled with its edited content.
+    const wrap = tag === "span" ? el.getAttribute("data-docx-wrap") : null;
+    const shell = wrap ? importPassthrough(ctx, wrap) : null;
+    if (shell) {
+      let target = shell;
+      if (shell.tagName === "w:sdt") { target = ctx.doc.createElementNS(W, "w:sdtContent"); shell.appendChild(target); }
+      appendInline(ctx, el, target, f, del, change, stash4);
+      parent.appendChild(shell);
+      continue;
+    }
     if (el.getAttribute("data-docx-tab")) {
       const r = ctx.doc.createElementNS(W, "w:r");
-      r.appendChild(ctx.doc.createElementNS(W, "w:tab"));
+      const ptab = el.getAttribute("data-docx-ptab"); // an alignment tab (header/footer) as read
+      r.appendChild((ptab && importPassthrough(ctx, ptab)) || ctx.doc.createElementNS(W, "w:tab"));
       parent.appendChild(r);
       continue;
     }
@@ -1052,20 +1092,12 @@ function appendInline(ctx: DocxCtx, node: Node, parent: Element, f: Fmt, del = f
       parent.appendChild(end);
       continue;
     }
-    if (tag === "a" && el.classList.contains("docx-xref")) {
+    if (el.classList.contains("docx-xref")) {
       // Cross-reference -> a REF / PAGEREF simple field; \p adds the above/below relative position.
       const xfmt = el.getAttribute("data-rdoc-xref-fmt");
       const kind = xfmt === "page" ? "PAGEREF" : "REF";
       const sw = xfmt === "direction" ? "\\p " : "";
-      const fld = ctx.doc.createElementNS(W, "w:fldSimple");
-      fld.setAttributeNS(W, "w:instr", ` ${kind} ${el.getAttribute("data-rdoc-xref") || ""} ${sw}\\h `);
-      const run = ctx.doc.createElementNS(W, "w:r");
-      const t = ctx.doc.createElementNS(W, "w:t");
-      t.setAttribute("xml:space", "preserve");
-      t.textContent = el.textContent ?? "";
-      run.appendChild(t);
-      fld.appendChild(run);
-      parent.appendChild(fld);
+      appendField(ctx, parent, ` ${kind} ${el.getAttribute("data-rdoc-xref") || ""} ${sw}\\h `, makeRun(ctx, el.textContent ?? "", FMT0, del));
       continue;
     }
     if (tag === "a") {

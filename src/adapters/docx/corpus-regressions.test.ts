@@ -83,4 +83,50 @@ describe("corpus regressions", () => {
     expect(d.textContent).toBe("StartFig 3");
     expect(d.querySelector(".docx-shape")).not.toBeNull();
   });
+
+  it("reads hyphen, carriage return and alignment-tab run children as text", () => {
+    const body = p("Start") + '<w:p><w:r><w:rPr><w:b/></w:rPr><w:t>e</w:t><w:noBreakHyphen/><w:t>mail co</w:t><w:softHyphen/><w:t>op</w:t><w:cr/><w:t>x</w:t><w:ptab w:relativeTo="margin" w:alignment="right" w:leader="none"/><w:t>y</w:t></w:r></w:p>';
+    const html = docxToHtml(docx(body));
+    expect(html).not.toContain("docx-pass");
+    expect(html).toContain("<strong>e\u2011mail co\u00ADop<br>x");
+    const xml = saved(docx(body));
+    expect(xml).toMatch(/<w:t[^>]*>e<\/w:t><w:noBreakHyphen\/><w:t[^>]*>mail co<\/w:t><w:softHyphen\/>/);
+    expect(xml).toContain('<w:ptab w:relativeTo="margin" w:alignment="right" w:leader="none"');
+  });
+
+  it("reads smart tags, custom XML and content controls as editable text and keeps them", () => {
+    const body =
+      p("Start") +
+      '<w:p><w:smartTag w:uri="urn:x" w:element="place"><w:smartTagPr><w:attr w:name="n" w:val="v"/></w:smartTagPr><w:r><w:rPr><w:i/></w:rPr><w:t>Paris</w:t></w:r></w:smartTag>' +
+      '<w:customXml w:element="who"><w:r><w:t> Ann</w:t></w:r></w:customXml>' +
+      '<w:sdt><w:sdtPr><w:alias w:val="Note"/><w:id w:val="7"/></w:sdtPr><w:sdtContent><w:r><w:t> here</w:t></w:r></w:sdtContent></w:sdt></w:p>';
+    const html = docxToHtml(docx(body));
+    expect(html).not.toContain("docx-pass");
+    expect(html).toContain("<em>Paris</em>");
+    const xml = saved(docx(body), (h) => h.replace("Start", "Start!").replace("Ann", "Anna"));
+    expect(xml).toMatch(/<w:smartTag w:uri="urn:x" w:element="place"[^>]*><w:smartTagPr>.*<\/w:smartTagPr><w:r><w:rPr><w:i\/><\/w:rPr><w:t[^>]*>Paris</);
+    expect(xml).toMatch(/<w:customXml w:element="who"[^>]*><w:r><w:t[^>]*> Anna<\/w:t><\/w:r><\/w:customXml>/);
+    expect(xml).toMatch(/<w:sdt[^>]*><w:sdtPr><w:alias w:val="Note"\/><w:id w:val="7"\/><\/w:sdtPr><w:sdtContent><w:r><w:t[^>]*> here</);
+  });
+
+  it("keeps a move as a move", () => {
+    const d = 'w:author="A" w:date="2025-01-01T00:00:00Z"';
+    const body = p("Start") + `<w:p><w:moveFrom w:id="1" ${d}><w:r><w:delText>gone</w:delText></w:r></w:moveFrom><w:moveTo w:id="2" ${d}><w:r><w:t>moved</w:t></w:r></w:moveTo></w:p>`;
+    expect(docxToHtml(docx(body))).toMatch(/<del class="docx-del" data-docx-move="moveFrom"[^>]*>gone<\/del><ins class="docx-ins" data-docx-move="moveTo"[^>]*>moved<\/ins>/);
+    const xml = saved(docx(body));
+    expect(xml).toMatch(/<w:moveFrom [^>]*><w:r>(?:<w:rPr\/>)?<w:delText[^>]*>gone<\/w:delText><\/w:r><\/w:moveFrom><w:moveTo [^>]*><w:r>(?:<w:rPr\/>)?<w:t[^>]*>moved/);
+  });
+
+  it("keeps fields inside links and tracked insertions", () => {
+    const fc = (t: string) => `<w:r><w:fldChar w:fldCharType="${t}"/></w:r>`;
+    const pageref = `${fc("begin")}<w:r><w:instrText> PAGEREF _Toc1 \\h </w:instrText></w:r>${fc("separate")}<w:r><w:t>4</w:t></w:r>${fc("end")}`;
+    const d = 'w:id="9" w:author="A" w:date="2025-01-01T00:00:00Z"';
+    const body = p("Start") + `<w:p><w:hyperlink w:anchor="_Toc1"><w:r><w:t>Intro</w:t></w:r>${pageref}</w:hyperlink></w:p><w:p><w:ins ${d}><w:r><w:t>See </w:t></w:r>${pageref}</w:ins></w:p>`;
+    const html = docxToHtml(docx(body));
+    expect(html).toMatch(/<a href="#_Toc1">Intro<span class="docx-xref" data-rdoc-xref="_Toc1" data-rdoc-xref-fmt="page"[^>]*>4<\/span><\/a>/);
+    const xml = saved(docx(body));
+    expect(xml).toMatch(/<w:hyperlink w:anchor="_Toc1">.*<w:fldSimple w:instr=" PAGEREF _Toc1 \\h ">.*<\/w:hyperlink>/);
+    // fldSimple is not allowed in w:ins: the field is written as complex runs there.
+    expect(xml).toMatch(/<w:ins [^>]*>.*<w:fldChar w:fldCharType="begin"\/>.*<w:instrText[^>]*> PAGEREF _Toc1 \\h <\/w:instrText>.*<w:fldChar w:fldCharType="end"\/><\/w:r><\/w:ins>/);
+  });
 });
