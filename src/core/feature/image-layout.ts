@@ -241,8 +241,6 @@ export function setupImageLayout(deps: ImageLayoutDeps) {
   const embedBtn = mkBtn(BAR_ICONS.embed, t("embedPicture"), () => {
     if (!img || img.hasAttribute("data-rdoc-nodata")) return;
     img.removeAttribute("data-rdoc-link");
-    // A .doc can float a stored PNG or JPEG only.
-    if (img.getAttribute("data-rdoc-inline-only") === "link" && /^data:image\/(?:png|jpeg);/.test(img.getAttribute("src") ?? "")) img.removeAttribute("data-rdoc-inline-only");
     mark();
     sync();
     place();

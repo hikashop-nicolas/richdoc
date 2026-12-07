@@ -74,6 +74,15 @@ function pngPicf(): string {
   return /data-doc-pic="([^"]+)"/.exec(body)![1]!;
 }
 const b64 = (u: Uint8Array) => btoa(String.fromCharCode(...u));
+/** A PICF with an empty shape container: no picture stored, only room for a link. */
+function barePicf(): Uint8Array {
+  const bare = new Uint8Array(76);
+  const dv = new DataView(bare.buffer);
+  dv.setUint32(0, 76, true); dv.setUint16(4, 68, true); dv.setUint16(6, 0x64, true);
+  dv.setInt16(28, 1200, true); dv.setInt16(30, 600, true); dv.setUint16(32, 1000, true); dv.setUint16(34, 1000, true);
+  dv.setUint16(68, 0xf, true); dv.setUint16(70, 0xf004, true);
+  return bare;
+}
 /** A .doc holding one embedded object (ObjectPool/_42: an "\x01Ole" and a CONTENTS stream). */
 function docWithObject(): Uint8Array {
   const base = htmlToDoc("<p>x</p>");
@@ -229,7 +238,7 @@ describe("embedded object bar", { timeout: 30000 }, () => {
     expect(docToParts(bytes).body).toMatch(/<img class="doc-ole"[^>]*data-rdoc-ole="Package"/);
     const m = mount(createDocEditor, bytes);
     expect(shown(m.btn("Object size"))).toBe(true);
-    expect(shown(m.btn("Wrap text"))).toBe(false);
+    expect(shown(m.btn("Wrap text"))).toBe(true);
     const src = m.img.getAttribute("src");
     m.drag(40, 0);
     expect([m.img.getAttribute("width"), m.img.getAttribute("height")]).toEqual(["120", "60"]);
@@ -239,6 +248,28 @@ describe("embedded object bar", { timeout: 30000 }, () => {
     expect(back).toContain(`src="${src}"`);
     const st = readCfbStorage(out, ["ObjectPool", "_42"])!;
     expect((st.children.find((c) => c.name === "CONTENTS") as { data: Uint8Array }).data).toEqual(OLE_DATA);
+    m.done();
+  });
+});
+
+describe("floating .doc object", { timeout: 30000 }, () => {
+  it("floats a .doc object as a shape naming its storage, and puts it back in line", async () => {
+    const m = mount(createDocEditor, docWithObject());
+    m.btn("Wrap text").click();
+    m.btn("Align right").click();
+    const out = await m.ed.getBytes();
+    const body = docToParts(out).body;
+    expect(body).toMatch(/<img src="data:image\/png;base64,[^"]+"[^>]*data-rdoc-wrap="square" data-rdoc-align="right"[^>]*data-doc-blip="[^"]+" class="doc-ole" data-doc-ole="42" data-doc-ole-instr=" EMBED Package "/);
+    const st = readCfbStorage(out, ["ObjectPool", "_42"])!;
+    expect((st.children.find((c) => c.name === "CONTENTS") as { data: Uint8Array }).data).toEqual(OLE_DATA);
+    const again = mount(createDocEditor, out);
+    expect(again.img.hasAttribute("data-rdoc-ole")).toBe(true);
+    expect(shown(again.btn("Object size"))).toBe(true);
+    again.btn("In line with text").click();
+    const back = await again.ed.getBytes();
+    expect(docToParts(back).body).toMatch(/<img class="doc-ole" data-doc-ole="42"[^>]*data-doc-pic="[^"]+"/);
+    expect(readCfbStorage(back, ["ObjectPool", "_42"])).not.toBeNull();
+    again.done();
     m.done();
   });
 });
@@ -341,13 +372,7 @@ describe("linked picture bar", { timeout: 30000 }, () => {
   });
 
   it("relinks a .doc picture with no stored copy", async () => {
-    // A PICF with an empty shape container: no picture stored, only the link.
-    const bare = new Uint8Array(76);
-    const dv = new DataView(bare.buffer);
-    dv.setUint32(0, 76, true); dv.setUint16(4, 68, true); dv.setUint16(6, 0x64, true);
-    dv.setInt16(28, 1200, true); dv.setInt16(30, 600, true); dv.setUint16(32, 1000, true); dv.setUint16(34, 1000, true);
-    dv.setUint16(68, 0xf, true); dv.setUint16(70, 0xf004, true);
-    const raw = setPicfLink(bare, "C:\\pics\\logo.gif");
+    const raw = setPicfLink(barePicf(), "C:\\pics\\logo.gif");
     expect(picfLink(raw)).toBe("C:\\pics\\logo.gif");
     const bytes = htmlToDoc(`<p>a<img src="x" data-doc-pic="${b64(raw)}" data-rdoc-link="C:\\pics\\logo.gif" data-rdoc-nodata="1">b</p>`);
     const m = mount(createDocEditor, bytes);
@@ -364,12 +389,37 @@ describe("linked picture bar", { timeout: 30000 }, () => {
     const bytes = htmlToDoc(`<p>a<img src="data:image/png;base64,${PNG8}" data-doc-pic="${b64(raw)}" data-doc-size="80,40" data-rdoc-link="C:\\pics\\logo.png" width="80" height="40">b</p>`);
     const m = mount(createDocEditor, bytes);
     expect(m.img.getAttribute("data-rdoc-link")).toBe("C:\\pics\\logo.png");
-    expect(shown(m.btn("Wrap text"))).toBe(false);
     m.btn("Embed picture").click();
     expect(shown(m.btn("Wrap text"))).toBe(true);
     const back = docToParts(await m.ed.getBytes()).body;
     expect(back).not.toContain("data-rdoc-link");
     expect(back).toContain(`<img src="data:image/png;base64,${PNG8}`);
     m.done();
+  });
+
+  it("floats a linked .doc picture, with or without a stored copy, and keeps the link", async () => {
+    const raw = setPicfLink(bin(pngPicf()), "C:\\pics\\logo.png");
+    const stored = htmlToDoc(`<p>a<img src="data:image/png;base64,${PNG8}" data-doc-pic="${b64(raw)}" data-doc-size="80,40" data-rdoc-link="C:\\pics\\logo.png" width="80" height="40">b</p>`);
+    const m = mount(createDocEditor, stored);
+    expect(shown(m.btn("Wrap text"))).toBe(true);
+    m.btn("Wrap text").click();
+    const body = docToParts(await m.ed.getBytes()).body;
+    expect(body).toMatch(new RegExp(`<img src="data:image/png;base64,${PNG8.replace(/[+/]/g, "\\$&")}"[^>]*data-rdoc-wrap="square"[^>]*data-rdoc-link="C:\\\\pics\\\\logo.png"`));
+    expect(body).not.toContain("data-rdoc-nodata");
+    m.done();
+
+    const nodata = htmlToDoc(`<p>a<img src="x" data-doc-pic="${b64(setPicfLink(barePicf(), "C:\\pics\\logo.gif"))}" data-rdoc-link="C:\\pics\\logo.gif" data-rdoc-nodata="1">b</p>`);
+    const n = mount(createDocEditor, nodata);
+    n.btn("Behind text").click();
+    const out = await n.ed.getBytes();
+    expect(docToParts(out).body).toMatch(/<img src="data:image\/svg\+xml[^"]*logo\.gif[^"]*"[^>]*data-rdoc-wrap="behind"[^>]*data-rdoc-link="C:\\pics\\logo.gif" data-rdoc-nodata="1"/);
+    const again = mount(createDocEditor, out);
+    expect(shown(again.btn("Change picture link"))).toBe(true);
+    again.btn("In line with text").click();
+    const back = docToParts(await again.ed.getBytes()).body;
+    expect(back).toMatch(/<img [^>]*data-doc-pic="[^"]+"[^>]*data-rdoc-link="C:\\pics\\logo.gif" data-rdoc-nodata="1"/);
+    expect(back).not.toContain("data-rdoc-wrap");
+    again.done();
+    n.done();
   });
 });
