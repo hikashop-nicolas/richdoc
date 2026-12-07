@@ -2906,7 +2906,7 @@ function applyPageMargins(files: Record<string, Uint8Array>, geometry: PageGeome
 function setNoteFmt(doc: Document, parent: Element, tag: string, fmt: string | undefined, section: boolean): void {
   let pr = Array.from(parent.children).find((c) => c.tagName === tag);
   const cur = pr ? Array.from(pr.children).find((c) => c.tagName === "w:numFmt") : undefined;
-  if (!fmt) { if (cur) pr!.removeChild(cur); if (pr && !pr.children.length) parent.removeChild(pr); return; }
+  if (!fmt) return; // unset keeps what the file had
   if (!pr) {
     pr = doc.createElementNS(W, tag);
     if (section) {

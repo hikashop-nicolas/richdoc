@@ -2209,7 +2209,7 @@ function applyPageMargins(files: Record<string, Uint8Array>, geometry: PageGeome
   for (const kind of ["footnote", "endnote"] as const) {
     const fmt = geometry.noteFmt?.[kind];
     const cur = Array.from(doc.getElementsByTagName("text:notes-configuration")).find((e) => e.getAttribute("text:note-class") === kind);
-    if (!fmt) { if (cur) cur.removeAttributeNS(NS.style, "num-format"); continue; }
+    if (!fmt) continue; // unset keeps what the file had
     let conf = cur;
     if (!conf) {
       let os = doc.getElementsByTagName("office:styles")[0];

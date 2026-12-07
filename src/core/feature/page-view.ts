@@ -902,8 +902,8 @@ export function setupPageView(deps: PageViewDeps) {
     if (opts?.mirror) setDoc("mirrorMargins", mirrorCheck.input.checked || undefined);
     if (opts?.pageColor) setDoc("pageColor", colorCheck.input.checked ? colorIn.value.replace(/^#/, "").toUpperCase() : undefined);
     if (opts?.noteFormat) {
-      const fn = fnSel.value !== "decimal" ? fnSel.value : undefined, en = enSel.value !== "decimal" ? enSel.value : undefined;
-      setDoc("noteFmt", fn || en ? { footnote: fn, endnote: en } : undefined);
+      // Explicit once changed, so a writer can tell "back to 1, 2, 3" from "not set".
+      if (fnSel.value !== (geometry.noteFmt?.footnote ?? "decimal") || enSel.value !== (geometry.noteFmt?.endnote ?? "decimal")) setDoc("noteFmt", { footnote: fnSel.value, endnote: enSel.value });
     }
     if (docChanged) { markGeometryDirty(); applyGeometry(); }
     // Document-level header/footer variants: only act on a change (so existing bands are kept).
