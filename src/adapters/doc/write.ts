@@ -1124,9 +1124,10 @@ function papxGrpprl(p: Para, textTw = 8640): Uint8Array {
     add(0x260a, (b) => b.u8(Math.min(p.list!.ilvl, LIST_LEVELS - 1))); // sprmPIlvl: which level
     add(0x460b, (b) => b.u16(p.list!.ilfo ?? (p.list!.ordered ? 2 : 1))); // sprmPIlfo: which list (1-based)
   }
-  if (p.indentTwips) add(0x840f, (b) => b.u16(p.indentTwips! & 0xffff)); // sprmPDxaLeft
-  if (p.rightTw) add(0x840e, (b) => b.u16(p.rightTw! & 0xffff)); // sprmPDxaRight
-  if (p.firstLineTw) add(0x8411, (b) => b.u16(p.firstLineTw! & 0xffff)); // sprmPDxaLeft1
+  // Indents in both the Word 97 sprms and their newer twins: Word for the web reads only the latter.
+  if (p.indentTwips) { add(0x840f, (b) => b.u16(p.indentTwips! & 0xffff)); add(0x845e, (b) => b.u16(p.indentTwips! & 0xffff)); } // sprmPDxaLeft80, sprmPDxaLeft
+  if (p.rightTw) { add(0x840e, (b) => b.u16(p.rightTw! & 0xffff)); add(0x845d, (b) => b.u16(p.rightTw! & 0xffff)); } // sprmPDxaRight80, sprmPDxaRight
+  if (p.firstLineTw) { add(0x8411, (b) => b.u16(p.firstLineTw! & 0xffff)); add(0x8460, (b) => b.u16(p.firstLineTw! & 0xffff)); } // sprmPDxaLeft180, sprmPDxaLeft1
   if (p.line) add(0x6412, (b) => { b.u16(p.line!.dya & 0xffff); b.u16(p.line!.mult ? 1 : 0); }); // sprmPDyaLine
   if (p.keep) add(0x2405, (b) => b.u8(1)); // sprmPFKeep
   if (p.keepNext) add(0x2406, (b) => b.u8(1)); // sprmPFKeepFollow
