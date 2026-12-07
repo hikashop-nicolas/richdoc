@@ -653,6 +653,8 @@ export function setupToolbar(deps: ToolbarDeps) {
     e.stopPropagation();
     if (!textPop.el.hidden) return textPop.close();
     textPop.open(textBtn);
+    const host = textBtn.closest<HTMLElement>(".docxedit-tb-groupmenu, .docxedit-tb-overflow");
+    if (host && !textPop.el.hidden) host.hidden = true; // the group menu would cover the popover
   });
   // Format painter: copy the caret's character formatting, then paint it on the next selection.
   // A double click keeps it on until Escape or another click on the button.
