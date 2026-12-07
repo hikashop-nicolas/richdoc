@@ -76,7 +76,7 @@ describe("Insert menu", () => {
       const groups = Array.from(m.menu.querySelectorAll('[role="group"]')).map((g) => g.getAttribute("aria-label"));
       expect(groups).toEqual(["Text", "Media", "Structure", "Forms", "Fields"]);
       for (const label of ["Header", "Footer", "Horizontal line", "Section break", "Table of contents", "Footnote", "Endnote", "Comment", "Page number"]) expect(m.entry(label), label).toBeTruthy();
-      expect(!!m.entry("Page break")).toBe(f.name !== "odt");
+      expect(!!m.entry("Page break")).toBe(true);
       expect(!!m.entry("Equation")).toBe(true);
       m.menu.querySelector("button")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
       expect(m.menu.hidden).toBe(true);

@@ -240,3 +240,37 @@ describe("odt page breaks", () => {
     expect(xml).not.toContain("richdoc");
   });
 });
+
+describe("odt tracked formatting changes", () => {
+  const src = odt(
+    '<text:tracked-changes><text:changed-region text:id="ct1"><text:format-change><office:change-info><dc:creator>Ann</dc:creator><dc:date>2026-01-02T10:00:00</dc:date></office:change-info></text:format-change></text:changed-region></text:tracked-changes>' +
+      '<text:p>Plain <text:change-start text:change-id="ct1"/><text:span text:style-name="T1">bold</text:span><text:change-end text:change-id="ct1"/> after</text:p>',
+    '<style:style style:name="T1" style:family="text"><style:text-properties fo:font-weight="bold"/></style:style>',
+  );
+
+  it("reads a format change as a tracked formatting change", () => {
+    expect(odtToHtml(src)).toMatch(/<span class="docx-rpr-change" data-old="\{\}" data-rev-author="Ann" data-rev-date="2026-01-02T10:00:00"[^>]*><strong>bold<\/strong><\/span>/);
+  });
+
+  it("writes it back as a format-change region", () => {
+    const xml = save(odtToHtml(src).replace("Plain", "Plainer"), src);
+    expect(xml).toMatch(/<text:changed-region text:id="ct1"><text:format-change><office:change-info><dc:creator>Ann<\/dc:creator><dc:date>2026-01-02T10:00:00<\/dc:date><\/office:change-info><\/text:format-change><\/text:changed-region>/);
+    expect(xml).toMatch(/<text:change-start text:change-id="ct1"\/><text:span text:style-name="[^"]+">bold<\/text:span><text:change-end text:change-id="ct1"\/>/);
+  });
+});
+
+describe("odt ranges across styled spans", () => {
+  const src = odt(
+    '<text:p>A<office:annotation office:name="c1"><dc:creator>Ann</dc:creator><text:p>note</text:p></office:annotation>b <text:span text:style-name="T1">bold<office:annotation-end office:name="c1"/> more</text:span> end</text:p>',
+    '<style:style style:name="T1" style:family="text"><style:text-properties fo:font-weight="bold"/></style:style>',
+  );
+
+  it("opens a comment range once, closing it after the span it ends in", () => {
+    const html = odtToHtml(src);
+    expect(html.match(/class="docx-comment"/g)?.length).toBe(1);
+    const xml = save(html, src);
+    expect(xml.match(/<office:annotation /g)?.length).toBe(1);
+    expect(xml.match(/<office:annotation-end /g)?.length).toBe(1);
+    expect(xml).toMatch(/>bold more<\/text:span><office:annotation-end office:name="c1"\/> end/);
+  });
+});

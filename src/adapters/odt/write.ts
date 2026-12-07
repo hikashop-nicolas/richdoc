@@ -258,7 +258,7 @@ interface OdfCtx {
   refMeta: Map<string, RefMeta>; // comment id -> metadata, gathered from the body refs
   rangedIds: Set<string>; // comment ids that wrap a text range (vs a point comment)
   done: Map<string, boolean>; // resolve state keyed by comment paraId
-  changes: { id: string; type: "insertion" | "deletion"; author: string; date: string; deleted?: string }[]; // tracked changes to emit
+  changes: { id: string; type: "insertion" | "deletion" | "format"; author: string; date: string; deleted?: string }[]; // tracked changes to emit
   notesById?: Map<string, Note>; // footnote/endnote bodies, to rebuild inline text:note from refs
   forms?: Element | null; // office:forms as read (form controls), made when a new control needs it
   styleUses?: Map<string, number>; // graphic style-name -> how many frames use it (file and editor)
@@ -1098,6 +1098,19 @@ function htmlInlineToOdf(node: Node, parent: Element, f: Fmt, ctx: OdfCtx, rprSt
       parent.appendChild(end);
       continue;
     }
+    if (el.classList.contains("docx-rpr-change")) {
+      // tracked formatting change: a change-start/end range over its text, a format-change region
+      const id = `ct${ctx.changes.length + 1}`;
+      ctx.changes.push({ id, type: "format", author: el.getAttribute("data-rev-author") ?? "", date: el.getAttribute("data-rev-date") ?? "" });
+      const start = ctx.doc.createElementNS(NS.text, "text:change-start");
+      start.setAttributeNS(NS.text, "text:change-id", id);
+      parent.appendChild(start);
+      htmlInlineToOdf(el, parent, f, ctx, stash4);
+      const end = ctx.doc.createElementNS(NS.text, "text:change-end");
+      end.setAttributeNS(NS.text, "text:change-id", id);
+      parent.appendChild(end);
+      continue;
+    }
     if (el.classList.contains("docx-del")) {
       // tracked deletion: a point marker in the body; the removed text lives in the region
       const id = `ct${ctx.changes.length + 1}`;
@@ -1900,7 +1913,7 @@ function buildTrackedChanges(ctx: OdfCtx): Element | null {
   for (const ch of ctx.changes) {
     const region = ctx.doc.createElementNS(NS.text, "text:changed-region");
     region.setAttributeNS(NS.text, "text:id", ch.id);
-    const kind = ctx.doc.createElementNS(NS.text, ch.type === "insertion" ? "text:insertion" : "text:deletion");
+    const kind = ctx.doc.createElementNS(NS.text, ch.type === "insertion" ? "text:insertion" : ch.type === "format" ? "text:format-change" : "text:deletion");
     const info = ctx.doc.createElementNS(NS.office, "office:change-info");
     if (ch.author) {
       const cr = ctx.doc.createElementNS(NS.dc, "dc:creator");

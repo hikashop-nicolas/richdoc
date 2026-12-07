@@ -107,7 +107,7 @@ function odtNumFormat(props: Element): string | undefined {
 
 /** Read context: the archive (for image data), the resolved style maps, and comment state. */
 interface ChangeInfo {
-  type: "insertion" | "deletion";
+  type: "insertion" | "deletion" | "format";
   author: string;
   date: string;
   deleted: string; // for deletions: the removed text
@@ -138,6 +138,8 @@ interface RCtx {
   openComment: Set<string>; // comment ranges currently open (reopened per paragraph)
   changes: Map<string, ChangeInfo>; // tracked-change id -> metadata
   openIns: Set<string>; // insertion ranges currently open (reopened per paragraph)
+  openFmt?: Set<string>; // format-change ranges currently open (reopened per paragraph)
+  handBack?: { close: [RangeKind, string][]; reopen: [RangeKind, string][] }; // ranges a nested element leaves to its parent
   graphicStyles: Map<string, GraphicStyleInfo>; // graphic style-name -> wrap properties
   hoist?: string[]; // block text boxes met in the paragraph being read, to place before it
   paraBreaks: Map<string, ParaBreak>; // paragraph style-name -> section break (the odt sectPr equivalent)
@@ -299,17 +301,23 @@ function readChanges(body: Element): Map<string, ChangeInfo> {
     if (!id) continue;
     const ins = region.getElementsByTagName("text:insertion")[0];
     const del = region.getElementsByTagName("text:deletion")[0];
-    const info = (ins ?? del)?.getElementsByTagName("office:change-info")[0];
+    const fmt = region.getElementsByTagName("text:format-change")[0];
+    const info = (ins ?? del ?? fmt)?.getElementsByTagName("office:change-info")[0];
     const author = info?.getElementsByTagName("dc:creator")[0]?.textContent ?? "";
     const date = info?.getElementsByTagName("dc:date")[0]?.textContent ?? "";
     if (ins) map.set(id, { type: "insertion", author, date, deleted: "" });
     else if (del) {
       const deleted = Array.from(del.getElementsByTagName("text:p")).map((p) => p.textContent ?? "").join("\n");
       map.set(id, { type: "deletion", author, date, deleted });
-    }
+    } else if (fmt) map.set(id, { type: "format", author, date, deleted: "" });
   }
   return map;
 }
+/** A tracked formatting change as the engine's change span; ODF keeps no previous formatting. */
+const fmtChangeOpen = (c: ChangeInfo | undefined): string => {
+  const who = c?.author ? `${c.author}${c.date ? " – " + c.date.slice(0, 10) : ""}` : "";
+  return `<span class="docx-rpr-change" data-old="{}" data-rev-author="${escapeAttr(c?.author ?? "")}" data-rev-date="${escapeAttr(c?.date ?? "")}" title="${escapeAttr(who)}">`;
+};
 const revAttrs = (c: ChangeInfo | undefined): string =>
   ` data-author="${escapeAttr(c?.author ?? "")}" data-date="${escapeAttr(c?.date ?? "")}"`;
 
@@ -1032,10 +1040,44 @@ function textFieldHtml(el: Element): string {
   return fieldHtml({ kind: "dropdown", name: el.getAttribute("text:name") ?? "", options, value: shown || sel || options[0] || "" }, extra);
 }
 
-function inlineToHtml(el: Element, ctx: RCtx): string {
+// Ranges (insertions, comments, format changes) open across elements. A paragraph reopens the
+// ones still open; a nested element closes what it opened and hands it back to its parent.
+type RangeKind = "ins" | "comment" | "fmt";
+const rangeSet = (ctx: RCtx, k: RangeKind): Set<string> => (k === "ins" ? ctx.openIns : k === "comment" ? ctx.openComment : (ctx.openFmt ??= new Set()));
+const rangeOpen = (ctx: RCtx, k: RangeKind, id: string): string =>
+  k === "ins" ? `<ins class="docx-ins"${revAttrs(ctx.changes.get(id))}>` : k === "comment" ? `<span class="docx-comment" data-comment-id="${escapeAttr(id)}">` : fmtChangeOpen(ctx.changes.get(id));
+const rangeClose = (k: RangeKind): string => (k === "ins" ? "</ins>" : "</span>");
+
+/** The inline content of a nested element, then the ranges it left to its parent to close or reopen. */
+function nestedInline(el: Element, ctx: RCtx, mine: [RangeKind, string][], wrap: (inner: string) => string): string {
+  const saved = ctx.handBack;
+  ctx.handBack = { close: [], reopen: [] };
+  const inner = inlineToHtml(el, ctx, false);
+  const back = ctx.handBack;
+  ctx.handBack = saved;
+  let html = wrap(inner);
+  for (const [k, id] of back.close) {
+    const i = mine.findIndex(([mk, mid]) => mk === k && mid === id);
+    if (i >= 0) { mine.splice(i, 1); html += rangeClose(k); }
+    else ctx.handBack?.close.push([k, id]);
+  }
+  for (const [k, id] of back.reopen) { html += rangeOpen(ctx, k, id); mine.push([k, id]); }
+  return html;
+}
+
+function inlineToHtml(el: Element, ctx: RCtx, top = true): string {
   let html = "";
-  for (const id of ctx.openIns) html += `<ins class="docx-ins"${revAttrs(ctx.changes.get(id))}>`;
-  for (const id of ctx.openComment) html += `<span class="docx-comment" data-comment-id="${escapeAttr(id)}">`;
+  const mine: [RangeKind, string][] = [];
+  if (top) {
+    for (const k of ["ins", "comment", "fmt"] as const) for (const id of rangeSet(ctx, k)) { html += rangeOpen(ctx, k, id); mine.push([k, id]); }
+  }
+  const openRange = (k: RangeKind, id: string): void => { rangeSet(ctx, k).add(id); mine.push([k, id]); html += rangeOpen(ctx, k, id); };
+  const closeRange = (k: RangeKind, id: string): void => {
+    if (!rangeSet(ctx, k).delete(id)) return;
+    const i = mine.findIndex(([mk, mid]) => mk === k && mid === id);
+    if (i >= 0) { mine.splice(i, 1); html += rangeClose(k); }
+    else ctx.handBack?.close.push([k, id]); // opened by an enclosing element: it closes it
+  };
   for (const node of Array.from(el.childNodes)) {
     if (node.nodeType === 3) {
       const txt = node.textContent ?? "";
@@ -1049,22 +1091,24 @@ function inlineToHtml(el: Element, ctx: RCtx): string {
       case "text:span": {
         const sn = child.getAttribute("text:style-name") ?? "";
         const f = ctx.styles.get(sn) ?? FMT0;
-        let inner = wrapFmt(inlineToHtml(child, ctx), f);
-        // Unmodeled style content (letter spacing, asian fonts, ...) rides along for merge-back.
-        const rstash = ctx.textStash.get(sn);
-        const fx = ctx.textFx?.get(sn);
-        if (fx?.double && f.u) inner = inner.replace(/^((?:<(?:strong|em)>)*)<u>/, '$1<u style="text-decoration-style:double">');
-        const fxCss = fx?.css.length ? ` style="${escapeAttr(fx.css.join(";"))}"` : "";
-        if (rstash && inner) inner = `<span data-odt-rpr="${escapeAttr(rstash)}"${fxCss}>${inner}</span>`;
-        // A named character style behind the span (direct, or the parent of an automatic style).
-        const eff = ctx.namedCharStyles.has(sn) ? sn : ctx.namedCharStyles.has(ctx.textAutoParent.get(sn) ?? "") ? ctx.textAutoParent.get(sn)! : "";
-        if (eff) inner = `<span data-rdoc-cstyle="${escapeAttr(eff)}">${inner}</span>`;
-        html += inner;
+        html += nestedInline(child, ctx, mine, (raw) => {
+          let inner = wrapFmt(raw, f);
+          // Unmodeled style content (letter spacing, asian fonts, ...) rides along for merge-back.
+          const rstash = ctx.textStash.get(sn);
+          const fx = ctx.textFx?.get(sn);
+          if (fx?.double && f.u) inner = inner.replace(/^((?:<(?:strong|em)>)*)<u>/, '$1<u style="text-decoration-style:double">');
+          const fxCss = fx?.css.length ? ` style="${escapeAttr(fx.css.join(";"))}"` : "";
+          if (rstash && inner) inner = `<span data-odt-rpr="${escapeAttr(rstash)}"${fxCss}>${inner}</span>`;
+          // A named character style behind the span (direct, or the parent of an automatic style).
+          const eff = ctx.namedCharStyles.has(sn) ? sn : ctx.namedCharStyles.has(ctx.textAutoParent.get(sn) ?? "") ? ctx.textAutoParent.get(sn)! : "";
+          if (eff) inner = `<span data-rdoc-cstyle="${escapeAttr(eff)}">${inner}</span>`;
+          return inner;
+        });
         break;
       }
       case "text:a": {
         const href = child.getAttribute("xlink:href") ?? "";
-        html += `<a href="${escapeHtml(href)}">${inlineToHtml(child, ctx)}</a>`;
+        html += nestedInline(child, ctx, mine, (inner) => `<a href="${escapeHtml(href)}">${inner}</a>`);
         break;
       }
       case "draw:frame": {
@@ -1078,28 +1122,23 @@ function inlineToHtml(el: Element, ctx: RCtx): string {
         const m = readAnnotation(child);
         ctx.threads.push({ id: name, author: m.author, date: m.date, text: m.text, reactions: [], paraId: name, replies: [], resolved: m.resolved });
         html += commentRef(name, m, child);
-        if (ctx.rangedNames.has(name)) {
-          ctx.openComment.add(name);
-          html += `<span class="docx-comment" data-comment-id="${escapeAttr(name)}">`;
-        }
+        if (ctx.rangedNames.has(name)) openRange("comment", name);
         break;
       }
-      case "office:annotation-end": {
-        const name = child.getAttribute("office:name") ?? "";
-        if (ctx.openComment.delete(name)) html += "</span>";
+      case "office:annotation-end":
+        closeRange("comment", child.getAttribute("office:name") ?? "");
         break;
-      }
       case "text:change-start": {
         const id = child.getAttribute("text:change-id") ?? "";
-        if (ctx.changes.get(id)?.type === "insertion") {
-          ctx.openIns.add(id);
-          html += `<ins class="docx-ins"${revAttrs(ctx.changes.get(id))}>`;
-        }
+        const type = ctx.changes.get(id)?.type;
+        if (type === "insertion") openRange("ins", id);
+        else if (type === "format") openRange("fmt", id);
         break;
       }
       case "text:change-end": {
         const id = child.getAttribute("text:change-id") ?? "";
-        if (ctx.openIns.delete(id)) html += "</ins>";
+        closeRange("ins", id);
+        closeRange("fmt", id);
         break;
       }
       case "text:change": {
@@ -1140,7 +1179,7 @@ function inlineToHtml(el: Element, ctx: RCtx): string {
         // Furigana: text:ruby-base + text:ruby-text -> an HTML <ruby>base<rt>reading</rt></ruby>.
         const baseEl = Array.from(child.children).find((c) => c.tagName === "text:ruby-base");
         const textEl = Array.from(child.children).find((c) => c.tagName === "text:ruby-text");
-        const baseHtml = baseEl ? inlineToHtml(baseEl, ctx) : "";
+        const baseHtml = baseEl ? nestedInline(baseEl, ctx, [], (x) => x) : "";
         const rtHtml = textEl ? escapeHtml(textEl.textContent ?? "") : "";
         html += `<ruby>${baseHtml || "&#8203;"}<rt>${rtHtml}</rt></ruby>`;
         break;
@@ -1211,8 +1250,11 @@ function inlineToHtml(el: Element, ctx: RCtx): string {
         html += inlinePass(child);
     }
   }
-  for (let i = 0; i < ctx.openComment.size; i++) html += "</span>"; // reopened in the next paragraph
-  for (let i = 0; i < ctx.openIns.size; i++) html += "</ins>"; // reopened in the next paragraph
+  // Still open: closed here, reopened by the next paragraph (top) or by the parent element.
+  for (const [k, id] of mine.reverse()) {
+    html += rangeClose(k);
+    if (!top) ctx.handBack?.reopen.unshift([k, id]);
+  }
   return html;
 }
 
