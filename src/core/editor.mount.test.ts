@@ -784,6 +784,22 @@ describe("shared engine mount", () => {
     host.remove();
   });
 
+  it("numbers notes in the document's format (.doc endnotes in lower roman)", async () => {
+    const { readCfb, writeCfb } = await import("../adapters/doc/cfb");
+    const { parseFib, FC } = await import("../adapters/doc/fib");
+    const ref = (id: string) => `<sup class="docx-fnref" data-fn-id="${id}" data-fn-kind="endnote"></sup>`;
+    const cfb = readCfb(htmlToDoc(`<p>a${ref("e1")} b${ref("e2")}</p>`, undefined, [{ id: "e1", kind: "endnote", html: "<p>One</p>" }, { id: "e2", kind: "endnote", html: "<p>Two</p>" }]));
+    const fib = parseFib(cfb.get("WordDocument")!), table = cfb.get(fib.tableStream)!.slice();
+    const at = fib.fc(FC.dop).fc + 0x36;
+    table[at] = (table[at]! & 0x3f) | (2 << 6);
+    table[at + 1]! &= ~0x03;
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    createDocEditor(host, writeCfb([...cfb].map(([name, data]) => ({ name, data: name === fib.tableStream ? table : data }))));
+    expect(Array.from(host.querySelectorAll(".docx-fnref"), (r) => r.textContent)).toEqual(["i", "ii"]);
+    host.remove();
+  });
+
   it("renders, edits and round-trips footnotes (odt)", async () => {
     const { strFromU8, unzipSync } = await import("fflate");
     const content =

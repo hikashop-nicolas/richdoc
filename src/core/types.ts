@@ -129,6 +129,8 @@ export interface RichDoc {
       size, line-height, colour), applied to the note area so footnotes render at the document's
       footnote size/font instead of a hardcoded default. Empty when the document defines none. */
   noteCss?: string;
+  /** Footnote / endnote number formats (decimal, lowerRoman, upperRoman, lowerLetter, upperLetter); decimal when absent. */
+  noteFormats?: { footnote?: string; endnote?: string };
 }
 
 /** A named style's resolved appearance, so the editor can prefill the edit dialog. */

@@ -74,6 +74,7 @@ export function createDocAdapter(bytes: Uint8Array): Adapter {
         comments: parts.comments ?? [],
         page: sourcePage,
         notes: parts.notes,
+        noteFormats: parts.noteFormats,
         sectionBands: parts.sectionBands,
         paragraphStyles: parts.paragraphStyles,
         styleDefs: parts.styleDefs,

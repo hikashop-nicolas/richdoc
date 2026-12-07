@@ -55,6 +55,8 @@ export interface DocParts {
   paragraphStyles?: { id: string; name: string }[];
   styleCss?: string;
   styleDefs?: { id: string; kind: "paragraph" | "character"; css: Record<string, string> }[];
+  /** Footnote / endnote number formats, when not decimal. */
+  noteFormats?: { footnote?: string; endnote?: string };
   /** Even-page and first-page stories, kept read-only for the writer to carry over. */
   hfExtra?: { evenHeader?: string; evenFooter?: string; firstHeader?: string; firstFooter?: string; titlePage?: boolean };
 }
@@ -1877,6 +1879,24 @@ export function docDop(bytes: Uint8Array): Uint8Array | undefined {
   }
 }
 
+// nfc as the engine's number format tokens (9 and up, symbols and others, show as 1, 2, 3).
+const NFC_FMT = ["decimal", "upperRoman", "lowerRoman", "upperLetter", "lowerLetter"];
+/** Footnote / endnote number formats: the first section's sprmSNfcFtnRef / sprmSNfcEdnRef, else
+ *  the Dop's nfcFtnRef / nfcEdnRef (bits 2-5 and 6-9 of the word at 0x36). */
+export function docNoteFormats(bytes: Uint8Array): { footnote?: string; endnote?: string } | undefined {
+  const dop = docDop(bytes);
+  const w = dop && dop.length >= 0x38 ? dop[0x36]! | (dop[0x37]! << 8) : 0;
+  const out = { footnote: NFC_FMT[(w >> 2) & 15], endnote: NFC_FMT[(w >> 6) & 15] };
+  const g = docNoteSprms(bytes);
+  for (let i = 0; g && i + 4 <= g.length; i += 4) {
+    const op = g[i]! | (g[i + 1]! << 8), v = g[i + 2]! | (g[i + 3]! << 8);
+    if (op === 0x5040) out.footnote = NFC_FMT[v];
+    else if (op === 0x5043) out.endnote = NFC_FMT[v];
+    else if ((op >> 13) === 1) i--; // a one-byte operand
+  }
+  return out.footnote !== "decimal" || out.endnote !== "decimal" ? out : undefined;
+}
+
 export function docListSource(bytes: Uint8Array): ListSource | undefined {
   try {
     const cfb = readCfb(bytes);
@@ -2235,6 +2255,7 @@ function readParts(bytes: Uint8Array): DocParts {
     body: buildHtml(text, cpToFc, charSpans, paraSpans, refMap, cmtRefMap, imageAt, rmAuthors, sectionBreaks, textboxes, { mathml: equationMathml, present: !!eqNative }, floats, docLists, bookmarks, cmtRanges, dataStream, shapes, oleMath, drawShape, editShape, placeFrame, secAttrs),
     page,
     notes: notes.length ? notes : undefined,
+    noteFormats: notes.length ? soft(() => docNoteFormats(bytes), undefined) : undefined,
     comments: comments.length ? comments : undefined,
     header: header || undefined,
     footer: footer || undefined,
