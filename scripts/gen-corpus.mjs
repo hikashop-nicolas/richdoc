@@ -309,6 +309,51 @@ const FIXTURES = {
       `</draw:object></draw:frame> in a sentence.</text:p>`).join(""),
   },
 
+  // .doc character and paragraph properties, named styles and per-section headers; .doc only.
+  docprops: {
+    formats: ["doc"],
+    common:
+      '<style:style style:name="Standard" style:family="paragraph" style:class="text"/>' +
+      '<style:style style:name="Quote_20_Block" style:display-name="Quote Block" style:family="paragraph" style:parent-style-name="Standard">' +
+      '<style:paragraph-properties fo:margin-left="1.5cm" fo:margin-right="1.5cm" fo:background-color="#eeeeee"/><style:text-properties fo:font-style="italic" fo:color="#333399"/></style:style>',
+    styles:
+      PAGE_LAYOUT +
+      '<style:page-layout style:name="PL2"><style:page-layout-properties fo:page-width="21cm" fo:page-height="29.7cm" fo:margin="2cm"/></style:page-layout>' +
+      '<style:style style:name="Tsup" style:family="text"><style:text-properties style:text-position="super 58%"/></style:style>' +
+      '<style:style style:name="Tsub" style:family="text"><style:text-properties style:text-position="sub 58%"/></style:style>' +
+      '<style:style style:name="Thid" style:family="text"><style:text-properties text:display="none"/></style:style>' +
+      '<style:style style:name="Tds" style:family="text"><style:text-properties style:text-line-through-style="solid" style:text-line-through-type="double"/></style:style>' +
+      '<style:style style:name="Tdu" style:family="text"><style:text-properties style:text-underline-style="solid" style:text-underline-type="double"/></style:style>' +
+      '<style:style style:name="Twave" style:family="text"><style:text-properties style:text-underline-style="wave"/></style:style>' +
+      '<style:style style:name="Tsp" style:family="text"><style:text-properties fo:letter-spacing="0.1cm"/></style:style>' +
+      '<style:style style:name="Tshd" style:family="text"><style:text-properties fo:background-color="#ccddee"/></style:style>' +
+      '<style:style style:name="Pind" style:family="paragraph" style:parent-style-name="Standard"><style:paragraph-properties fo:margin-left="2cm" fo:margin-right="1cm" fo:text-indent="-1cm" fo:line-height="200%"/></style:style>' +
+      '<style:style style:name="Pex" style:family="paragraph" style:parent-style-name="Standard"><style:paragraph-properties fo:line-height="0.8cm" fo:background-color="#ffeecc"/></style:style>' +
+      '<style:style style:name="Pal" style:family="paragraph" style:parent-style-name="Standard"><style:paragraph-properties style:line-height-at-least="0.7cm" fo:keep-with-next="always" fo:keep-together="always"/></style:style>' +
+      '<style:style style:name="Ptab" style:family="paragraph" style:parent-style-name="Standard"><style:paragraph-properties><style:tab-stops>' +
+      '<style:tab-stop style:position="4cm" style:type="center"/><style:tab-stop style:position="12cm" style:type="right" style:leader-style="dotted" style:leader-text="."/></style:tab-stops></style:paragraph-properties></style:style>' +
+      '<style:style style:name="Pnext" style:family="paragraph" style:parent-style-name="Standard" style:master-page-name="Second"/>',
+    masterStyles:
+      '<style:master-page style:name="Standard" style:page-layout-name="PL">' +
+      '<style:header><text:p>First section header</text:p></style:header>' +
+      '<style:footer><text:p>First section footer</text:p></style:footer></style:master-page>' +
+      '<style:master-page style:name="Second" style:page-layout-name="PL2">' +
+      '<style:header><text:p>Second section header</text:p></style:header>' +
+      '<style:footer><text:p>Second section footer</text:p></style:footer></style:master-page>',
+    body:
+      '<text:p>Water is H<text:span text:style-name="Tsub">2</text:span>O and energy is mc<text:span text:style-name="Tsup">2</text:span>.</text:p>' +
+      '<text:p>Shown <text:span text:style-name="Thid">hidden words </text:span>then <text:span text:style-name="Tds">struck twice</text:span>, ' +
+      '<text:span text:style-name="Tdu">underlined twice</text:span>, <text:span text:style-name="Twave">waved</text:span>, ' +
+      '<text:span text:style-name="Tsp">spaced</text:span> and <text:span text:style-name="Tshd">shaded</text:span>.</text:p>' +
+      '<text:p text:style-name="Pind">A paragraph with a hanging indent, a right indent and double line spacing, long enough to wrap onto a second line.</text:p>' +
+      '<text:p text:style-name="Pex">Exact line spacing on a shaded paragraph.</text:p>' +
+      '<text:p text:style-name="Pal">At-least line spacing, kept with the next paragraph and kept together.</text:p>' +
+      '<text:p text:style-name="Ptab">Left<text:tab/>Centre<text:tab/>Right</text:p>' +
+      '<text:p text:style-name="Quote_20_Block">A paragraph in a named style of its own.</text:p>' +
+      '<text:p text:style-name="Pnext">The second section starts here, with its own header and footer.</text:p>' +
+      '<text:p>Its last paragraph.</text:p>',
+  },
+
   // Vertical Japanese text, which richdoc renders and round-trips specially.
   vertical: {
     styles:

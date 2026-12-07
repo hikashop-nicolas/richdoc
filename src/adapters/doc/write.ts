@@ -463,7 +463,7 @@ function collectRuns(node: Node, f: Fmt, runs: Run[]): void {
       if (tag === "sup" && el.classList.contains("docx-fnref")) {
         const kind = el.getAttribute("data-fn-kind") === "endnote" ? "endnote" : "footnote";
         const id = el.getAttribute("data-fn-id") || "";
-        runs.push({ ...mkRun("\x02", f), special: true, fnRef: { id, kind } });
+        runs.push({ ...mkRun("\x02", f), special: true, fnRef: { id, kind }, iss: 1 }); // a note mark is raised
         continue;
       }
       if (el.classList.contains("docx-comment-ref")) {

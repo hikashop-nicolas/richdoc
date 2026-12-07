@@ -89,6 +89,9 @@ def to_fodt_batch(soffice: str, srcs: list, outdir: Path) -> dict:
 # style names, colour-mode defaults) differs harmlessly between two conversions.
 PARA_PROPS = ["text-align", "margin-left", "margin-right", "text-indent", "break-before"]
 TEXT_PROPS = ["font-weight", "font-style", "color", "font-size", "background-color"]
+# Compared for .doc only, whose reader and writer carry them (the docx/odt checks predate them).
+DOC_PARA_PROPS = ["line-height", "line-height-at-least", "background-color", "keep-with-next", "keep-together", "writing-mode"]
+DOC_TEXT_PROPS = ["text-position", "letter-spacing", "text-line-through-type", "text-underline-type", "display"]
 
 
 def style_table(root) -> dict:
@@ -103,7 +106,7 @@ def style_table(root) -> dict:
             if not name:
                 continue
             props = {}
-            for kind, keys in ((("paragraph-properties"), PARA_PROPS), (("text-properties"), TEXT_PROPS)):
+            for kind, keys, extra in (("paragraph-properties", PARA_PROPS, DOC_PARA_PROPS), ("text-properties", TEXT_PROPS, DOC_TEXT_PROPS)):
                 el = st.find(Q["style"] + kind)
                 if el is None:
                     continue
@@ -111,6 +114,10 @@ def style_table(root) -> dict:
                     v = el.get(Q["fo"] + k)
                     if v is not None:
                         props[k] = v
+                for k in extra:
+                    v = next((el.get(Q[ns] + k) for ns in ("fo", "style", "text") if el.get(Q[ns] + k) is not None), None)
+                    if v is not None:
+                        props["doc:" + ("para-" if kind.startswith("para") else "") + k] = v
                 if kind == "text-properties":
                     u = el.get(Q["style"] + "text-underline-style")
                     if u and u != "none":
@@ -229,7 +236,7 @@ def shapes_of(root, text) -> list:
     return out
 
 
-def summarise(path: Path, content_only: bool = False) -> dict:
+def summarise(path: Path, content_only: bool = False, is_doc: bool = False) -> dict:
     root = ET.parse(path).getroot()
     styles = style_table(root)
     body = root.find(Q["office"] + "body")
@@ -239,21 +246,29 @@ def summarise(path: Path, content_only: bool = False) -> dict:
 
     paras, tables, notes, links, images, lists = [], [], [], [], 0, []
 
-    def para_entry(p, kind):
+    def para_entry(p, kind, in_list=False):
         st = styles.get(p.get(Q["text"] + "style-name"), {})
         # Run-level formatting actually applied inside this paragraph, as a sorted set, so
         # the comparison does not depend on how the runs happen to be split.
         runs = set()
         # Not the spans of a text box anchored here: the shapes summary has its text.
         boxed = {id(x) for d in p.iter() if d.tag.startswith(Q["draw"]) for x in d.iter(Q["text"] + "span")}
+        run_keys = TEXT_PROPS + ["underline"] + (["doc:" + k for k in DOC_TEXT_PROPS] if is_doc else [])
         for span in (x for x in p.iter(Q["text"] + "span") if id(x) not in boxed):
             sp = styles.get(span.get(Q["text"] + "style-name"), {})
-            for k in TEXT_PROPS + ["underline"]:
+            for k in run_keys:
                 if sp.get(k):
                     runs.add(f"{k}={sp[k]}")
         entry = {"kind": kind, "text": text_of(p), "runs": sorted(runs)}
         if not content_only:
             entry.update({k: v for k, v in st.items() if k in PARA_PROPS})
+        if is_doc:
+            # A list item's indents come from its list level in one file and the paragraph in
+            # the other; left alignment is the default whether it is written or not.
+            entry.update({k: v for k, v in st.items() if (k in PARA_PROPS and not (in_list and k in ("margin-left", "text-indent", "margin-right")))
+                          or k.startswith("doc:para-")})
+            if entry.get("text-align") in ("left", "start"):
+                del entry["text-align"]
         if kind == "h":
             entry["level"] = p.get(Q["text"] + "outline-level", "1")
         return entry
@@ -263,7 +278,7 @@ def summarise(path: Path, content_only: bool = False) -> dict:
         for c in node:
             tag = c.tag
             if tag in (Q["text"] + "p", Q["text"] + "h"):
-                entry = para_entry(c, "h" if tag.endswith("}h") else "p")
+                entry = para_entry(c, "h" if tag.endswith("}h") else "p", in_list)
                 (lists if in_list else paras).append(entry)
             elif tag == Q["text"] + "list":
                 walk(c, True)
@@ -327,33 +342,8 @@ def summarise(path: Path, content_only: bool = False) -> dict:
 
 # Differences that are understood. Each needs a reason, and they print on every run rather
 # than being silently dropped. A difference in the same place that is NOT one of these still
-# fails, so this stays a regression gate rather than a rubber stamp.
-#
-# The .doc entries are real gaps in the legacy writer, not artefacts: it rebuilds the whole
-# file from the edited body and does not yet carry these across. They are listed in
-# _plans/REMAINING.md as work to do, and this check is what will confirm the fixes.
-KNOWN: dict = {
-    ("comments.doc", "paragraphs"): (
-        ".doc: a comment's date is written as zeroes. Word 97's ATRD has no date field; the "
-        "date lives in a separate per-comment record that FIB entry 112 (fcAtrdExtra) points "
-        "at, and our FIB declares only 108 entries. Reaching it means claiming a later Word "
-        "format version for every document we write, which is a decision of its own."
-    ),
-    ("notes.doc", "notes"): (
-        ".doc: endnotes number 1, 2, 3 where the original used i, ii, iii. Not a section "
-        "property: both fixtures carry the same section sprms whether or not they have "
-        "endnotes, and adding the pair that looked like the note formats (0x5040 / 0x5042) "
-        "changed nothing. It is in the document properties, whose field offset is not "
-        "established, and the two files' property blocks differ wholesale so a byte diff "
-        "does not isolate it."
-    ),
-    ("fields.doc", "paragraphs"): (
-        ".doc: hyperlink text is written in the browser's default link blue (#0000ee) "
-        "rather than the colour the document used (#000080 here). The writer hardcodes it "
-        "because a link in the editor's HTML carries no colour of its own; matching one "
-        "fixture's navy would just be a different hardcode."
-    ),
-}
+# fails, so this stays a regression gate rather than a rubber stamp. None is open now.
+KNOWN: dict = {}
 
 
 LEN_RE = re.compile(r"^(-?\d+(?:\.\d+)?)(in|cm|mm|pt|pc)$")
@@ -452,12 +442,11 @@ def main() -> int:
                 failures.append(f"{out_file.name}: LibreOffice could not open what richdoc wrote")
                 continue
             checked += 1
-            # .doc is judged on content, not on resolved paragraph formatting. Its writer
-            # regenerates the whole file from the edited body rather than preserving it, so
-            # it does not carry the original's explicit alignment and indents; comparing
-            # those would report the design of the format's support, not a defect.
+            # .doc is judged on content plus the paragraph and run properties its writer
+            # carries (DOC_PARA_PROPS / DOC_TEXT_PROPS); it regenerates the whole file, so
+            # LibreOffice's own bookkeeping in the original is not compared.
             content_only = src.suffix == ".doc"
-            before, after = summarise(a, content_only), summarise(b, content_only)
+            before, after = summarise(a, content_only, content_only), summarise(b, content_only, content_only)
             if out_file.stem.endswith("~new"):
                 # Inserted anew, a wrapped shape is placed by its alignment, not its old offset.
                 for sh in before.get("shapes", []) + after.get("shapes", []):
