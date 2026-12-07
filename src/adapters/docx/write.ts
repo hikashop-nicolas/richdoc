@@ -10,7 +10,7 @@ import { toHex6, fontSizeToHalfPt, firstFontFamily, imageLayoutFromEl, blockBord
 import type { DocDefaultsEdit, ImageLayout, NewStyle, Note, PageBorder, PageGeometry } from "../../core/types";
 import { readDocDefaults, readThemeFonts, rFontsLatin } from "./fonts";
 import type { ThemeFonts } from "./fonts";
-import { W, R, PKG, REL_HYPERLINK, NS_DECLS, FMT0, HL_BY_HEX, JC_BY_ALIGN } from "./shared";
+import { W, R, PKG, REL_HYPERLINK, NS_DECLS, FMT0, HL_BY_HEX, JC_BY_ALIGN, MAX_TABLE_DEPTH, cutDeepTables } from "./shared";
 import type { Fmt } from "./shared";
 import { EMU_PER_PX, makeContainer, vmlLayoutKey, wrapElement, writeVmlLayout } from "./image-layout";
 import { mathmlToOmml } from "./omml";
@@ -1757,6 +1757,12 @@ function appendBlockInner(ctx: DocxCtx, body: Element, node: Node): void {
     appendTOC(ctx, body, el);
     return;
   }
+  const raw = el.getAttribute("data-docx-raw");
+  if (raw !== null) {
+    // An over-deep table kept as text: a marker now, spliced back in after the last serialize.
+    body.appendChild(ctx.doc.createComment(`rdoc-raw:${rawBlocks.push(raw) - 1}`));
+    return;
+  }
   const stash = el.getAttribute("data-docx-xml");
   if (stash) {
     // A passthrough block (a preserved element we do not model): re-emit it verbatim.
@@ -2028,7 +2034,8 @@ function dedupeRevisionIds(doc: Document): void {
 function rebuildPart(files: Record<string, Uint8Array>, partPath: string, html: string, bandHtml?: Map<string, string>): void {
   const xml = files[partPath];
   if (!xml) return;
-  const doc = new DOMParser().parseFromString(strFromU8(xml), "application/xml");
+  // Over-deep tables are cut first (the browser refuses very deep XML); the body comes from the HTML.
+  const doc = new DOMParser().parseFromString(cutDeepTables(strFromU8(xml), MAX_TABLE_DEPTH).xml, "application/xml");
   const isBody = /document\.xml$/.test(partPath);
   const container = isBody ? doc.getElementsByTagName("w:body")[0] : doc.documentElement;
   if (!container) {
@@ -2879,6 +2886,7 @@ function applyDocDefaults(files: Record<string, Uint8Array>, want: DocDefaultsEd
 // worker). Splitting this from the zip lets htmlToDocx and htmlToDocxAsync share it.
 function buildDocxFiles(html: string, original: Uint8Array, parts?: { path: string; html: string }[], opts?: DocxOpts): Record<string, Uint8Array> {
   const files = unzipSync(original);
+  rawBlocks = [];
   // Per-section header/footer HTML by key, so buildSectPr can mint a new part for an unlinked
   // section while rebuilding the body.
   const bandHtml = new Map<string, string>();
@@ -2906,8 +2914,15 @@ function buildDocxFiles(html: string, original: Uint8Array, parts?: { path: stri
   applyDone(files, opts?.done ?? new Map());
   applyDeletedComments(files, opts?.deletedComments ?? []);
   if (opts?.pageGeometry) { applyPageMargins(files, opts.pageGeometry); applyHFVariants(files, opts.pageGeometry, hfVariants); }
+  if (rawBlocks.length && files["word/document.xml"]) {
+    const raws = rawBlocks;
+    files["word/document.xml"] = strToU8(strFromU8(files["word/document.xml"]).replace(/<!--rdoc-raw:(\d+)-->/g, (m, i: string) => raws[Number(i)] ?? m));
+  }
+  rawBlocks = [];
   return files;
 }
+// Over-deep tables of the body being written, kept as text (see cutDeepTables).
+let rawBlocks: string[] = [];
 
 export function htmlToDocx(html: string, original: Uint8Array, parts?: { path: string; html: string }[], opts?: DocxOpts): Uint8Array {
   return zipSync(buildDocxFiles(html, original, parts, opts));

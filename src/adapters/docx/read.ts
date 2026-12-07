@@ -4,7 +4,7 @@ import { strFromU8, unzipSync } from "fflate";
 import { t } from "../../core/i18n";
 import { bytesToBase64, imageLayoutAttrs, placeholderPictureUrl } from "../../core/util";
 import type { CommentEntry, CommentThread, PageBorder, PageGeometry } from "../../core/types";
-import { W, R, XMLNS, NS_DECLS, IMG_MIME, escapeHtml, escapeAttr, HL_CSS, JC_TO_ALIGN } from "./shared";
+import { W, R, XMLNS, NS_DECLS, IMG_MIME, escapeHtml, escapeAttr, HL_CSS, JC_TO_ALIGN, RAW_NS, MAX_TABLE_DEPTH, cutDeepTables } from "./shared";
 import { ommlToMathml } from "./omml";
 import { ensureDingsFont } from "./materialdings";
 import { SYMBOL, WEBDINGS, WINGDINGS2, WINGDINGS3 } from "./dingbats";
@@ -16,6 +16,7 @@ import { shapeHtml } from "./shapes";
 import { findSmartArtDrawing, smartArtSvg } from "./smartart";
 import { chartHtml } from "./charts";
 import { EMPTY_TEXT, fieldHtml } from "../../core/feature/form-fields";
+import { serializeFlat } from "../../core/xml-ns";
 import type { ThemeFonts } from "./fonts";
 
 // The theme fonts of the document being read, so run and style fonts given as a theme
@@ -71,6 +72,8 @@ interface RenderCtx {
   openComments: Set<string>; // comment ids whose range spans across paragraphs (render state)
   commentOrder: string[]; // ids in document order, for the side panel
   bmNames?: Map<string, string>; // bookmark id -> name, so a w:bookmarkEnd (id only) can carry the name
+  tblDepth?: number; // nesting depth of the table being rendered
+  raws?: string[]; // over-deep tables cut from the part's text before parsing (cutDeepTables)
 }
 
 /** Read word/comments.xml into id -> comment (reactions parsed out, paraIds captured). */
@@ -131,6 +134,14 @@ function readCommentDone(file: Uint8Array | undefined): Set<string> {
 // Serialize an element with namespace declarations so it can be re-parsed standalone and
 // re-emitted verbatim on save (the "passthrough" of anything we don't model as editable).
 function serializePassthrough(node: Element): string {
+  try {
+    return serializeCloned(node);
+  } catch (e) {
+    if (!(e instanceof RangeError)) throw e;
+    return serializeFlat(node, NS_DECLS); // too deep for the recursive clone + serializer
+  }
+}
+function serializeCloned(node: Element): string {
   const clone = node.cloneNode(true) as Element;
   for (const [k, v] of Object.entries(NS_DECLS)) {
     try {
@@ -506,7 +517,10 @@ const isHeaderRow = (trPr: Element | undefined): boolean => {
   return !!h && !/^(0|false|off)$/.test(h.getAttribute("w:val") ?? "");
 };
 
-function tableHtml(tbl: Element, ctx: RenderCtx): string {
+function tableHtml(tbl: Element, ctxIn: RenderCtx): string {
+  const depth = (ctxIn.tblDepth ?? 0) + 1;
+  if (depth > MAX_TABLE_DEPTH) return `<div class="docx-pass-block" contenteditable="false"${passthroughAttr(tbl)}>${escapeHtml(visibleText(tbl))}</div>`;
+  const ctx: RenderCtx = { ...ctxIn, tblDepth: depth };
   const tblPr = tbl.getElementsByTagName("w:tblPr")[0];
   const tblGrid = tbl.getElementsByTagName("w:tblGrid")[0];
   // The table style's borders under the table's own (w:tblBorders sides override per side).
@@ -1022,22 +1036,22 @@ const inlinePassthrough = (el: Element, hide = false): string => `<span class="d
 function visibleText(root: Element): string {
   let out = "";
   const phases: boolean[] = []; // per open field: true once past its separator
-  const walk = (el: Element): void => {
-    for (const c of Array.from(el.children)) {
-      const tag = c.tagName;
-      if (tag === "w:fldChar") {
-        const t = c.getAttribute("w:fldCharType");
-        if (t === "begin") phases.push(false);
-        else if (t === "separate") { if (phases.length) phases[phases.length - 1] = true; }
-        else if (t === "end") phases.pop();
-      } else if (tag === "w:t" || tag === "w:delText") {
-        if (phases.every(Boolean)) out += c.textContent ?? "";
-      } else if (tag === "w:instrText" || tag === "w:delInstrText" || tag === "mc:Fallback") {
-        /* instructions, and the fallback copy of a drawing, are never shown */
-      } else walk(c);
-    }
-  };
-  walk(root);
+  // Iterative (document order), so very deep content cannot overflow the stack.
+  const stack: Element[] = Array.from(root.children).reverse();
+  while (stack.length) {
+    const c = stack.pop()!;
+    const tag = c.tagName;
+    if (tag === "w:fldChar") {
+      const t = c.getAttribute("w:fldCharType");
+      if (t === "begin") phases.push(false);
+      else if (t === "separate") { if (phases.length) phases[phases.length - 1] = true; }
+      else if (t === "end") phases.pop();
+    } else if (tag === "w:t" || tag === "w:delText") {
+      if (phases.every(Boolean)) out += c.textContent ?? "";
+    } else if (tag === "w:instrText" || tag === "w:delInstrText" || tag === "mc:Fallback") {
+      /* instructions, and the fallback copy of a drawing, are never shown */
+    } else for (let k = c.lastElementChild; k; k = k.previousElementSibling) stack.push(k);
+  }
   return out;
 }
 // An equation (m:oMath): rendered as MathML, with the original OMML kept in data-docx-xml so an
@@ -1454,6 +1468,13 @@ function flatBlocks(container: Element, stack: string[] = [], out: { node: Eleme
   return out;
 }
 
+// The w:t text of an unparsed XML fragment.
+function rawText(xml: string): string {
+  const ent: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'" };
+  return Array.from(xml.matchAll(/<w:t(?:\s[^>]*)?>([^<]*)<\/w:t>/g), (m) => m[1]!).join(" ")
+    .replace(/&(amp|lt|gt|quot|apos|#\d+|#x[0-9a-f]+);/gi, (_, e: string) => ent[e] ?? String.fromCodePoint(e[1] === "x" || e[1] === "X" ? parseInt(e.slice(2), 16) : parseInt(e.slice(1), 10)));
+}
+
 /** Render a block container (w:body or a header/footer root) to HTML. */
 function renderBlocks(container: Element, ctx: RenderCtx): string {
   let html = "";
@@ -1490,6 +1511,13 @@ function renderBlocks(container: Element, ctx: RenderCtx): string {
     if (node.tagName === "w:tbl") {
       flushList();
       html += tableHtml(node, ctx).replace(/^<table/, `<table${sdtAttr}`);
+      continue;
+    }
+    if (node.namespaceURI === RAW_NS) {
+      // An over-deep table cut before parsing: kept as its text, shown read-only.
+      flushList();
+      const raw = ctx.raws?.[Number(node.getAttribute("n"))] ?? "";
+      html += `<div class="docx-pass-block" contenteditable="false"${sdtAttr} data-docx-raw="${escapeAttr(raw)}">${escapeHtml(rawText(raw))}</div>`;
       continue;
     }
     if (node.tagName !== "w:p") {
@@ -2021,13 +2049,15 @@ export function docxToParts(bytes: Uint8Array, preunzipped?: Record<string, Uint
   STYLE_NUM = readStyleNumbering(files["word/styles.xml"]);
   const docXml = files["word/document.xml"];
   if (!docXml) return empty;
-  const doc = new DOMParser().parseFromString(strFromU8(docXml), "application/xml");
+  const cut = cutDeepTables(strFromU8(docXml), MAX_TABLE_DEPTH);
+  const doc = new DOMParser().parseFromString(cut.xml, "application/xml");
   const body = doc.getElementsByTagName("w:body")[0];
   if (!body) return empty;
   const rels = readRels(files["word/_rels/document.xml.rels"]);
   const comments = readComments(files["word/comments.xml"]);
   const num = readNumbering(files["word/numbering.xml"]);
   const ctx: RenderCtx = {
+    raws: cut.raws,
     files,
     rels,
     numbering: num.ordered,
