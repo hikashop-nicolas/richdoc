@@ -211,7 +211,7 @@ function paraStyleFor(doc: Document, auto: Element, created: Map<string, string>
     pp = doc.createElementNS(NS.style, "style:paragraph-properties");
     st.insertBefore(pp, st.firstChild);
   }
-  if (align) pp.setAttributeNS(NS.fo, "fo:text-align", rtl && (align === "left" || align === "right") ? align : align === "right" ? "end" : align === "center" ? "center" : "justify");
+  if (align) pp.setAttributeNS(NS.fo, "fo:text-align", rtl && (align === "left" || align === "right") ? (align === "left" ? "end" : "start") : align === "right" ? "end" : align === "center" ? "center" : "justify");
   if (rtl) pp.setAttributeNS(NS.style, "style:writing-mode", "rl-tb");
   else if (/^rl/.test(pp.getAttribute("style:writing-mode") ?? "")) pp.removeAttribute("style:writing-mode");
   if (indentPx) pp.setAttributeNS(NS.fo, "fo:margin-left", `${Math.round((indentPx / (96 / 2.54)) * 1000) / 1000}cm`);

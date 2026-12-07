@@ -166,7 +166,7 @@ describe("odt paragraph indents, spacing and direction", () => {
     expect(p2).toContain('style:line-height-at-least="0.8cm"');
     expect(p2).not.toContain("fo:line-height");
     const p3 = st(xml.match(/text:style-name="([^"]+)">مرحبا/)![1]!);
-    expect(p3).toContain('fo:text-align="left"');
+    expect(p3).toContain('fo:text-align="end"');
     expect(p3).toContain('style:writing-mode="rl-tb"');
   });
 });
