@@ -211,4 +211,11 @@ describe("corpus regressions", () => {
     expect(xml).toMatch(/<w:tabs><w:tab w:val="left" w:pos="0"[^>]*\/><w:tab w:val="clear" w:pos="720"[^>]*\/><w:tab w:val="right" w:pos="9000"\/><\/w:tabs>/);
     expect(xml).toMatch(/<w:ind w:left="709" w:hanging="283"\/>/);
   });
+
+  it("does not number a paragraph from the old numbering of a tracked property change", () => {
+    const body = p("Start") + '<w:p><w:pPr><w:pStyle w:val="Heading1"/><w:pPrChange w:id="1" w:author="a"><w:pPr><w:pStyle w:val="ListBullet"/><w:numPr><w:ilvl w:val="0"/><w:numId w:val="3"/></w:numPr></w:pPr></w:pPrChange></w:pPr><w:r><w:t>Changed</w:t></w:r></w:p>';
+    expect(docxToHtml(docx(body))).toMatch(/<h1[^>]*>Changed<\/h1>/);
+    const xml = saved(docx(body));
+    expect((xml.match(/<w:numPr>/g) ?? []).length).toBe(1);
+  });
 });

@@ -1246,13 +1246,14 @@ function parseWTabs(pPr: Element | undefined): { pos: number; val: string; leade
     .filter((s) => s.pos > 0);
 }
 function paragraphInfo(p: Element, numbering: Map<string, boolean>, numLevels?: Map<string, LvlFmt[]>): PInfo {
-  const pPr = p.getElementsByTagName("w:pPr")[0];
+  const pPr = kid(p, "w:pPr"); // not a text box paragraph's inside a run
   let heading = 0;
-  const rawStyle = pPr?.getElementsByTagName("w:pStyle")[0]?.getAttribute("w:val") ?? "";
+  // Own children only: a w:pPrChange inside holds the old style and numbering.
+  const rawStyle = kid(pPr, "w:pStyle")?.getAttribute("w:val") ?? "";
   const styleVal = rawStyle.replace(/\s+/g, "");
   const hm = /^heading([1-9])$/i.exec(styleVal);
   if (hm) heading = Number(hm[1]);
-  const directNumPr = pPr?.getElementsByTagName("w:numPr")[0];
+  const directNumPr = kid(pPr, "w:numPr");
   // Numbering from the paragraph style (not for headings, which stay headings).
   const styleNum = !directNumPr && !heading ? STYLE_NUM.get(rawStyle) : undefined;
   const numPr = directNumPr ?? (styleNum ? pPr : undefined);
