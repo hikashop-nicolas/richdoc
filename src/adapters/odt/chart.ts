@@ -24,6 +24,8 @@ export interface OdtChartRead {
   model: ChartModel;
   look: ChartType;
   colors: string[];
+  /** chart:subtitle text, drawn under the title (not edited). */
+  subtitle?: string;
 }
 
 const kids = (e: Element | null | undefined, tag: string): Element[] => (e ? Array.from(e.children).filter((c) => c.tagName === tag) : []);
@@ -108,32 +110,75 @@ function readGrid(table: Element): { grid: Cell[][]; headRows: number; headCols:
   return { grid, headRows, headCols };
 }
 
-/** Replace the table's rows and columns with `grid` (its first `headRows` rows as header rows). */
+/** The table's rows, cells and columns as elements, repeats expanded (shared, not cloned). */
+function gridElements(table: Element): { rows: Element[]; cells: Element[][]; cols: Element[] } {
+  const rows: Element[] = [], cells: Element[][] = [], cols: Element[] = [];
+  const walk = (e: Element) => {
+    for (const c of Array.from(e.children)) {
+      if (c.tagName === "table:table-column") for (let i = Math.min(Number(c.getAttribute("table:number-columns-repeated")) || 1, 1024); i > 0; i--) cols.push(c);
+      else if (c.tagName === "table:table-row") {
+        const r: Element[] = [];
+        for (const td of Array.from(c.children)) if (td.tagName === "table:table-cell" || td.tagName === "table:covered-table-cell") for (let i = Math.min(Number(td.getAttribute("table:number-columns-repeated")) || 1, 1024); i > 0; i--) r.push(td);
+        for (let i = Math.min(Number(c.getAttribute("table:number-rows-repeated")) || 1, 4096); i > 0 && rows.length < MAX_GRID; i--) { rows.push(c); cells.push(r); }
+      } else if (/^table:table-(header-)?(rows|columns)$|^table:table-(row|column)-group$/.test(c.tagName)) walk(c);
+    }
+  };
+  walk(table);
+  return { rows, cells, cols };
+}
+
+const VALUE_ATTRS = ["office:value-type", "office:value", "office:date-value", "office:time-value", "office:boolean-value", "office:string-value", "table:number-columns-repeated", "table:number-rows-repeated", "table:number-columns-spanned", "table:number-rows-spanned", "table:formula"];
+/** Copy `from`'s attributes (its style, currency...) onto `to`, leaving out the value and repeats. */
+function copyLook(from: Element | undefined, to: Element): void {
+  for (const a of Array.from(from?.attributes ?? [])) if (!VALUE_ATTRS.includes(a.name) && !a.name.startsWith("xmlns")) to.setAttributeNS(a.namespaceURI, a.name, a.value);
+}
+
+/** Replace the table's rows and columns with `grid` (its first `headRows` rows as header rows).
+ *  Row, column and cell styles stay with their place; new rows take the last row's. */
 function writeGrid(doc: Document, table: Element, grid: Cell[][], headRows: number, headCols: number): void {
+  const old = gridElements(table);
   while (table.firstChild) table.removeChild(table.firstChild);
   const width = Math.max(1, ...grid.map((r) => r.length));
   const el = (tag: string) => doc.createElementNS(tag.startsWith("text:") ? NS.text : tag.startsWith("office:") ? NS.office : NS.table, tag);
-  const cols = (wrapTag: string, n: number) => {
+  const lastOld = old.rows.length - 1;
+  const oldAt = (r: number): number => (r < old.rows.length ? r : r >= headRows && lastOld >= headRows ? lastOld : -1);
+  const cols = (wrapTag: string, from: number, n: number) => {
     if (n <= 0) return;
-    const w = el(wrapTag), c = el("table:table-column");
-    if (n > 1) c.setAttributeNS(NS.table, "table:number-columns-repeated", String(n));
-    w.appendChild(c);
+    const w = el(wrapTag);
+    // Consecutive columns with the same look share one element.
+    for (let i = from; i < from + n;) {
+      const src = old.cols[i] ?? old.cols[old.cols.length - 1];
+      let k = 1;
+      while (i + k < from + n && (old.cols[i + k] ?? old.cols[old.cols.length - 1]) === src) k++;
+      const c = el("table:table-column");
+      copyLook(src, c);
+      if (k > 1) c.setAttributeNS(NS.table, "table:number-columns-repeated", String(k));
+      w.appendChild(c);
+      i += k;
+    }
     table.appendChild(w);
   };
   const hc = Math.min(headCols, width);
-  cols("table:table-header-columns", hc);
-  cols("table:table-columns", width - hc);
-  const rowsEl = (wrapTag: string, rows: Cell[][]) => {
+  cols("table:table-header-columns", 0, hc);
+  cols("table:table-columns", hc, width - hc);
+  const rowsEl = (wrapTag: string, rows: Cell[][], first: number) => {
     if (!rows.length) return;
     const w = el(wrapTag);
-    for (const r of rows) {
+    rows.forEach((r, k) => {
       const tr = el("table:table-row");
+      const o = oldAt(first + k);
+      copyLook(old.rows[o], tr);
       for (let i = 0; i < width; i++) {
         const v = r[i] ?? null;
         const td = el("table:table-cell");
+        const was = old.cells[o]?.[i];
+        copyLook(was?.tagName === "table:table-cell" ? was : undefined, td);
         const p = el("text:p");
+        const wasType = was?.getAttribute("office:value-type") ?? "";
+        if (typeof v !== "number") td.removeAttributeNS(NS.office, "currency");
         if (typeof v === "number") {
-          td.setAttributeNS(NS.office, "office:value-type", "float");
+          // A percentage or currency cell keeps its kind.
+          td.setAttributeNS(NS.office, "office:value-type", wasType === "percentage" || wasType === "currency" ? wasType : "float");
           td.setAttributeNS(NS.office, "office:value", String(v));
           p.textContent = String(v);
         } else if (typeof v === "string" && v !== "") {
@@ -144,11 +189,11 @@ function writeGrid(doc: Document, table: Element, grid: Cell[][], headRows: numb
         tr.appendChild(td);
       }
       w.appendChild(tr);
-    }
+    });
     table.appendChild(w);
   };
-  rowsEl("table:table-header-rows", grid.slice(0, headRows));
-  rowsEl("table:table-rows", grid.slice(headRows));
+  rowsEl("table:table-header-rows", grid.slice(0, headRows), 0);
+  rowsEl("table:table-rows", grid.slice(headRows), headRows);
 }
 
 const cellText = (v: Cell): string => (v === null ? "" : typeof v === "number" ? String(v) : v);
@@ -324,7 +369,9 @@ function readLayout(l: Layout): OdtChartRead {
   const colors = isRound(look)
     ? (p.series[0] ? kids(p.series[0], "chart:data-point").map((d) => colorOf(doc, d, false)).filter((c): c is string => !!c) : [])
     : p.series.map((s, j) => colorOf(doc, s, line) ?? PALETTE[j % PALETTE.length]!);
-  return { model: { title, categories, series, type, legend, dataLabels: labelsOn, fixed: !type }, look, colors };
+  const subEl = kid(p.chart, "chart:subtitle");
+  const subtitle = subEl ? kids(subEl, "text:p").map((t) => t.textContent ?? "").join(" ").trim() : "";
+  return { model: { title, categories, series, type, legend, dataLabels: labelsOn, fixed: !type }, look, colors, ...(subtitle ? { subtitle } : {}) };
 }
 
 /** A chart object's content.xml as the dialog's model; undefined when its data is not all in its own table. */
@@ -598,7 +645,7 @@ export function odtChartSvgUrl(read: OdtChartRead, wPx: number, hPx: number): st
   const spec = sanitize({ type: look, categories: m.categories, series: m.series, title: m.title || undefined, legend: m.legend as LegendPos | undefined, dataLabels: !!m.dataLabels });
   const theme: Record<string, string> = { dk1: "000000", lt1: "FFFFFF", dk2: "000000", lt2: "EEEEEE" };
   for (let i = 0; i < 6; i++) theme[`accent${i + 1}`] = (colors[i] ?? PALETTE[i]!).toUpperCase();
-  const svg = chartToSvg(chartXml(spec), theme, wPx * PX_PT, hPx * PX_PT);
+  const svg = chartToSvg(chartXml(spec), theme, wPx * PX_PT, hPx * PX_PT, { subtitle: read.subtitle });
   return svg ? `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}` : undefined;
 }
 
