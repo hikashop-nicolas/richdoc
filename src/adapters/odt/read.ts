@@ -98,6 +98,49 @@ interface RCtx {
   script: { script: "a" | "l" }; // running script of the current paragraph (weak chars follow it)
   shapes: ShapeCtx; // graphic styles and markers for drawing shapes
   controls?: Map<string, Element>; // form controls (office:forms) by id, for draw:control
+  dataStyles?: Map<string, string>; // date/time data style name -> Word date pattern
+}
+
+/** Date and time data styles as Word patterns (dd/MM/yyyy, HH:mm), by style name. */
+function collectDataStyles(docs: (Document | undefined)[]): Map<string, string> {
+  const out = new Map<string, string>();
+  for (const d of docs) {
+    if (!d) continue;
+    for (const tag of ["number:date-style", "number:time-style"]) {
+      for (const st of Array.from(d.getElementsByTagName(tag))) {
+        const name = st.getAttribute("style:name");
+        if (!name || out.has(name)) continue;
+        const twelve = st.getElementsByTagName("number:am-pm").length > 0;
+        let pat = "";
+        for (const c of Array.from(st.children)) {
+          const long = c.getAttribute("number:style") === "long";
+          const textual = c.getAttribute("number:textual") === "true";
+          switch (c.tagName) {
+            case "number:day": pat += long ? "dd" : "d"; break;
+            case "number:month": pat += textual ? (long ? "MMMM" : "MMM") : long ? "MM" : "M"; break;
+            case "number:year": pat += long ? "yyyy" : "yy"; break;
+            case "number:day-of-week": pat += long ? "dddd" : "ddd"; break;
+            case "number:hours": pat += twelve ? (long ? "hh" : "h") : long ? "HH" : "H"; break;
+            case "number:minutes": pat += long ? "mm" : "m"; break;
+            case "number:seconds": pat += long ? "ss" : "s"; break;
+            case "number:am-pm": pat += "AM/PM"; break;
+            case "number:text": { const v = c.textContent ?? ""; pat += /[A-Za-z']/.test(v) ? `'${v.replace(/'/g, "")}'` : v; break; }
+          }
+        }
+        if (pat) out.set(name, pat);
+      }
+    }
+  }
+  return out;
+}
+const NUM_SW: Record<string, string> = { i: "\\* roman", I: "\\* ROMAN", a: "\\* alphabetic", A: "\\* ALPHABETIC" };
+/** An ODF field's format as a Word switch: a page number's num-format, a date's data style. */
+function odfFieldFmt(el: Element, ctx: RCtx): string | null {
+  const nf = el.getAttribute("style:num-format");
+  if (nf && NUM_SW[nf]) return NUM_SW[nf]!;
+  const ds = el.getAttribute("style:data-style-name");
+  const pat = ds ? ctx.dataStyles?.get(ds) : undefined;
+  return pat ? `\\@ "${pat}"` : null;
 }
 
 /** Page geometry (compact JSON) from a style:page-layout-properties element, for per-section
@@ -248,11 +291,13 @@ function seqFieldHtml(name: string, cached: string): string {
 }
 // A live document field (PAGE / NUMPAGES / DATE / TIME / AUTHOR / FILENAME); the same span the
 // engine recomputes and the odt writer serializes back to the matching ODF field element.
-function infoFieldHtml(kind: string, cached: string, display?: string | null): string {
+function infoFieldHtml(kind: string, cached: string, display?: string | null, fmt?: string | null, dataStyle?: string | null): string {
   // A file-name field chooses what it shows (name, name-and-extension, path, full); carrying
   // it means the writer can put back what the document asked for instead of guessing.
   const d = display ? ` data-field-display="${escapeAttr(display)}"` : "";
-  return `<span class="docx-field" data-field="${kind}"${d} contenteditable="false">${escapeHtml(cached)}</span>`;
+  const f = fmt ? ` data-field-fmt="${escapeAttr(fmt)}"` : "";
+  const ds = fmt && dataStyle ? ` data-odt-ds="${escapeAttr(dataStyle)}" data-odt-ds-fmt="${escapeAttr(fmt)}"` : "";
+  return `<span class="docx-field" data-field="${kind}"${d}${f}${ds} contenteditable="false">${escapeHtml(cached)}</span>`;
 }
 
 /** A draw:frame holding a draw:image -> an <img> with a data URL; otherwise passthrough. The
@@ -917,16 +962,16 @@ function inlineToHtml(el: Element, ctx: RCtx): string {
       // (so a footer page number is right on every page); date / time / author / file-name keep
       // their cached snapshot and round-trip as real fields instead of degrading to passthrough.
       case "text:page-number":
-        html += infoFieldHtml("PAGE", child.textContent ?? "");
+        html += infoFieldHtml("PAGE", child.textContent ?? "", null, odfFieldFmt(child, ctx));
         break;
       case "text:page-count":
-        html += infoFieldHtml("NUMPAGES", child.textContent ?? "");
+        html += infoFieldHtml("NUMPAGES", child.textContent ?? "", null, odfFieldFmt(child, ctx));
         break;
       case "text:date":
-        html += infoFieldHtml("DATE", child.textContent ?? "");
+        html += infoFieldHtml("DATE", child.textContent ?? "", null, odfFieldFmt(child, ctx), child.getAttribute("style:data-style-name"));
         break;
       case "text:time":
-        html += infoFieldHtml("TIME", child.textContent ?? "");
+        html += infoFieldHtml("TIME", child.textContent ?? "", null, odfFieldFmt(child, ctx), child.getAttribute("style:data-style-name"));
         break;
       case "text:author-name":
         html += infoFieldHtml("AUTHOR", child.textContent ?? "");
@@ -1114,7 +1159,7 @@ function collectMasterBands(files: Record<string, Uint8Array>): Map<string, { he
   if (!raw) return out;
   const doc = new DOMParser().parseFromString(strFromU8(raw), "application/xml");
   const faces = collectFontFaces(doc);
-  const ctx: RCtx = { files, styles: collectTextStyles(doc, faces), paras: collectParaStyles(doc), cellStyles: collectCellStyles(doc), tableMargins: collectTableMargins(doc), listStyles: collectListStyles(doc), listSpecs: collectListSpecs(doc), namedStyles: new Set(), autoParent: new Map(), namedCharStyles: new Set(), textAutoParent: new Map(), threads: [], rangedNames: new Set(), openComment: new Set(), changes: new Map(), openIns: new Set(), graphicStyles: collectGraphicStyles(doc, lenToPx), paraBreaks: collectParaBreaks(doc), listStarts: collectListStarts(doc), listRun: { last: 0 }, tabStops: collectTabStops(doc, lenToPx), textStash: collectStyleStashes(doc, "text"), paraStash: collectStyleStashes(doc, "paragraph"), masterGeoms: collectMasterGeoms(files["styles.xml"], lenToPx), paraText: collectParaTextCss(doc, faces), eaSplit: hasAsianProps(raw), script: { script: "l" }, shapes: collectShapeStyles([doc], lenToPx) };
+  const ctx: RCtx = { files, styles: collectTextStyles(doc, faces), paras: collectParaStyles(doc), cellStyles: collectCellStyles(doc), tableMargins: collectTableMargins(doc), listStyles: collectListStyles(doc), listSpecs: collectListSpecs(doc), namedStyles: new Set(), autoParent: new Map(), namedCharStyles: new Set(), textAutoParent: new Map(), threads: [], rangedNames: new Set(), openComment: new Set(), changes: new Map(), openIns: new Set(), graphicStyles: collectGraphicStyles(doc, lenToPx), paraBreaks: collectParaBreaks(doc), listStarts: collectListStarts(doc), listRun: { last: 0 }, tabStops: collectTabStops(doc, lenToPx), textStash: collectStyleStashes(doc, "text"), paraStash: collectStyleStashes(doc, "paragraph"), masterGeoms: collectMasterGeoms(files["styles.xml"], lenToPx), paraText: collectParaTextCss(doc, faces), eaSplit: hasAsianProps(raw), script: { script: "l" }, shapes: collectShapeStyles([doc], lenToPx), dataStyles: collectDataStyles([doc]) };
   const render = (master: Element, tag: string): string => {
     const el = master.getElementsByTagName(tag)[0];
     if (!el) return "";
@@ -1223,7 +1268,7 @@ export function odtToParts(bytes: Uint8Array, preunzipped?: Record<string, Uint8
     for (const [k, v] of collectListStarts(sdoc)) if (!listStarts.has(k)) listStarts.set(k, v);
     for (const [k, v] of collectTabStops(sdoc, lenToPx)) if (!tabStops.has(k)) tabStops.set(k, v);
   }
-  const ctx: RCtx = { files, styles: collectTextStyles(doc, fontFaces), paras: collectParaStyles(doc), cellStyles: collectCellStyles(doc), tableMargins: collectTableMargins(doc), listStyles: collectListStyles(doc), listSpecs: collectListSpecs(doc), namedStyles: ps.namedPara, autoParent: collectAutoParents(doc, "paragraph"), namedCharStyles: ps.namedChar, textAutoParent: collectAutoParents(doc, "text"), threads: [], rangedNames, openComment: new Set(), changes: readChanges(body), openIns: new Set(), graphicStyles, paraBreaks, listStarts, listRun: { last: 0 }, tabStops, textStash: collectStyleStashes(doc, "text"), paraStash: collectStyleStashes(doc, "paragraph"), masterGeoms: collectMasterGeoms(files["styles.xml"], lenToPx), masterBands, notes: [], paraText: collectParaTextCss(doc, fontFaces), eaSplit: hasAsianProps(files["styles.xml"], content), script: { script: "l" }, shapes: collectShapeStyles([doc, stylesDoc], lenToPx) };
+  const ctx: RCtx = { files, styles: collectTextStyles(doc, fontFaces), paras: collectParaStyles(doc), cellStyles: collectCellStyles(doc), tableMargins: collectTableMargins(doc), listStyles: collectListStyles(doc), listSpecs: collectListSpecs(doc), namedStyles: ps.namedPara, autoParent: collectAutoParents(doc, "paragraph"), namedCharStyles: ps.namedChar, textAutoParent: collectAutoParents(doc, "text"), threads: [], rangedNames, openComment: new Set(), changes: readChanges(body), openIns: new Set(), graphicStyles, paraBreaks, listStarts, listRun: { last: 0 }, tabStops, textStash: collectStyleStashes(doc, "text"), paraStash: collectStyleStashes(doc, "paragraph"), masterGeoms: collectMasterGeoms(files["styles.xml"], lenToPx), masterBands, notes: [], paraText: collectParaTextCss(doc, fontFaces), eaSplit: hasAsianProps(files["styles.xml"], content), script: { script: "l" }, shapes: collectShapeStyles([doc, stylesDoc], lenToPx), dataStyles: collectDataStyles([doc, stylesDoc]) };
   ctx.controls = formControls(body);
   let html = "";
   for (const block of Array.from(body.children)) {

@@ -828,7 +828,8 @@ function appendInline(ctx: DocxCtx, node: Node, parent: Element, f: Fmt, del = f
     // A field (page number / count / caption sequence): a w:fldSimple whose cached result is shown.
     if (el.classList.contains("docx-field")) {
       const k = el.getAttribute("data-field") || "PAGE";
-      const instr = k === "seq" ? ` SEQ ${el.getAttribute("data-seq") || "Figure"} \\* ARABIC ` : ` ${k} `;
+      const fmt = el.getAttribute("data-field-fmt");
+      const instr = k === "seq" ? ` SEQ ${el.getAttribute("data-seq") || "Figure"} \\* ARABIC ` : ` ${k} ${fmt ? `${fmt} ` : ""}`;
       const fld = ctx.doc.createElementNS(W, "w:fldSimple");
       fld.setAttributeNS(W, "w:instr", instr);
       fld.appendChild(makeRun(ctx, el.textContent || "", f, del, change, stash4));

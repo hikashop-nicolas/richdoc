@@ -555,6 +555,12 @@ const dict: Dict = {
   insFfText: "Text field",
   insFfDate: "Date picker",
   tableNested: "Insert table in this cell",
+  docFieldBar: "Field",
+  docFieldUpdate: "Update field",
+  docFieldFormat: "Field format",
+  docFieldDefault: "Default",
+  docFieldToText: "Convert to text",
+  docFieldDelete: "Delete field",
 };
 
 export default dict;

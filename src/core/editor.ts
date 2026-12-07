@@ -4,6 +4,7 @@
 // reference adapter; odt reuses this same engine.
 
 import { t, getLocale } from "./i18n";
+import { numFmtOf } from "./fieldfmt";
 import { formatPageNumber, firstFontFamily, fontSizeToHalfPt } from "./util";
 import { defaultPageGeometry, paginate } from "./page";
 import type { Adapter, BlockChanges, BlockPosition, DocExtra, EditorOptions, RichEditor, RichDoc, SecGeom, Note, UndoHandler } from "./types";
@@ -13,6 +14,7 @@ import { setupImageLayout } from "./feature/image-layout";
 import { setupShapeEdit } from "./feature/shape-edit";
 import { setupChartEdit } from "./feature/chart-edit";
 import { setupFormFields } from "./feature/form-fields";
+import { setupFieldBar } from "./feature/field-bar";
 import { setupPageView } from "./feature/page-view";
 import { setupToolbar } from "./feature/toolbar";
 import { setupTableEdit } from "./feature/table-edit";
@@ -232,7 +234,7 @@ export function createRichEditor(container: HTMLElement, adapter: Adapter, optio
   // laid out per-section instead (each box carries its own direction), so this is false there.
   const isVertical = (): boolean => caps.verticalText && !!geometry.vertical && !doc.querySelector("[data-rdoc-secbreak], [data-rdoc-secstart]");
   // A 1-based page number rendered per the document's page-number restart (start at N) + format.
-  const formatPage = (n: number): string => formatPageNumber((geometry.pageNumStart ?? 1) + n - 1, geometry.pageNumFormat);
+  const formatPage = (n: number, fmt?: string): string => formatPageNumber((geometry.pageNumStart ?? 1) + n - 1, fmt ?? geometry.pageNumFormat);
   applyGeometry();
 
   const band = (cls: string, label: string, html: string): HTMLElement | null => {
@@ -943,8 +945,9 @@ export function createRichEditor(container: HTMLElement, adapter: Adapter, optio
     for (const f of Array.from(el.querySelectorAll<HTMLElement>(".docx-field"))) {
       const k = f.getAttribute("data-field");
       // PAGE honours a page-number restart (start at N) and format (roman / letters / decimal).
-      if (k === "PAGE") f.textContent = formatPage(page);
-      else if (k === "NUMPAGES") f.textContent = String(total);
+      const nf = numFmtOf(f.getAttribute("data-field-fmt"));
+      if (k === "PAGE") f.textContent = formatPage(page, nf);
+      else if (k === "NUMPAGES") f.textContent = formatPageNumber(total, nf);
     }
   };
   // Clone the header and footer variant that applies to page `p` (0-based) into the overlay, with
@@ -2071,6 +2074,16 @@ export function createRichEditor(container: HTMLElement, adapter: Adapter, optio
   const chartEdit = adapter.charts ? setupChartEdit({ wrap, regions, mark, getActiveEl: () => activeEl, hooks: adapter.charts }) : null;
   // Form fields and content controls: filled in place; Insert > Forms adds them.
   const formFields = setupFormFields({ wrap, regions, mark, getActiveEl: () => activeEl });
+  // Document fields (page number, date, TOC...): tap one to update, format or delete it.
+  const fieldBar = setupFieldBar({
+    wrap,
+    inDoc: (n) => regions.some((r) => r.contains(n)) || hflayer.contains(n) || noteslayer.contains(n),
+    mark: () => mark(),
+    now: () => (options.now ? new Date(options.now) : new Date()),
+    author: () => options.author || "",
+    fileName: () => options.fileName || "",
+    reflow: () => scheduleReflow(),
+  });
   // External clipboard HTML is normalized onto the editor vocabulary (see feature/paste.ts).
   setupPaste({ wrap, regions, mark });
 
@@ -2378,6 +2391,7 @@ export function createRichEditor(container: HTMLElement, adapter: Adapter, optio
       shapeEdit?.teardown();
       chartEdit?.teardown();
       formFields.teardown();
+      fieldBar.teardown();
       outline.teardown();
       findReplace.teardown();
       assist?.teardown();
