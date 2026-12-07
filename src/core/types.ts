@@ -100,7 +100,38 @@ export interface PageGeometry {
   titlePage?: boolean;
   /** Different odd & even page header/footer (docx w:evenAndOddHeaders, odt *-left). */
   evenOdd?: boolean;
+  /** How the (final) section starts; absent = on a new page. */
+  start?: SectionStart;
+  /** A line between columns (docx w:cols@w:sep, odt style:column-sep, doc sprmSLBetween). */
+  colSep?: boolean;
+  /** Unequal columns: each column's width and the space after it, in px. */
+  colWidths?: number[];
+  colSpaces?: number[];
+  /** Binding gutter in px, added to the inside margin. */
+  gutter?: number;
+  /** Mirror margins on facing pages (document-level): left/right become inside/outside. */
+  mirrorMargins?: boolean;
+  /** The page colour, 6-hex without # (document-level). */
+  pageColor?: string;
+  /** Footnote / endnote number formats (document-level; seeded from RichDoc.noteFormats). */
+  noteFmt?: { footnote?: string; endnote?: string };
 }
+
+/** The section and page setup options a format can hold. */
+export interface PageOptions {
+  starts: SectionStart[]; // section break types it can save
+  columnBreak: boolean;
+  colSep: boolean;
+  colWidths: boolean;
+  gutter: boolean;
+  hfDistance: boolean;
+  mirror: boolean;
+  pageColor: boolean;
+  noteFormat: boolean;
+}
+
+/** How a section starts: on a new page (the default), on the same page, or on the next odd / even page. */
+export type SectionStart = "nextPage" | "continuous" | "evenPage" | "oddPage";
 
 /** The editable model the engine renders: body + header/footer HTML, comments, fonts. */
 export interface RichDoc {
@@ -221,6 +252,8 @@ export interface Capabilities {
       "leading"  = the first paragraph of the section (odt master-page / data-rdoc-secstart),
       false      = sections are not authorable. */
   sections: "trailing" | "leading" | false;
+  /** Section and page options the format can save (unset = none of them). */
+  pageOptions?: PageOptions;
   /** Page-number authoring: "full" = format + restart (docx), "format" = format only
       (odt has no page-layout home for a start number), false = not authorable. */
   pageNumbering: "full" | "format" | false;
@@ -258,6 +291,13 @@ export interface SecGeom {
   lineNumberRestart?: "continuous" | "newPage" | "newSection";
   lineNumberStart?: number; // starting line number (round-tripped)
   pageVAlign?: "top" | "center" | "both" | "bottom"; // page-content vertical alignment (docx only)
+  start?: SectionStart; // how this section starts (absent = next page)
+  colSep?: boolean; // a line between columns
+  colWidths?: number[]; // unequal columns: widths in px
+  colSpaces?: number[]; // ...and the space after each, in px
+  gutter?: number; // binding gutter in px
+  hdrDist?: number; // header distance from the top edge, px
+  ftrDist?: number; // footer distance from the bottom edge, px
 }
 
 /** A footnote / endnote body. The inline reference in the body HTML carries the matching id. */

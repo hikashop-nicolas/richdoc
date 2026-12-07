@@ -57,6 +57,13 @@
 .docxedit-pagesetup-field { display: flex; flex-direction: column; gap: 2px; flex: 1 1 calc(50% - 4px); min-width: 0; }
 .docxedit-pagesetup-fieldlabel { font-size: 11px; color: #c7cbd1; }
 .docxedit-pagesetup-field input { width: 100%; box-sizing: border-box; }
+.docxedit-pagesetup-field[hidden] { display: none; }
+/* Page setup grew: its body scrolls inside the screen (a phone) while the title and buttons stay. */
+.docxedit-dialog.docxedit-pagesetup { max-height: calc(100vh - 24px); max-height: calc(100dvh - 24px); box-sizing: border-box; }
+.docxedit-pagesetup-body { display: flex; flex-direction: column; gap: 10px; overflow-y: auto; min-height: 0; margin: 0 -6px; padding: 2px 6px; overscroll-behavior: contain; }
+.docxedit-pagesetup-head { font-size: 12px; font-weight: 600; color: #c7cbd1; border-top: 1px solid var(--rdoc-btn-border, #4a4f57); padding-top: 8px; margin-top: 2px; }
+.docxedit-breakdlg-list { display: flex; flex-direction: column; gap: 6px; }
+@media (max-width: 400px) { .docxedit-dialog.docxedit-pagesetup { min-width: 0; width: calc(100vw - 24px); } }
 
 .docxedit-toolbar {
   display: flex; flex-wrap: nowrap; overflow: hidden; position: relative;
@@ -308,7 +315,7 @@
 .docxedit-canvas > .docxedit-margin:last-child:has(> .docxedit-comments:empty) { flex-shrink: 100; }
 
 .docxedit-page {
-  background: #fff; color: #111; width: var(--rdoc-page-width, 816px); min-height: 300px; flex: 0 0 auto;
+  background: var(--rdoc-page-color, #fff); color: #111; width: var(--rdoc-page-width, 816px); min-height: 300px; flex: 0 0 auto;
   box-shadow: 0 2px 12px rgba(0, 0, 0, .45); box-sizing: border-box;
   font: var(--docxedit-doc-size, 16px)/1.5 var(--docxedit-doc-font, "Liberation Serif"), Georgia, serif;
 }
@@ -379,7 +386,7 @@
 .docx-float-anchor { position: relative; }
 .doc-shape > svg { position: absolute; display: block; overflow: visible; pointer-events: none; user-select: none; }
 .docx-float { position: absolute; z-index: -1; pointer-events: none; max-width: none; user-select: none; }
-.docxedit-pagecard { position: absolute; left: 0; width: 100%; background: #fff; box-sizing: border-box; box-shadow: 0 2px 12px rgba(0, 0, 0, .45); }
+.docxedit-pagecard { position: absolute; left: 0; width: 100%; background: var(--rdoc-page-color, #fff); box-sizing: border-box; box-shadow: 0 2px 12px rgba(0, 0, 0, .45); }
 /* Page border: an inset box drawn on every card, off the document's page geometry. */
 .docxedit-page.has-pageborder .docxedit-pagecard::after { content: ""; position: absolute; inset: 24px; border: var(--rdoc-pageborder); pointer-events: none; }
 /* Line numbers: small right-aligned labels in the page margin, drawn per laid-out line. */
@@ -473,8 +480,17 @@
 .docxedit-colpage { column-count: var(--rdoc-columns, 1); column-gap: var(--rdoc-column-gap, 36px); overflow: clip; }
 /* Per-section page boxes (mixed page size/orientation/margins): each is a real page, centred and
    stacked in the body flow; size/padding/columns are set inline from the section's geometry. */
-.docxedit-secpage { background: #fff; box-shadow: 0 2px 12px rgba(0, 0, 0, .45); flex: 0 0 auto; }
-.docxedit-page:not(.is-paginated).is-columns .docxedit-doc { column-count: var(--rdoc-columns, 1); column-gap: var(--rdoc-column-gap, 36px); }
+.docxedit-secpage { background: var(--rdoc-page-color, #fff); box-shadow: 0 2px 12px rgba(0, 0, 0, .45); flex: 0 0 auto; }
+.docxedit-page:not(.is-paginated).is-columns .docxedit-doc { column-count: var(--rdoc-columns, 1); column-gap: var(--rdoc-column-gap, 36px); column-rule: var(--rdoc-column-rule, none); }
+.docxedit-page.is-columns .docxedit-colpage { column-rule: var(--rdoc-column-rule, none); }
+/* A continuous section shares its page with the section before it: the two boxes read as one page. */
+.docxedit-secpage.is-cont-top { box-shadow: 0 -2px 12px rgba(0, 0, 0, .45); clip-path: inset(-14px -14px 0 -14px); }
+.docxedit-secpage.is-cont { margin-top: calc(-1 * var(--rdoc-page-gap, 24px)); box-shadow: 0 2px 12px rgba(0, 0, 0, .45); clip-path: inset(0 -14px -14px -14px); }
+/* A column break: a marker in the pageless view; in columns it moves the text after it to the next column. */
+.docx-colbreak { display: block; position: relative; height: 0; margin: 16px 0; border-top: 2px dotted #b9b9b9; break-after: column; user-select: none; }
+.docx-colbreak::after { content: attr(data-label); position: absolute; top: -8px; left: 50%; transform: translateX(-50%); background: #fff; padding: 0 8px; color: #999; font-size: 11px; white-space: nowrap; }
+.docxedit-page.is-paginated .docx-colbreak { border-top: 0; margin: 0; }
+.docxedit-page.is-paginated .docx-colbreak::after { content: none; }
 .docxedit-colpage > .docx-table, .docxedit-colpage > [data-rdoc-wrap],
 .docxedit-page.is-columns .docx-table, .docxedit-page.is-columns img[data-rdoc-wrap] { column-span: all; }
 .docx-tab { white-space: pre; display: inline; }

@@ -9,6 +9,7 @@ import { mtefToMathml } from "./mtef";
 import { docShapeSvg } from "./shapes";
 import { bytesToBase64, placeholderPictureUrl } from "../../core/util";
 import { t } from "../../core/i18n";
+import { columnBreakHtml } from "../../core/page";
 import { picfLink } from "./picf";
 import { metafileBlipUrl } from "./metafile";
 import { metafileToSvgUrl } from "../docx/metafile";
@@ -865,7 +866,7 @@ function sepxSprms(wd: Uint8Array, fcSepx: number, ww6?: Ww6Info): Uint8Array | 
 }
 
 // Footnote / endnote restart, start and number format sprms of a section.
-const NOTE_SEPRMS = new Set([0x303c, 0x503f, 0x5040, 0x3041, 0x5042, 0x5043]);
+const NOTE_SEPRMS = new Set([0x303c, 0x503f, 0x5040, 0x303e, 0x5041, 0x5042]); // [MS-DOC] 2.6.4
 /** The source's first-section note numbering sprms (restart, start, format), as stored. */
 export function docNoteSprms(bytes: Uint8Array): Uint8Array | undefined {
   try {
@@ -905,7 +906,9 @@ export function parseSepx(wd: Uint8Array, fcSepx: number, ww6?: Ww6Info): PageGe
   // Word stores the top/bottom margin as signed twips; a NEGATIVE value means the margin is
   // measured to the header/footer, so the effective body margin is the header/footer distance.
   // The binding gutter (dzaGutter) adds to the left margin. Collect these, resolve after the loop.
-  let topTw = 1440, bottomTw = 1440, leftTw = 1440, gutterTw = 0, hdrTopTw = 720, ftrBottomTw = 720;
+  let topTw = 1440, bottomTw = 1440, leftTw = 1440, gutterTw = 0, hdrTopTw = 720, ftrBottomTw = 720, evenly = true;
+  const hdrSet = { top: false, bottom: false };
+  const colW: number[] = [], colS: number[] = [];
   while (i + 2 <= g.length) {
     const op = gdv.getUint16(i, true);
     i += 2;
@@ -921,16 +924,33 @@ export function parseSepx(wd: Uint8Array, fcSepx: number, ww6?: Ww6Info): PageGe
     else if (op === 0x9023) topTw = gdv.getInt16(start, true);
     else if (op === 0x9024) bottomTw = gdv.getInt16(start, true);
     else if (op === 0xb025) gutterTw = u16(); // sprmSDzaGutter: binding space added to the left
-    else if (op === 0xb017) hdrTopTw = u16(); // sprmSDyaHdrTop: header distance from the top edge
-    else if (op === 0xb018) ftrBottomTw = u16(); // sprmSDyaHdrBottom: footer distance from the bottom
+    else if (op === 0xb017) { hdrTopTw = u16(); hdrSet.top = true; } // sprmSDyaHdrTop: header distance from the top edge
+    else if (op === 0xb018) { ftrBottomTw = u16(); hdrSet.bottom = true; } // sprmSDyaHdrBottom: footer distance from the bottom
     else if (op === 0x500b) { page.columns = u16() + 1; any = true; }
     else if (op === 0x900c) page.columnGapPx = px(u16());
-    else if (op === 0x5453) { if (u16() !== 0) { page.vertical = true; any = true; } }
-    else if (op === 0x5228) { if (u16() !== 0) { page.rtl = true; any = true; } }
+    else if (op === 0x5033 || op === 0x5453) { const v = u16(); if (v === 1 || v === 3 || v === 5) { page.vertical = true; any = true; } } // sprmSTextFlow (0x5453: older richdoc output)
+    else if (op === 0x3228) { if (g[start] !== 0) { page.rtl = true; any = true; } } // sprmSFBiDi
+    else if (op === 0x5228) { if (u16() !== 0) { page.rtl = true; any = true; } } // older richdoc output
+    else if (op === 0x3009) { const b = g[start]!; if (b === 0 || b === 3 || b === 4) { page.start = b === 0 ? "continuous" : b === 3 ? "evenPage" : "oddPage"; any = true; } } // sprmSBkc
+    else if (op === 0x3019) { if (g[start]) { page.colSep = true; any = true; } } // sprmSLBetween
+    else if (op === 0x3005) evenly = g[start] !== 0; // sprmSFEvenlySpaced
+    else if (op === 0xf203 || op === 0xf204) { // sprmSDxaColWidth / sprmSDxaColSpacing: iCol, dxa
+      const k = g[start]!, v = g[start + 1]! | (g[start + 2]! << 8);
+      if (k < 44) (op === 0xf203 ? colW : colS)[k] = px(v);
+    }
   }
   page.margin.top = px(topTw < 0 ? hdrTopTw : topTw);
   page.margin.bottom = px(bottomTw < 0 ? ftrBottomTw : bottomTw);
-  page.margin.left = px(leftTw + gutterTw);
+  page.margin.left = px(leftTw);
+  if (gutterTw > 0) page.gutter = px(gutterTw);
+  if (hdrSet.top) page.headerFromPx = px(hdrTopTw);
+  if (hdrSet.bottom) page.footerFromPx = px(ftrBottomTw);
+  const n = page.columns ?? 1;
+  if (!evenly && n > 1 && colW.length === n && colW.every((w) => w > 0)) {
+    page.colWidths = colW;
+    page.colSpaces = Array.from({ length: n - 1 }, (_, k) => colS[k] ?? page.columnGapPx ?? 36);
+  }
+  if (n < 2) delete page.colSep;
   return any ? page : undefined;
 }
 
@@ -975,6 +995,9 @@ function secGeomJson(g: PageGeometry): string {
   if (g.columns) { s.cols = g.columns; s.colGap = g.columnGapPx; }
   if (g.vertical) s.vertical = true;
   if (g.rtl) s.rtl = true;
+  for (const k of ["start", "colSep", "colWidths", "colSpaces", "gutter"] as const) if (g[k] != null) s[k] = g[k];
+  if (g.headerFromPx != null) s.hdrDist = g.headerFromPx;
+  if (g.footerFromPx != null) s.ftrDist = g.footerFromPx;
   return JSON.stringify(s);
 }
 
@@ -1961,7 +1984,7 @@ export function docNoteFormats(bytes: Uint8Array): { footnote?: string; endnote?
   for (let i = 0; g && i + 4 <= g.length; i += 4) {
     const op = g[i]! | (g[i + 1]! << 8), v = g[i + 2]! | (g[i + 3]! << 8);
     if (op === 0x5040) out.footnote = NFC_FMT[v];
-    else if (op === 0x5043) out.endnote = NFC_FMT[v];
+    else if (op === 0x5042) out.endnote = NFC_FMT[v]; // sprmSNfcEdnRef
     else if ((op >> 13) === 1) i--; // a one-byte operand
   }
   return out.footnote !== "decimal" || out.endnote !== "decimal" ? out : undefined;
@@ -2331,6 +2354,8 @@ function readParts(bytes: Uint8Array): DocParts {
       if (!sectionBreaks.has(cp)) sectionBreaks.set(cp, secGeomJson(sections[k]!.geom ?? page ?? { widthPx: 816, heightPx: 1056, margin: { top: 96, right: 96, bottom: 96, left: 96 } }));
     }
   }
+  // Dop fMirrorMargins (byte 6, bit 5): margins mirror on facing pages.
+  if (page && soft(() => ((docDop(bytes)?.[6] ?? 0) & 0x20) !== 0, false)) page.mirrorMargins = true;
   return {
     sectionBands: Object.keys(sectionBands).length ? sectionBands : undefined,
     paragraphStyles: paragraphStyles.length ? paragraphStyles : undefined,
@@ -2938,6 +2963,11 @@ function buildHtml(
     }
     if (c === LINEBREAK) {
       curText += "\n";
+      continue;
+    }
+    if (c === 0x0e) { // a column break
+      flushRun();
+      runHtml += columnBreakHtml();
       continue;
     }
     if (c === 0x1e) {

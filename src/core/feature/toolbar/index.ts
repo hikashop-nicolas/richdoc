@@ -49,6 +49,7 @@ export interface ToolbarDeps {
   newStyleCss: HTMLStyleElement; // live <style> for the appearance of in-session styles
   vertical: boolean; // vertical (tategaki) writing, for the floating bar layout
   insertSectionBreak: (() => void) | null; // section-break action (Ctrl+Shift+Enter), null if unsupported
+  insertBreakDialog?: (() => void) | null; // the Insert menu's break dialog (section types, column break)
   insertNote: (kind: "footnote" | "endnote", text: string) => void; // insert a footnote/endnote at the caret
   insertShape?: (kind: string) => void; // insert a text box / shape (a basic kind or a gallery id)
   shapeGallery?: () => { group: string; items: { id: string; label: string; icon: string }[] }[];
@@ -63,7 +64,7 @@ export function setupToolbar(deps: ToolbarDeps) {
   const {
     toolbar, wrap, doc, regions, caps, options, parts, adapter, getActiveEl, mark, undo, redo, positionCards,
     addThreadCard, setActiveComment, allocId, freshParaId, insertImage, styleBar,
-    newStyles, newStyleCss, vertical, insertSectionBreak, insertNote, insertShape, shapeGallery, shapeTextBox = true, insertChart, editBand, insertFormField, updateAllFields,
+    newStyles, newStyleCss, vertical, insertSectionBreak, insertBreakDialog, insertNote, insertShape, shapeGallery, shapeTextBox = true, insertChart, editBand, insertFormField, updateAllFields,
   } = deps;
 
   // An element counts as an editing host when it is inside the body/header/footer regions, or
@@ -1935,7 +1936,7 @@ export function setupToolbar(deps: ToolbarDeps) {
       ]],
       [t("insStructure"), [
         caps.pageBreak && [pbIcon, t("insPageBreak"), insertPageBreak],
-        insertSectionBreak && [I.section, t("insSectionBreak"), insertSectionBreak],
+        insertSectionBreak && [I.section, t("insSectionBreak"), insertBreakDialog ?? insertSectionBreak],
         editBand && [I.header, t("insHeader"), () => editBand("header")],
         editBand && [I.footer, t("insFooter"), () => editBand("footer")],
         caps.fields && [I.toc, t("fieldToc"), insertTOC],
