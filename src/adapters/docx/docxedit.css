@@ -857,3 +857,8 @@
 .docxedit-toolbar input.docxedit-tb-size { font: inherit; width: 52px; height: 28px; box-sizing: border-box; padding: 3px 6px; background: var(--rdoc-btn, #3a3f47); color: var(--rdoc-text, #e6e6e6); border: 1px solid var(--rdoc-btn-border, #4a4f57); border-radius: 5px; }
 .docxedit-toolbar input.docxedit-tb-size:focus-visible { outline: 2px solid #fff; outline-offset: 1px; }
 .docxedit-text-pop .docxedit-dialog-row[role="group"] { gap: 2px; }
+/* Table picker: any size by fields, a keyboard focus ring, bigger squares for touch. */
+.docxedit-table-size { display: flex; align-items: flex-end; gap: 6px; margin-top: 8px; }
+.docxedit-table-size .docxedit-dialog-num input { width: 56px; }
+.docxedit-table-grid:focus-visible { outline: 2px solid var(--rdoc-accent, #6e7bff); outline-offset: 3px; }
+@media (pointer: coarse) { .docxedit-table-grid { grid-template-columns: repeat(10, 24px); grid-auto-rows: 24px; gap: 3px; } }

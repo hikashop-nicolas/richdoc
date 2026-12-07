@@ -348,3 +348,49 @@ describe("lists", () => {
     m.done();
   });
 });
+
+describe("table picker", () => {
+  const openPicker = (m: ReturnType<typeof mount>) => {
+    m.select("two", true);
+    m.btn("Insert").dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
+    m.btn("Insert").click();
+    Array.from(m.host.querySelectorAll<HTMLButtonElement>(".docxedit-insert-item")).find((b) => b.textContent === "Table")!.click();
+    return m.host.querySelector<HTMLElement>(".docxedit-table-picker")!;
+  };
+  it("inserts any size from the fields, and by keyboard", () => {
+    const m = mount();
+    const picker = openPicker(m);
+    expect(picker.hidden).toBe(false);
+    const field = (l: string) => Array.from(picker.querySelectorAll("label")).find((x) => x.textContent!.startsWith(l))!.querySelector("input")!;
+    field("Columns").value = "12";
+    field("Rows").value = "3";
+    Array.from(picker.querySelectorAll("button")).find((b) => b.textContent === "Insert")!.click();
+    let table = m.doc.querySelector("table")!;
+    expect(table.rows.length).toBe(3);
+    expect(table.rows[0]!.cells.length).toBe(12);
+    table.remove();
+    const p2 = openPicker(m);
+    const grid = p2.querySelector<HTMLElement>(".docxedit-table-grid")!;
+    for (const k of ["ArrowRight", "ArrowRight", "ArrowDown", "Enter"]) grid.dispatchEvent(new KeyboardEvent("keydown", { key: k, bubbles: true }));
+    table = m.doc.querySelector("table")!;
+    expect(table.rows.length).toBe(2);
+    expect(table.rows[0]!.cells.length).toBe(3);
+    m.done();
+  });
+  it("nests the table when the caret is in a cell", () => {
+    const m = mount();
+    const p = openPicker(m);
+    Array.from(p.querySelectorAll("button")).find((b) => b.textContent === "Insert")!.click();
+    const cell = m.doc.querySelector<HTMLElement>(".docx-cell")!;
+    const r = document.createRange();
+    r.setStart(cell, 0);
+    getSelection()!.removeAllRanges();
+    getSelection()!.addRange(r);
+    m.btn("Insert").dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
+    m.btn("Insert").click();
+    Array.from(m.host.querySelectorAll<HTMLButtonElement>(".docxedit-insert-item")).find((b) => b.textContent === "Table")!.click();
+    Array.from(p.querySelectorAll("button")).find((b) => b.textContent === "Insert")!.click();
+    expect(cell.querySelector("table")).toBeTruthy();
+    m.done();
+  });
+});

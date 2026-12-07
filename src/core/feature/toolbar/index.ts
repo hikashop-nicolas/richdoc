@@ -1158,19 +1158,34 @@ export function setupToolbar(deps: ToolbarDeps) {
     const sel = window.getSelection();
     const trailing = document.createElement("p");
     trailing.innerHTML = "<br>";
+    // The caret in a table cell: the new table nests there, after the caret's paragraph.
+    const startEl = sel && sel.rangeCount ? ((n) => (n.nodeType === 3 ? n.parentElement : (n as Element)))(sel.getRangeAt(0).startContainer) : null;
+    const cell = startEl?.closest<HTMLElement>(".docx-cell");
+    if (cell && doc.contains(cell)) {
+      let at: Node | null = startEl;
+      while (at && at.parentNode !== cell) at = at.parentNode;
+      const w = Math.max(60, cell.clientWidth - 8);
+      for (const col of Array.from(table.querySelectorAll("col"))) col.style.width = `${Math.floor(w / cols)}px`;
+      cell.insertBefore(table, at ? at.nextSibling : null);
+      if (!table.nextElementSibling) cell.insertBefore(trailing, table.nextSibling); // a cell ends with a paragraph
+      for (let t2 = table.parentElement?.closest("table"); t2; t2 = t2.parentElement?.closest("table")) { t2.removeAttribute("data-docx-xml"); t2.removeAttribute("data-odt-xml"); }
+      table.style.width = "";
+    }
     let anchor: HTMLElement | null = null;
     if (sel && sel.rangeCount) {
       let el: Element | null = ((n) => (n.nodeType === 3 ? n.parentElement : (n as Element)))(sel.getRangeAt(0).startContainer);
       while (el && el.parentElement !== doc) el = el.parentElement;
       anchor = el as HTMLElement | null;
     }
-    if (anchor && anchor.parentElement === doc) {
+    if (table.isConnected) { /* nested above */ }
+    else if (anchor && anchor.parentElement === doc) {
       doc.insertBefore(table, anchor.nextSibling);
       doc.insertBefore(trailing, table.nextSibling);
     } else {
       doc.append(table, trailing);
     }
     mark();
+    doc.dispatchEvent(new Event("input", { bubbles: true })); // reflow
     const firstCell = table.querySelector(".docx-cell") as HTMLElement | null;
     if (firstCell) {
       const r = document.createRange();
@@ -1192,25 +1207,77 @@ export function setupToolbar(deps: ToolbarDeps) {
   tableLabel.className = "docxedit-table-label";
   tableLabel.textContent = t("insertTable");
   const squares: HTMLElement[] = [];
+  let pickR = -1, pickC = -1;
   const highlight = (rr: number, cc: number) => {
+    pickR = rr;
+    pickC = cc;
     for (let r = 0; r < GRID_ROWS; r++) for (let c = 0; c < GRID_COLS; c++) squares[r * GRID_COLS + c].classList.toggle("on", r <= rr && c <= cc);
-    tableLabel.textContent = `${cc + 1} × ${rr + 1}`;
+    tableLabel.textContent = rr >= 0 ? `${cc + 1} × ${rr + 1}` : t("insertTable");
+    if (rr >= 0) { rowsIn.value = String(rr + 1); colsIn.value = String(cc + 1); }
+  };
+  // The grid: hover and click with a mouse, arrows and Enter from the keyboard; a touch only sizes it.
+  tablePicker.setAttribute("role", "dialog");
+  tablePicker.setAttribute("aria-label", t("insertTable"));
+  tableGrid.tabIndex = 0;
+  tableGrid.setAttribute("aria-label", t("tableGridHint"));
+  let touchPick = false;
+  const pickAndInsert = (rows: number, cols: number) => {
+    tablePicker.hidden = true;
+    restoreSel();
+    insertTable(Math.max(1, Math.min(63, rows)), Math.max(1, Math.min(63, cols)));
   };
   for (let r = 0; r < GRID_ROWS; r++) {
     for (let c = 0; c < GRID_COLS; c++) {
       const sq = document.createElement("div");
       sq.className = "docxedit-table-sq";
-      sq.addEventListener("mouseenter", () => highlight(r, c));
+      sq.addEventListener("mouseenter", () => { if (!touchPick) highlight(r, c); });
+      sq.addEventListener("pointerdown", (e) => { touchPick = e.pointerType === "touch" || e.pointerType === "pen"; if (touchPick) { e.preventDefault(); highlight(r, c); } });
       sq.addEventListener("mousedown", (e) => {
         e.preventDefault();
-        insertTable(r + 1, c + 1);
-        tablePicker.hidden = true;
+        if (!touchPick) pickAndInsert(r + 1, c + 1);
       });
       tableGrid.appendChild(sq);
       squares.push(sq);
     }
   }
-  tablePicker.append(tableGrid, tableLabel);
+  tableGrid.addEventListener("keydown", (e) => {
+    const mv: Record<string, [number, number]> = { ArrowRight: [0, 1], ArrowLeft: [0, -1], ArrowDown: [1, 0], ArrowUp: [-1, 0] };
+    if (mv[e.key]) {
+      e.preventDefault();
+      highlight(Math.max(0, Math.min(GRID_ROWS - 1, Math.max(0, pickR) + mv[e.key]![0])), Math.max(0, Math.min(GRID_COLS - 1, Math.max(0, pickC) + mv[e.key]![1])));
+    } else if (e.key === "Enter" || e.key === " ") {
+      e.preventDefault();
+      if (pickR >= 0) pickAndInsert(pickR + 1, pickC + 1);
+    }
+  });
+  tablePicker.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); tablePicker.hidden = true; restoreSel(); getActiveEl().focus(); }
+  });
+  // Any size: rows and columns fields, then Insert.
+  const sizeRow = document.createElement("div");
+  sizeRow.className = "docxedit-table-size";
+  const numIn = (key: string): [HTMLLabelElement, HTMLInputElement] => {
+    const lab = document.createElement("label");
+    lab.className = "docxedit-dialog-num";
+    const i = document.createElement("input");
+    i.type = "number";
+    i.min = "1";
+    i.max = "63";
+    i.value = "2";
+    lab.append(document.createTextNode(t(key)), i);
+    return [lab, i];
+  };
+  const [colsLab, colsIn] = numIn("tableColumns");
+  const [rowsLab, rowsIn] = numIn("tableRows");
+  const tableInsertBtn = document.createElement("button");
+  tableInsertBtn.type = "button";
+  tableInsertBtn.className = "docxedit-menu-item docxedit-dialog-primary";
+  tableInsertBtn.textContent = t("insert");
+  tableInsertBtn.addEventListener("mousedown", (e) => e.preventDefault());
+  tableInsertBtn.addEventListener("click", (e) => { e.stopPropagation(); pickAndInsert(parseInt(rowsIn.value, 10) || 1, parseInt(colsIn.value, 10) || 1); });
+  for (const i of [rowsIn, colsIn]) i.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); tableInsertBtn.click(); } });
+  sizeRow.append(colsLab, rowsLab, tableInsertBtn);
+  tablePicker.append(tableGrid, tableLabel, sizeRow);
   const tableBtn = iconBtn(tableIcon, t("insertTable"), () => {});
   tableBtn.addEventListener("click", (e) => {
     e.stopPropagation();
@@ -1219,7 +1286,7 @@ export function setupToolbar(deps: ToolbarDeps) {
     tablePicker.style.left = `${r.left - wr.left}px`;
     tablePicker.style.top = `${r.bottom - wr.top + 2}px`;
     tablePicker.hidden = !tablePicker.hidden;
-    if (!tablePicker.hidden) highlight(-1, -1);
+    if (!tablePicker.hidden) { captureSel(); highlight(-1, -1); if (e.detail === 0) tableGrid.focus(); }
   });
 
   // --- Insert field: page number / count / table of contents (docx fields) ---------------
@@ -1723,7 +1790,7 @@ export function setupToolbar(deps: ToolbarDeps) {
       ]],
       [t("insMedia"), [
         caps.images && [imgIcon, t("insPicture"), insertImage],
-        caps.tables && [tableIcon, t("insTable"), () => { openBelow(tablePicker); highlight(-1, -1); }],
+        caps.tables && [tableIcon, t("insTable"), () => { openBelow(tablePicker); highlight(-1, -1); tableGrid.focus({ preventScroll: true }); }],
         insertChart && [I.chart, t("insChart"), () => { restoreSel(); insertChart(); }],
         equation && [equationIcon, t("insEquation"), () => equation.openDialog()],
         insertShape && shapeTextBox && [I.textbox, t("insTextBox"), () => insertShape("textbox")],

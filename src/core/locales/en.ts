@@ -528,6 +528,9 @@ const dict: Dict = {
   tableVBottom: "Align bottom",
   tableHeaderRow: "Repeat as header row",
   tableBorders: "Cell borders",
+  tableGridHint: "Table size: arrow keys to choose, Enter to insert",
+  tableColumns: "Columns",
+  tableRows: "Rows",
   // List menu.
   listMenu: "List styles and numbering",
   listBullets: "Bullets",
