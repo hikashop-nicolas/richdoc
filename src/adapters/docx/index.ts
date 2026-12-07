@@ -126,6 +126,7 @@ export function createDocxAdapter(bytes: Uint8Array, preunzipped?: Record<string
       equations: true,
       equationDisplay: true,
       sections: "trailing",
+      pageOptions: { starts: ["nextPage", "continuous", "evenPage", "oddPage"], columnBreak: true, colSep: true, colWidths: true, gutter: true, hfDistance: true, mirror: true, pageColor: true, noteFormat: true },
       pageNumbering: "full",
       lineNumbering: "full",
       pageVAlign: true,

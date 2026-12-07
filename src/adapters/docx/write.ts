@@ -566,10 +566,10 @@ function appendField(ctx: DocxCtx, parent: Element, instr: string, result: Eleme
 }
 
 /** A run holding a manual page break (w:br w:type="page"). */
-function pageBreakRun(ctx: DocxCtx): Element {
+function pageBreakRun(ctx: DocxCtx, type = "page"): Element {
   const r = ctx.doc.createElementNS(W, "w:r");
   const br = ctx.doc.createElementNS(W, "w:br");
-  br.setAttributeNS(W, "w:type", "page");
+  br.setAttributeNS(W, "w:type", type);
   r.appendChild(br);
   return r;
 }
@@ -1142,6 +1142,7 @@ function appendInline(ctx: DocxCtx, node: Node, parent: Element, f: Fmt, del = f
       if (node2) parent.appendChild(node2);
       continue;
     }
+    if (el.hasAttribute("data-rdoc-colbreak")) { parent.appendChild(pageBreakRun(ctx, "column")); continue; }
     const pb = el.getAttribute("data-docx-pagebreak");
     if (pb) {
       if (pb !== "auto") parent.appendChild(pageBreakRun(ctx));
@@ -1950,6 +1951,12 @@ function appendBlockInner(ctx: DocxCtx, body: Element, node: Node): void {
     if (node2) body.appendChild(node2);
     return;
   }
+  if (el.hasAttribute("data-rdoc-colbreak")) {
+    const p = ctx.doc.createElementNS(W, "w:p");
+    p.appendChild(pageBreakRun(ctx, "column"));
+    body.appendChild(p);
+    return;
+  }
   const pb = el.getAttribute("data-docx-pagebreak");
   if (pb) {
     if (el.hasAttribute("data-rdoc-pbb") && nextBlock(el)?.hasAttribute("data-rdoc-pbb")) return; // the paragraph's own pageBreakBefore
@@ -2410,7 +2417,7 @@ function setEvenAndOddHeaders(files: Record<string, Uint8Array>, on: boolean): v
   const root = doc.documentElement;
   if (!root) return;
   const cur = root.getElementsByTagName("w:evenAndOddHeaders")[0];
-  if (on && !cur) root.insertBefore(doc.createElementNS(W, "w:evenAndOddHeaders"), root.firstChild);
+  if (on && !cur) insertSetting(root, doc.createElementNS(W, "w:evenAndOddHeaders"));
   else if (!on && cur) cur.remove();
   files[key] = strToU8(serializeXml(doc));
 }
@@ -2686,7 +2693,7 @@ function applyDeletedComments(files: Record<string, Uint8Array>, ids: string[]):
  */
 /** Set a w:sectPr's page size, orientation, margins and columns (px -> twips), in place. Used for
     both the body-level section (Page setup) and an in-paragraph section break (per-section setup). */
-function setSectPrGeom(doc: Document, sectPr: Element, g: { w: number; h: number; mt: number; mr: number; mb: number; ml: number; cols?: number; colGap?: number; vertical?: boolean; rtl?: boolean; pageBorder?: PageBorder; pageNumStart?: number; pageNumFormat?: string; lineNumbers?: boolean; lineNumberInterval?: number; lineNumberRestart?: string; lineNumberStart?: number; pageVAlign?: string }): void {
+function setSectPrGeom(doc: Document, sectPr: Element, g: { w: number; h: number; mt: number; mr: number; mb: number; ml: number; cols?: number; colGap?: number; vertical?: boolean; rtl?: boolean; pageBorder?: PageBorder; pageNumStart?: number; pageNumFormat?: string; lineNumbers?: boolean; lineNumberInterval?: number; lineNumberRestart?: string; lineNumberStart?: number; pageVAlign?: string } & SecExtras): void {
   const tw = (px: number): string => String(Math.round(px * 15));
   // CT_SectPr is a sequence, so a new child has to go in its schema position. Appending
   // instead put w:cols after w:docGrid and friends, which no document validates with.
@@ -2717,22 +2724,31 @@ function setSectPrGeom(doc: Document, sectPr: Element, g: { w: number; h: number
   pgMar.setAttributeNS(W, "w:right", tw(g.mr));
   pgMar.setAttributeNS(W, "w:bottom", tw(g.mb));
   pgMar.setAttributeNS(W, "w:left", tw(g.ml));
-  // Columns. The editor models only count + gap, so an equal-width rewrite would flatten a custom
-  // (unequal-width / separated) layout. Keep the original w:cols untouched when the count is
-  // unchanged; regenerate equal-width only when the count changes or there is no custom layout.
+  // Header / footer distance and gutter (the schema requires header, footer and gutter on w:pgMar).
+  pgMar.setAttributeNS(W, "w:header", tw(g.hdrDist ?? Number(pgMar.getAttribute("w:header") ?? 720) / 15));
+  pgMar.setAttributeNS(W, "w:footer", tw(g.ftrDist ?? Number(pgMar.getAttribute("w:footer") ?? 720) / 15));
+  pgMar.setAttributeNS(W, "w:gutter", tw(g.gutter ?? 0));
+  // How the section starts (absent = a new page).
+  dropTag("w:type");
+  if (g.start && g.start !== "nextPage") child("w:type").setAttributeNS(W, "w:val", g.start);
+  // Columns: count + gap, or unequal widths (w:col per column), and the separator line.
   const n = g.cols && g.cols > 1 ? g.cols : 1;
   const cols = child("w:cols");
-  const colChildren = Array.from(cols.getElementsByTagName("w:col"));
-  const eqAttr = cols.getAttributeNS(W, "equalWidth") ?? cols.getAttribute("w:equalWidth");
-  const sepAttr = cols.getAttributeNS(W, "sep") ?? cols.getAttribute("w:sep");
-  const existingNum = Number(cols.getAttributeNS(W, "num") ?? cols.getAttribute("w:num")) || colChildren.length;
-  const hadCustom = colChildren.length > 0 || eqAttr === "0" || eqAttr === "false";
-  if (!(hadCustom && existingNum === n)) {
-    for (const c of colChildren) cols.removeChild(c);
-    cols.setAttributeNS(W, "w:num", String(n));
+  for (const c of Array.from(cols.getElementsByTagName("w:col"))) cols.removeChild(c);
+  for (const a of ["w:num", "w:space", "w:equalWidth", "w:sep"]) { cols.removeAttribute(a); cols.removeAttributeNS(W, a.slice(2)); }
+  cols.setAttributeNS(W, "w:num", String(n));
+  if (n > 1 && g.colSep) cols.setAttributeNS(W, "w:sep", "1");
+  if (n > 1 && g.colWidths?.length === n) {
+    cols.setAttributeNS(W, "w:equalWidth", "0");
+    g.colWidths.forEach((w, i) => {
+      const c = doc.createElementNS(W, "w:col");
+      c.setAttributeNS(W, "w:w", tw(w));
+      if (i < n - 1) c.setAttributeNS(W, "w:space", tw(g.colSpaces?.[i] ?? g.colGap ?? 36));
+      cols.appendChild(c);
+    });
+  } else {
     cols.setAttributeNS(W, "w:space", tw(g.colGap ?? 36));
-    cols.setAttributeNS(W, "w:equalWidth", "1");
-    if (sepAttr === "1" || sepAttr === "true") cols.setAttributeNS(W, "w:sep", "1");
+    if (n > 1) cols.setAttributeNS(W, "w:equalWidth", "1");
   }
   // Page border (w:pgBorders): one uniform box on all four sides, inset from the page edge; remove
   // when cleared. px -> eighths of a point for w:sz; w:space is the edge offset in points (0..31).
@@ -2783,6 +2799,9 @@ function setSectPrGeom(doc: Document, sectPr: Element, g: { w: number; h: number
   if (g.vertical) child("w:textDirection").setAttributeNS(W, "w:val", "tbRl");
   else if (g.rtl) child("w:bidi");
 }
+
+/** The section options beyond size, margins and columns, shared with the engine's SecGeom. */
+type SecExtras = { start?: string; colSep?: boolean; colWidths?: number[]; colSpaces?: number[]; gutter?: number; hdrDist?: number; ftrDist?: number };
 
 /** CT_SectPr child order (after the leading header/footer references), for schema-correct insertion. */
 const SECTPR_ORDER = ["w:footnotePr", "w:endnotePr", "w:type", "w:pgSz", "w:pgMar", "w:paperSrc", "w:pgBorders", "w:lnNumType", "w:pgNumType", "w:cols", "w:formProt", "w:vAlign", "w:noEndnote", "w:titlePg", "w:textDirection", "w:bidi", "w:rtlGutter", "w:docGrid", "w:printerSettings", "w:sectPrChange"];
@@ -2844,7 +2863,7 @@ function applyHFRef(ctx: DocxCtx, sectPr: Element, role: "header" | "footer", ke
     refs, page borders, etc. survive) or a fresh next-page break otherwise. headerKey/footerKey
     carry the section's header/footer link state. */
 function buildSectPr(ctx: DocxCtx, geomJson: string, stashedXml: string | null, headerKey: string | null, footerKey: string | null): Element | null {
-  let g: { w: number; h: number; mt: number; mr: number; mb: number; ml: number; cols?: number; colGap?: number; vertical?: boolean; rtl?: boolean; pageBorder?: PageBorder; pageNumStart?: number; pageNumFormat?: string; lineNumbers?: boolean; lineNumberInterval?: number; lineNumberRestart?: string; lineNumberStart?: number; pageVAlign?: string };
+  let g: { w: number; h: number; mt: number; mr: number; mb: number; ml: number; cols?: number; colGap?: number; vertical?: boolean; rtl?: boolean; pageBorder?: PageBorder; pageNumStart?: number; pageNumFormat?: string; lineNumbers?: boolean; lineNumberInterval?: number; lineNumberRestart?: string; lineNumberStart?: number; pageVAlign?: string } & SecExtras;
   try { g = JSON.parse(geomJson); } catch { return null; }
   let sectPr = stashedXml ? importPassthrough(ctx, stashedXml) : null;
   if (!sectPr || sectPr.tagName !== "w:sectPr") {
@@ -2868,8 +2887,71 @@ function applyPageMargins(files: Record<string, Uint8Array>, geometry: PageGeome
   const doc = new DOMParser().parseFromString(strFromU8(raw), "application/xml");
   const sectPr = Array.from(doc.getElementsByTagName("w:sectPr")).pop();
   if (!sectPr) return;
-  setSectPrGeom(doc, sectPr, { w: geometry.widthPx, h: geometry.heightPx, mt: geometry.margin.top, mr: geometry.margin.right, mb: geometry.margin.bottom, ml: geometry.margin.left, cols: geometry.columns, colGap: geometry.columnGapPx, vertical: geometry.vertical, rtl: geometry.rtl, pageBorder: geometry.pageBorder, pageNumStart: geometry.pageNumStart, pageNumFormat: geometry.pageNumFormat, lineNumbers: geometry.lineNumbers, lineNumberInterval: geometry.lineNumberInterval, lineNumberRestart: geometry.lineNumberRestart, lineNumberStart: geometry.lineNumberStart, pageVAlign: geometry.pageVAlign });
+  setSectPrGeom(doc, sectPr, { w: geometry.widthPx, h: geometry.heightPx, mt: geometry.margin.top, mr: geometry.margin.right, mb: geometry.margin.bottom, ml: geometry.margin.left, cols: geometry.columns, colGap: geometry.columnGapPx, vertical: geometry.vertical, rtl: geometry.rtl, pageBorder: geometry.pageBorder, pageNumStart: geometry.pageNumStart, pageNumFormat: geometry.pageNumFormat, lineNumbers: geometry.lineNumbers, lineNumberInterval: geometry.lineNumberInterval, lineNumberRestart: geometry.lineNumberRestart, lineNumberStart: geometry.lineNumberStart, pageVAlign: geometry.pageVAlign, start: geometry.start, colSep: geometry.colSep, colWidths: geometry.colWidths, colSpaces: geometry.colSpaces, gutter: geometry.gutter, hdrDist: geometry.headerFromPx, ftrDist: geometry.footerFromPx });
+  // Note number formats live on the section (and in settings.xml, below).
+  for (const [tag, fmt] of [["w:footnotePr", geometry.noteFmt?.footnote], ["w:endnotePr", geometry.noteFmt?.endnote]] as const) setNoteFmt(doc, sectPr, tag, fmt, true);
+  // The page colour: w:background, the first child of w:document.
+  const root = doc.documentElement!;
+  for (const b of Array.from(root.children).filter((c) => c.tagName === "w:background")) root.removeChild(b);
+  if (geometry.pageColor) {
+    const b = doc.createElementNS(W, "w:background");
+    b.setAttributeNS(W, "w:color", geometry.pageColor);
+    root.insertBefore(b, root.firstChild);
+  }
   files["word/document.xml"] = strToU8(serializeXml(doc));
+  applySettings(files, geometry);
+}
+
+/** Set (or clear) a note properties element's w:numFmt; `section` = a CT_FtnProps in a sectPr. */
+function setNoteFmt(doc: Document, parent: Element, tag: string, fmt: string | undefined, section: boolean): void {
+  let pr = Array.from(parent.children).find((c) => c.tagName === tag);
+  const cur = pr ? Array.from(pr.children).find((c) => c.tagName === "w:numFmt") : undefined;
+  if (!fmt) { if (cur) pr!.removeChild(cur); if (pr && !pr.children.length) parent.removeChild(pr); return; }
+  if (!pr) {
+    pr = doc.createElementNS(W, tag);
+    if (section) {
+      // CT_SectPr: footnotePr, endnotePr come right after the header/footer references.
+      const after = Array.from(parent.children).filter((c) => /^w:(headerReference|footerReference|footnotePr)$/.test(c.tagName)).pop();
+      parent.insertBefore(pr, after ? after.nextSibling : parent.firstChild);
+    } else insertSetting(parent, pr);
+  }
+  const nf = cur ?? doc.createElementNS(W, "w:numFmt");
+  nf.setAttributeNS(W, "w:val", fmt);
+  if (!cur) {
+    const pos = Array.from(pr.children).find((c) => c.tagName === "w:pos");
+    pr.insertBefore(nf, pos ? pos.nextSibling : pr.firstChild);
+  }
+}
+
+/** CT_Settings children this writer may add, in schema order. */
+const SETTINGS_ORDER = ["w:writeProtection", "w:view", "w:zoom", "w:removePersonalInformation", "w:removeDateAndTime", "w:doNotDisplayPageBoundaries", "w:displayBackgroundShape", "w:printPostScriptOverText", "w:printFractionalCharacterWidth", "w:printFormsData", "w:embedTrueTypeFonts", "w:embedSystemFonts", "w:saveSubsetFonts", "w:saveFormsData", "w:mirrorMargins", "w:alignBordersAndEdges", "w:bordersDoNotSurroundHeader", "w:bordersDoNotSurroundFooter", "w:gutterAtTop", "w:hideSpellingErrors", "w:hideGrammaticalErrors", "w:activeWritingStyle", "w:proofState", "w:formsDesign", "w:attachedTemplate", "w:linkStyles", "w:stylePaneFormatFilter", "w:stylePaneSortMethod", "w:documentType", "w:mailMerge", "w:revisionView", "w:trackRevisions", "w:doNotTrackMoves", "w:doNotTrackFormatting", "w:documentProtection", "w:autoFormatOverride", "w:styleLockTheme", "w:styleLockQFSet", "w:defaultTabStop", "w:autoHyphenation", "w:consecutiveHyphenLimit", "w:hyphenationZone", "w:doNotHyphenateCaps", "w:showEnvelope", "w:summaryLength", "w:clickAndTypeStyle", "w:defaultTableStyle", "w:evenAndOddHeaders", "w:bookFoldRevPrinting", "w:bookFoldPrinting", "w:bookFoldPrintingSheets", "w:drawingGridHorizontalSpacing", "w:drawingGridVerticalSpacing", "w:displayHorizontalDrawingGridEvery", "w:displayVerticalDrawingGridEvery", "w:doNotUseMarginsForDrawingGridOrigin", "w:drawingGridHorizontalOrigin", "w:drawingGridVerticalOrigin", "w:doNotShadeFormData", "w:noPunctuationKerning", "w:characterSpacingControl", "w:printTwoOnOne", "w:strictFirstAndLastChars", "w:noLineBreaksAfter", "w:noLineBreaksBefore", "w:savePreviewPicture", "w:doNotValidateAgainstSchema", "w:saveInvalidXml", "w:ignoreMixedContent", "w:alwaysShowPlaceholderText", "w:doNotDemarcateInvalidXml", "w:saveXmlDataOnly", "w:useXSLTWhenSaving", "w:saveThroughXslt", "w:showXMLTags", "w:alwaysMergeEmptyNamespace", "w:updateFields", "w:hdrShapeDefaults", "w:footnotePr", "w:endnotePr", "w:compat"];
+function insertSetting(root: Element, el: Element): void {
+  const rank = SETTINGS_ORDER.indexOf(el.tagName);
+  // Settings this list does not name all follow w:compat in the schema.
+  for (const c of Array.from(root.children)) {
+    const r = SETTINGS_ORDER.indexOf(c.tagName);
+    if (r > rank || r < 0) { root.insertBefore(el, c); return; }
+  }
+  root.appendChild(el);
+}
+
+/** Document-level page options in word/settings.xml: background display, mirror margins, note formats. */
+function applySettings(files: Record<string, Uint8Array>, geometry: PageGeometry): void {
+  const want = !!geometry.pageColor || !!geometry.mirrorMargins || !!geometry.noteFmt?.footnote || !!geometry.noteFmt?.endnote;
+  if (!files["word/settings.xml"]) { if (!want) return; setEvenAndOddHeaders(files, true); setEvenAndOddHeaders(files, !!geometry.evenOdd); }
+  const doc = new DOMParser().parseFromString(strFromU8(files["word/settings.xml"]!), "application/xml");
+  const root = doc.documentElement;
+  if (!root) return;
+  const flag = (tag: string, on: boolean) => {
+    const cur = Array.from(root.children).filter((c) => c.tagName === tag);
+    if (!on) { for (const c of cur) root.removeChild(c); return; }
+    if (!cur.length) insertSetting(root, doc.createElementNS(W, tag));
+  };
+  flag("w:displayBackgroundShape", !!geometry.pageColor);
+  flag("w:mirrorMargins", !!geometry.mirrorMargins);
+  setNoteFmt(doc, root, "w:footnotePr", geometry.noteFmt?.footnote, false);
+  setNoteFmt(doc, root, "w:endnotePr", geometry.noteFmt?.endnote, false);
+  files["word/settings.xml"] = strToU8(serializeXml(doc));
 }
 
 /** Add user-authored styles to word/styles.xml (creating + registering the part if absent),
