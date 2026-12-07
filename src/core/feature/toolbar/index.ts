@@ -375,7 +375,7 @@ export function setupToolbar(deps: ToolbarDeps) {
 
   // Track changes (suggestion mode) lives in its own feature module; it builds its own
   // toolbar buttons and exposes beginFormatChange for the bold/italic/underline buttons.
-  const { beginFormatChange, suggestBtn, reviewBtn, updateChangeButtons } = setupTrackChanges({
+  const { beginFormatChange, suggestBtn, reviewBtn, updateChangeButtons, teardown: teardownTrack } = setupTrackChanges({
     doc, wrap, regions, options, mark, positionCards, getActiveEl, iconBtn, btn, caps, setActiveComment,
   });
 
@@ -2282,6 +2282,7 @@ export function setupToolbar(deps: ToolbarDeps) {
     symbols.teardown();
     window.clearTimeout(syncTimer);
     fontPicker.teardown();
+    teardownTrack();
   };
   return { updateChangeButtons, teardown };
 }
