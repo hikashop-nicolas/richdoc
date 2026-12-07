@@ -120,6 +120,8 @@ export interface RichDoc {
   defaultFont?: string;
   defaultFontEastAsia?: string; // the default East Asian typeface, a display fallback after defaultFont
   defaultSizeHalfPt?: number; // the default run size (half-points), the page's base font size
+  hyphenate?: boolean; // the document turns on automatic hyphenation
+  lang?: string; // the document's default language (BCP 47), which hyphenation needs
   page?: PageGeometry; // the document's own page size/margins, if it declares them
   paragraphStyles?: ParagraphStyle[]; // named paragraph styles, for the style picker
   characterStyles?: ParagraphStyle[]; // named character styles, for the character-style picker

@@ -254,6 +254,9 @@ export function createRichEditor(container: HTMLElement, adapter: Adapter, optio
   const defFaces = [parts.defaultFont, parts.defaultFontEastAsia].filter((f): f is string => !!f).map((f) => `"${f.replace(/"/g, "")}"`);
   if (defFaces.length) page.style.setProperty("--docxedit-doc-font", defFaces.join(", "));
   if (parts.defaultSizeHalfPt) page.style.setProperty("--docxedit-doc-size", `${parts.defaultSizeHalfPt / 2}pt`);
+  // Automatic hyphenation: the browser hyphenates only text whose language it knows.
+  if (parts.hyphenate) page.style.hyphens = "auto";
+  if (parts.lang && (parts.hyphenate || parts.styleCss?.includes("hyphens:auto"))) page.lang = parts.lang;
 
   // Page geometry: render at the document's real size and margins, or the default size
   // (A4 unless options override) when the file declares none. Height is unused until

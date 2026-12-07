@@ -106,6 +106,8 @@ export function textPropsCss(tp: Element | undefined | null, faces: FontFaces): 
   if (ef) css.push(`--rdoc-ea-font:${eaFontCss(ef)}`);
   const es = asianSizePt(tp);
   if (es) css.push(`--rdoc-ea-size:${es}pt`);
+  const hy = tp.getAttribute("fo:hyphenate");
+  if (hy) css.push(`hyphens:${hy === "true" ? "auto" : "manual"}`);
   return css;
 }
 
@@ -114,6 +116,8 @@ export interface OdtDefaults {
   eaFont?: string;
   sizePt?: number;
   eaSizePt?: number;
+  hyphenate?: boolean;
+  lang?: string;
 }
 
 /** The default run font and size: the paragraph default-style, then the "Standard" style. */
@@ -128,6 +132,10 @@ export function readOdtDefaults(stylesXml: Uint8Array | undefined, faces: FontFa
     out.eaFont = asianFont(tp, faces) ?? out.eaFont;
     out.sizePt = pt(tp.getAttribute("fo:font-size")) ?? out.sizePt;
     out.eaSizePt = asianSizePt(tp) ?? out.eaSizePt;
+    const hy = tp.getAttribute("fo:hyphenate");
+    if (hy) out.hyphenate = hy === "true";
+    const lg = tp.getAttribute("fo:language"), cy = tp.getAttribute("fo:country");
+    if (lg && /^[A-Za-z]{2,3}$/.test(lg)) out.lang = cy && /^[A-Za-z0-9]{2,3}$/.test(cy) ? `${lg}-${cy}` : lg;
   };
   apply(Array.from(doc.getElementsByTagName("style:default-style")).find((s) => s.getAttribute("style:family") === "paragraph"));
   apply(Array.from(doc.getElementsByTagName("style:style")).find((s) => s.getAttribute("style:name") === "Standard" && s.getAttribute("style:family") === "paragraph"));
