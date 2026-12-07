@@ -295,6 +295,20 @@ const FIXTURES = {
       '<text:p>A left-to-right paragraph after them.</text:p>',
   },
 
+  // Formulas LibreOffice saves as Equation 3.0 (MTEF) objects; .doc only, where richdoc writes them too.
+  equations: {
+    formats: ["doc"],
+    styles: PAGE_LAYOUT,
+    body: [
+      "x^2 + 1", "x_i^2", "a over b", "sqrt x", "nroot 3 x", "sum from {i=1} to n i", "left( a+b right)",
+      "%alpha <= %beta", "hat x + vec v", "matrix{ a # b ## c # d }", "overline {ab}",
+    ].map((f, i) =>
+      `<text:p>Formula ${i + 1}: <draw:frame draw:name="F${i + 1}" text:anchor-type="as-char" svg:width="2cm" svg:height="0.6cm"><draw:object>` +
+      `<math:math xmlns:math="http://www.w3.org/1998/Math/MathML"><math:semantics><math:mrow><math:mi>x</math:mi></math:mrow>` +
+      `<math:annotation math:encoding="StarMath 5.0">${f.replace(/&/g, "&amp;").replace(/</g, "&lt;")}</math:annotation></math:semantics></math:math>` +
+      `</draw:object></draw:frame> in a sentence.</text:p>`).join(""),
+  },
+
   // Vertical Japanese text, which richdoc renders and round-trips specially.
   vertical: {
     styles:
@@ -346,7 +360,7 @@ for (const name of names) {
   writeFileSync(src, fodt(FIXTURES[name]));
   // .doc as well: the legacy writer rebuilds the whole file rather than preserving it, so
   // LibreOffice is the only judge it can have, and it needs fixtures to judge.
-  for (const ext of ["docx", "odt", "doc"]) {
+  for (const ext of FIXTURES[name].formats ?? ["docx", "odt", "doc"]) {
     const target = ext === "doc" ? "doc:MS Word 97" : ext;
     execFileSync(soffice, [profile, "--headless", "--norestore", "--convert-to", target, "--outdir", work, src], { stdio: "ignore", timeout: 120_000 });
     const made = join(work, `${name}.${ext}`);
@@ -356,7 +370,7 @@ for (const name of names) {
     }
     renameSync(made, join(OUT, `${name}.${ext}`));
   }
-  console.log(`${name}.docx, ${name}.odt`);
+  console.log((FIXTURES[name].formats ?? ["docx", "odt", "doc"]).map((e) => `${name}.${e}`).join(", "));
 }
 
 rmSync(work, { recursive: true, force: true });
