@@ -4,6 +4,7 @@
 import { t } from "../i18n";
 import { behindAt } from "./stacking";
 import { bytesToBase64, imageSizePx } from "../util";
+import { parseCrop, uncroppedUrl } from "../picture-look";
 
 export interface ImagesDeps {
   wrap: HTMLElement;
@@ -270,14 +271,18 @@ export function setupImages(deps: ImagesDeps) {
 
   /** A picture's own size in px: as the browser decoded it, else from its PNG / JPEG header. */
   const naturalSize = (img: HTMLImageElement): [number, number] => {
-    if (img.naturalWidth && img.naturalHeight) return [img.naturalWidth, img.naturalHeight];
-    const m = /^data:[^;,]+;base64,(.*)$/.exec(img.getAttribute("src") || "");
-    if (!m) return [0, 0];
+    // A cropped picture: the kept part of its own picture.
+    const c = parseCrop(img.getAttribute("data-rdoc-crop"));
+    const src = img.getAttribute("src") || "";
+    if (img.naturalWidth && img.naturalHeight && uncroppedUrl(src) === src) return [img.naturalWidth, img.naturalHeight];
+    const m = /^data:[^;,]+;base64,(.*)$/.exec(uncroppedUrl(src));
+    if (!m) return img.naturalWidth && img.naturalHeight ? [img.naturalWidth, img.naturalHeight] : [0, 0];
     try {
       const bin = atob(m[1]!);
       const bytes = new Uint8Array(bin.length);
       for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-      return imageSizePx(bytes);
+      const [w, h] = imageSizePx(bytes);
+      return c ? [(w * (100 - c[0] - c[2])) / 100, (h * (100 - c[1] - c[3])) / 100] : [w, h];
     } catch {
       return [0, 0];
     }
@@ -304,7 +309,7 @@ export function setupImages(deps: ImagesDeps) {
     if (!url) return;
     const w = Number(img.getAttribute("width")) || img.getBoundingClientRect().width || 0;
     img.src = url;
-    for (const a of ["data-docx-xml", "data-odt-xml", "data-doc-pic", "data-doc-blip", "data-doc-size", "data-rdoc-link", "data-rdoc-nodata", "data-rdoc-inline-only", "data-rdoc-size"]) img.removeAttribute(a);
+    for (const a of ["data-docx-xml", "data-odt-xml", "data-doc-pic", "data-doc-blip", "data-doc-size", "data-rdoc-link", "data-rdoc-nodata", "data-rdoc-inline-only", "data-rdoc-size", "data-rdoc-crop"]) img.removeAttribute(a);
     const [nw, nh] = naturalSize(img);
     if (nw && nh) setSize(img, w || nw, ((w || nw) * nh) / nw);
     else { placeHandle(); mark(); }

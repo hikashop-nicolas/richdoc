@@ -189,7 +189,7 @@ describe("table bar", () => {
 });
 
 describe("table properties", () => {
-  for (const f of FORMATS.slice(0, 2)) {
+  for (const f of FORMATS) {
     it(`sets a table's width and alignment, then its indent, saved in ${f.name}`, { timeout: 30000 }, async () => {
       const m = mount(f);
       m.caretIn("A1");
@@ -208,7 +208,7 @@ describe("table properties", () => {
       expect(pop.querySelector<HTMLElement>('input[aria-label="Indent (cm)"]')!.closest("label")!.hidden).toBe(true);
       let out = new DOMParser().parseFromString(f.read(await m.ed.getBytes()), "text/html").querySelector("table")!;
       expect(out.getAttribute("data-rdoc-talign")).toBe("center");
-      expect(out.style.width).toBe(f.name === "docx" ? "50%" : out.style.width);
+      expect(out.style.width).toBe(f.name === "odt" ? out.style.width : "50%");
       // Back to the left with an indent and an automatic width.
       m.btn("Align left").click();
       unit.value = "auto";
@@ -223,11 +223,21 @@ describe("table properties", () => {
       expect(Math.round(parseFloat(out.style.marginLeft))).toBe(38);
       m.done();
     });
+    it(`sets the caret row's height and back to automatic, saved in ${f.name}`, { timeout: 30000 }, async () => {
+      const m = mount(f);
+      m.caretIn("A2");
+      m.btn("Table properties").click();
+      const h = m.host.querySelector<HTMLInputElement>('.rdoc-pop[aria-label="Table properties"] input[aria-label="Row height (cm)"]')!;
+      expect(h.value).toBe("");
+      h.value = "2";
+      h.dispatchEvent(new Event("change"));
+      expect(m.cell("A2").closest("tr")!.style.height).toBe("76px");
+      const rowsOf = async () => Array.from(new DOMParser().parseFromString(f.read(await m.ed.getBytes()), "text/html").querySelectorAll("tr")).map((tr) => tr.style.height);
+      expect(await rowsOf()).toEqual(["", "76px"]);
+      h.value = "";
+      h.dispatchEvent(new Event("change"));
+      expect(await rowsOf()).toEqual(["", ""]);
+      m.done();
+    });
   }
-  it("is not offered for .doc", () => {
-    const m = mount(FORMATS[2]);
-    m.caretIn("A1");
-    expect(m.btn("Table properties").hidden).toBe(true);
-    m.done();
-  });
 });

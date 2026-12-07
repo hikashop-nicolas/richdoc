@@ -8,7 +8,7 @@ import { paintShapeGeom } from "./shape-geom";
 import { ALIGN_ICONS, BAR_ICONS, ORDER_ICONS, WRAP_ICONS } from "./image-layout";
 import { colorChooser, setupPopovers } from "./popover";
 import { behindAt as floatBehind, dropWrapped, ghostOf, markShapeDirty, originOf, restack as restackFloat, setZ, stack, topZ } from "./stacking";
-import type { ShapeHooks, ShapeLook, ShapeModel, ShapeWrap } from "../types";
+import type { ShapeHooks, ShapeLook, ShapeModel, ShapeOption, ShapeWrap } from "../types";
 
 export { markShapeDirty };
 
@@ -264,13 +264,31 @@ export function setupShapeEdit(deps: ShapeEditDeps) {
   const unit = (u: string) => { const e = document.createElement("span"); e.className = "rdoc-pop-unit"; e.textContent = u; return e; };
   const textRows = [label(t("shapeInsetX"), insXIn, unit("cm")), label(t("shapeInsetY"), insYIn, unit("cm")), vRow];
   const posRows = [label(t("shapePosX"), xIn, unit("cm")), label(t("shapePosY"), yIn, unit("cm"))];
+  const rotRow = label(t("shapeRotation"), rotIn, unit("°")), dashRow = label(t("shapeDash"), dashSel), alphaRow = label(t("shapeTransparency"), alphaIn);
   const optsPanel = document.createElement("div");
   optsPanel.className = "rdoc-pop-body rdoc-shape-opts";
-  optsPanel.append(label(t("shapeRotation"), rotIn, unit("°")), label(t("shapeDash"), dashSel), label(t("shapeTransparency"), alphaIn), ...textRows, ...posRows);
+  optsPanel.append(rotRow, dashRow, alphaRow, ...textRows, ...posRows);
+  const ALL_OPTS: ShapeOption[] = ["rot", "dash", "alpha", "text", "pos"];
+  /** A shape drawn by the adapter's model, with options of its own. */
+  const optModel = (s: HTMLElement | null) => (s && hooks?.model?.options && s.matches(hooks.model.selector) ? hooks.model.options : null);
+  /** The options a shape takes. */
+  const optsWhich = (s: HTMLElement): ShapeOption[] => optModel(s)?.which(s) ?? hooks?.optionsFor?.(s) ?? ALL_OPTS;
+  /** Change a model shape's options, then redraw and place it. */
+  const modelOpts = (patch: Parameters<NonNullable<ReturnType<typeof optModel>>["set"]>[1]) => {
+    const mo = optModel(shape);
+    if (!shape || !mo) return false;
+    mo.set(shape, patch);
+    markShapeDirty(shape, "look");
+    layout();
+    mark();
+    place();
+    syncOpts();
+    return true;
+  };
   /** Change the selected box shape's CSS and flag its look as edited. */
   const extra = (fn: (box: HTMLElement) => void) => {
     const b = shape ? boxOf(shape) : null;
-    if (!shape || !b) return;
+    if (!shape || !b || optModel(shape)) return;
     fn(b);
     paintShapeGeom(b);
     markShapeDirty(shape, "look");
@@ -279,12 +297,14 @@ export function setupShapeEdit(deps: ShapeEditDeps) {
     place();
     syncOpts();
   };
-  rotIn.addEventListener("change", () => extra((b) => {
+  rotIn.addEventListener("change", () => {
     const d = ((parseFloat(rotIn.value) || 0) % 360 + 360) % 360;
-    b.style.transform = d ? `rotate(${d}deg)` : "";
-  }));
-  dashSel.addEventListener("change", () => extra((b) => { if (b.style.borderTopStyle && b.style.borderTopStyle !== "none") b.style.borderStyle = dashSel.value; }));
-  alphaIn.addEventListener("input", () => extra((b) => {
+    if (!modelOpts({ rot: d })) extra((b) => { b.style.transform = d ? `rotate(${d}deg)` : ""; });
+  });
+  dashSel.addEventListener("change", () => {
+    if (!modelOpts({ dash: dashSel.value as "solid" | "dashed" | "dotted" })) extra((b) => { if (b.style.borderTopStyle && b.style.borderTopStyle !== "none") b.style.borderStyle = dashSel.value; });
+  });
+  alphaIn.addEventListener("input", () => modelOpts({ alpha: 1 - (Number(alphaIn.value) || 0) / 100 }) || extra((b) => {
     const bg = b.style.backgroundColor;
     if (bg && bg !== "transparent") b.style.backgroundColor = withAlpha(rgbHex(bg), 1 - (Number(alphaIn.value) || 0) / 100);
   }));
@@ -301,6 +321,7 @@ export function setupShapeEdit(deps: ShapeEditDeps) {
   const posTyped = () => {
     if (!shape || !floating(shape)) return;
     const x = parseFloat(xIn.value), y = parseFloat(yIn.value);
+    if (optModel(shape)) { modelOpts({ ...(Number.isFinite(x) ? { x: x * PX_CM } : {}), ...(Number.isFinite(y) ? { y: y * PX_CM } : {}) }); return; }
     if (Number.isFinite(x)) { shape.setAttribute("data-shape-x", String(Math.round(x * PX_CM))); shape.removeAttribute("data-shape-alignh"); }
     if (Number.isFinite(y)) shape.setAttribute("data-shape-y", String(Math.round(y * PX_CM)));
     markShapeDirty(shape, "pos");
@@ -312,12 +333,32 @@ export function setupShapeEdit(deps: ShapeEditDeps) {
   yIn.addEventListener("change", posTyped);
   /** Whether the options panel applies: a box shape (not a group) of a format that saves them. */
   const optsFor = (s: HTMLElement | null) => {
+    if (s && optModel(s)) return optsWhich(s).length > 0;
     const b = s && s.matches(".docx-shape") ? boxOf(s) : null;
-    return !!hooks?.options && !!b && !isGroup(b) && !s!.hasAttribute("data-shape-plain");
+    return !!hooks?.options && !!b && !isGroup(b) && !s!.hasAttribute("data-shape-plain") && optsWhich(s!).length > 0;
   };
   const syncOpts = () => {
-    const b = shape ? boxOf(shape) : null;
-    if (!shape || !b) return;
+    if (!shape) return;
+    const which = new Set(optsWhich(shape));
+    rotRow.hidden = !which.has("rot");
+    dashRow.hidden = !which.has("dash");
+    alphaRow.hidden = !which.has("alpha");
+    const mo = optModel(shape);
+    if (mo) {
+      const o = mo.get(shape);
+      rotIn.value = String(Math.round(o.rot));
+      dashSel.value = o.dash;
+      dashSel.disabled = !o.lined;
+      alphaIn.value = String(Math.round((1 - o.alpha) * 100));
+      alphaIn.disabled = !o.filled;
+      for (const r of textRows) r.hidden = true;
+      const fl = floating(shape) && which.has("pos") && o.x !== undefined;
+      for (const r of posRows) r.hidden = !fl;
+      if (fl) { xIn.value = String(Math.round((o.x! / PX_CM) * 100) / 100); yIn.value = String(Math.round(((o.y ?? 0) / PX_CM) * 100) / 100); }
+      return;
+    }
+    const b = boxOf(shape);
+    if (!b) return;
     rotIn.value = String(Math.round(Number(/rotate\(\s*(-?[\d.]+)deg/.exec(b.style.transform)?.[1]) || 0));
     const lined = !!b.style.borderTopStyle && b.style.borderTopStyle !== "none";
     dashSel.value = /^(dashed|dotted)$/.test(b.style.borderTopStyle) ? b.style.borderTopStyle : "solid";
@@ -325,7 +366,7 @@ export function setupShapeEdit(deps: ShapeEditDeps) {
     const filled = !!b.style.backgroundColor && b.style.backgroundColor !== "transparent";
     alphaIn.value = String(Math.round((1 - alphaOf(b)) * 100));
     alphaIn.disabled = !filled;
-    const body = b.querySelector<HTMLElement>(":scope > .docx-shape-body");
+    const body = which.has("text") ? b.querySelector<HTMLElement>(":scope > .docx-shape-body") : null;
     for (const r of textRows) r.hidden = !body;
     if (body) {
       insXIn.value = String(Math.round(((parseFloat(body.style.paddingLeft) || 0) / PX_CM) * 100) / 100);
@@ -333,7 +374,7 @@ export function setupShapeEdit(deps: ShapeEditDeps) {
       const jc = body.style.justifyContent === "center" || body.style.justifyContent === "flex-end" ? body.style.justifyContent : "";
       for (const [v, vb] of vBtns) vb.setAttribute("aria-pressed", String(v === jc));
     }
-    const fl = floating(shape);
+    const fl = floating(shape) && which.has("pos");
     for (const r of posRows) r.hidden = !fl;
     if (fl) {
       const x = parseFloat(shape.getAttribute("data-shape-x") ?? "");

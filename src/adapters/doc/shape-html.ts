@@ -95,9 +95,14 @@ export function docShapeHtml(raw: Uint8Array, o: DocShapeOpts): string | null {
   if (!geom && (prst === "ellipse" || prst === "flowChartConnector")) look.radius = "50%";
   else if (!geom && (prst === "roundRect" || prst === "flowChartAlternateProcess")) look.radius = "16.7%";
 
+  // Fill transparency (fillOpacity, 16.16) and dashes (lineDashing: 2 and 5 are dots).
+  const op = s.props.get(0x182);
+  if (look.fill && op !== undefined && op < 0x10000) look.alpha = Math.round((op / 65536) * 100) / 100;
+  const dashing = s.props.get(0x1ce) ?? 0;
+  if (dashing) look.dash = dashing === 2 || dashing === 5 ? "dotted" : "dashed";
   const css = [`width:${w}px`, `height:${h}px`];
-  if (look.fill) css.push(`background-color:#${look.fill}`);
-  if (look.line) css.push(`border:${look.lineW}px solid #${look.line}`);
+  if (look.fill) css.push(look.alpha !== undefined ? `background-color:rgba(${[0, 2, 4].map((i) => parseInt(look.fill!.slice(i, i + 2), 16)).join(", ")}, ${look.alpha})` : `background-color:#${look.fill}`);
+  if (look.line) css.push(`border:${look.lineW}px ${look.dash ?? "solid"} #${look.line}`);
   if (look.radius) css.push(`border-radius:${look.radius}`);
   if (rot) css.push(`transform:rotate(${r2(rot)}deg)`);
 

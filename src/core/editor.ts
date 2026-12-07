@@ -2374,7 +2374,7 @@ export function createRichEditor(container: HTMLElement, adapter: Adapter, optio
   };
   let images: ReturnType<typeof setupImages>;
   const imageLayout = caps.images
-    ? setupImageLayout({ wrap, doc, scroll, mark: markInShape, getZoom: effectiveZoom, reposition: () => images.repositionHandles(), replace: (img) => images.pickReplacement(img), resetSize: (img) => images.resetSize(img), setSize: (img, w, h) => images.setSize(img, w, h), editChart: (chart) => chartEdit?.open(chart), look: caps.pictureLook })
+    ? setupImageLayout({ wrap, doc, scroll, mark: markInShape, getZoom: effectiveZoom, reposition: () => images.repositionHandles(), replace: (img) => images.pickReplacement(img), resetSize: (img) => images.resetSize(img), setSize: (img, w, h) => images.setSize(img, w, h), editChart: (chart) => chartEdit?.open(chart), look: caps.pictureLook, crop: caps.pictureCrop })
     : null;
   images = setupImages({ wrap, scroll, regions, mark: markInShape, getActiveEl: () => activeEl, onSelect: (img) => { lastImgShape = img?.closest(".docx-shape") ?? null; imageLayout?.onSelect(img); }, convertPicture: options.convertPicture });
   const { insertImage } = images;

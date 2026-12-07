@@ -10,7 +10,7 @@ import { odfHandles } from "./geometry";
 import { ooxmlGeometryXml } from "./ooxml-shape";
 import { odtShapeContext } from "./read";
 import { isShapeTag, shapeHtml, transformOf, type Look, type ShapeCtx } from "./shapes";
-import { ARROW_MARKER, applyGeometry, editOf, setEditOf, type OdtShapeEdit } from "./shape-edit";
+import { ARROW_MARKER, applyGeometry, boxCorner, editOf, rotationOf, setEditOf, turnable, type OdtShapeEdit } from "./shape-edit";
 
 const EDIT_STYLE = "__rdoc_edit";
 const NS = 'xmlns:draw="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0" xmlns:svg="urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0"';
@@ -25,6 +25,8 @@ function edited(base: Look, e: OdtShapeEdit, paint: boolean): Look {
       if (!e.line || !e.lineW) look.stroke = "none";
       else { if (look.stroke === "none") look.stroke = "solid"; look.strokeColor = e.line; look.strokeWidth = e.lineW; }
     }
+    if (e.dash && look.stroke !== "none") { look.stroke = e.dash === "solid" ? "solid" : "dash"; look.dotted = e.dash === "dotted"; }
+    if (e.alpha !== undefined) look.opacity = e.alpha;
     if (e.ends) {
       look.markerEnd = ARROW_MARKER.name;
       look.markerEndWidth = 11.3; // 0.3 cm
@@ -114,6 +116,10 @@ export function odtShapeHooks(getFiles: () => Record<string, Uint8Array>): Shape
   };
 
   const attr = (s: HTMLElement, n: string) => s.getAttribute(`data-shape-${n}`) ?? "";
+  const rootOf = (s: HTMLElement): Element | null => {
+    const el = new DOMParser().parseFromString(s.getAttribute("data-odt-xml") ?? "", "application/xml").documentElement;
+    return el && !el.getElementsByTagName("parsererror").length && el.tagName !== "parsererror" ? el : null;
+  };
   const color = (v: string): string | null => (!v || v === "none" ? null : v);
   const update = (s: HTMLElement, f: (e: OdtShapeEdit) => void) => {
     const e: OdtShapeEdit = { ...editOf(s) };
@@ -215,6 +221,9 @@ export function odtShapeHooks(getFiles: () => Record<string, Uint8Array>): Shape
     },
     gallery: () => docxShapeHooks.gallery!(),
     textBox: true,
+    // Text boxes (frames) take the options but rotation, which Writer frames do not have.
+    options: true,
+    optionsFor: () => ["dash", "alpha", "text", "pos"],
     // A text box on the page only floats; one holding tables cannot go in line with the text.
     wraps(s): ShapeWrap[] {
       if (s.hasAttribute("data-shape-page")) return ["behind", "front"];
@@ -305,6 +314,44 @@ export function odtShapeHooks(getFiles: () => Record<string, Uint8Array>): Shape
         if (s.tagName === "DIV") return ["behind", "front"];
         if (/^draw:(connector|measure)$/.test(rootTag(s))) return ["square", "tight", "topbottom", "behind", "front"];
         return ["inline", "square", "tight", "topbottom", "behind", "front"];
+      },
+      options: {
+        get(s) {
+          const e = editOf(s);
+          const root = rootOf(s);
+          const op = parseFloat(attr(s, "opacity"));
+          // A box is placed by its unturned corner, anything else by what it covers.
+          const corner = root && turnable(root) ? boxCorner(root) : null;
+          const bx = corner ? corner.x + (e.dx ?? 0) : parseFloat(attr(s, "bx")), by = corner ? corner.y + (e.dy ?? 0) : parseFloat(attr(s, "by"));
+          return {
+            rot: e.rot ?? (root ? rotationOf(root) : 0),
+            dash: e.dash ?? ((attr(s, "dash") || "solid") as "solid" | "dashed" | "dotted"),
+            alpha: e.alpha ?? (Number.isFinite(op) ? op : 1),
+            lined: attr(s, "line") !== "none" && !!attr(s, "line"),
+            filled: attr(s, "fill") !== "none" && !!attr(s, "fill"),
+            ...(Number.isFinite(bx) ? { x: bx, y: Number.isFinite(by) ? by : 0 } : {}),
+          };
+        },
+        set(s, p) {
+          update(s, (e) => {
+            if (p.rot !== undefined) e.rot = p.rot;
+            if (p.dash) e.dash = p.dash;
+            if (p.alpha !== undefined) e.alpha = Math.max(0, Math.min(1, p.alpha));
+            // Typed position: moved by what separates it from where it is now.
+            const root = rootOf(s), corner = root && turnable(root) ? boxCorner(root) : null;
+            const bx = corner ? corner.x + (e.dx ?? 0) : parseFloat(attr(s, "bx")), by = corner ? corner.y + (e.dy ?? 0) : parseFloat(attr(s, "by"));
+            if (p.x !== undefined && Number.isFinite(bx)) e.dx = (e.dx ?? 0) + p.x - bx;
+            if (p.y !== undefined && Number.isFinite(by)) e.dy = (e.dy ?? 0) + p.y - by;
+          });
+        },
+        which(s) {
+          const root = rootOf(s);
+          if (!root) return [];
+          // A group turns, dashes and fades member by member: only placed here.
+          if (root.tagName === "draw:g") return ["pos"];
+          const box = turnable(root);
+          return [...(box ? ["rot" as const] : []), "dash", ...(box ? ["alpha" as const] : []), "pos"];
+        },
       },
     },
   };

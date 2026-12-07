@@ -1,10 +1,11 @@
 // odt WRITE: rebuild an .odt archive from edited HTML, preserving every untouched part.
 // Pure HTML -> XML (body, styles, header/footer, comments, tracked changes, page margins);
 // the read half lives in ./read.
-import { parsePictureBorder } from "../../core/picture-look";
+import { parseCrop, parsePictureBorder, uncroppedUrl } from "../../core/picture-look";
+import { clipCrop, cropClip } from "./crop";
 import { tocEdited, tocOptions } from "../../core/toc";
 import { fieldOf, textOf, type FieldInfo } from "../../core/feature/form-fields";
-import { ARROW_MARKER, applyGeometry, editOf, editedGraphicStyle, editedTextStyle, hasLook, type OdtShapeEdit } from "./shape-edit";
+import { ARROW_MARKER, DASHES, applyGeometry, editOf, editedGraphicStyle, editedTextStyle, hasLook, type OdtShapeEdit } from "./shape-edit";
 import { isShapeTag } from "./shapes";
 import { strFromU8, strToU8, unzipSync, zipSync, type AsyncZippable } from "fflate";
 import { zipAsync } from "../../core/zip";
@@ -21,6 +22,9 @@ import { CHART_MEDIA, sizeOdtChart } from "./chart";
 import { chartXmlIn, objectDir, objectDirOf } from "./chart-hooks";
 import { blocksFromBody } from "../docx/shapes";
 
+// An ODF length in px (96 dpi).
+const PX_PER: Record<string, number> = { cm: 96 / 2.54, mm: 96 / 25.4, in: 96, pt: 4 / 3, pc: 16, px: 1 };
+const lenToPx = (v: string | null): number | undefined => { const m = /^(-?[\d.]+)(cm|mm|in|pt|pc|px)$/.exec((v ?? "").trim()); return m ? Number(m[1]) * PX_PER[m[2]!]! : undefined; };
 const pxToCm = (px: number): string => `${Math.round((px / (96 / 2.54)) * 1000) / 1000}cm`;
 
 /** Parse the data-rdoc-tabstops JSON into a tab-stop list, or undefined. */
@@ -544,7 +548,7 @@ function relinkImage(image: Element, img: HTMLElement, ctx: OdfCtx): void {
   if (!/^(?:[a-z][\w+.-]*:|\.\.\/|\/)/i.test(href)) return;
   const link = img.getAttribute("data-rdoc-link");
   if (link !== null) { if (link !== href) image.setAttributeNS(NS.xlink, "xlink:href", link); return; }
-  const m = img.hasAttribute("data-rdoc-nodata") ? null : /^data:([^;]+);base64,(.+)$/.exec(img.getAttribute("src") ?? "");
+  const m = img.hasAttribute("data-rdoc-nodata") ? null : /^data:([^;]+);base64,(.+)$/.exec(uncroppedUrl(img.getAttribute("src") ?? ""));
   if (!m) return; // nothing to store: the link stays
   const mime = m[1]!;
   const ext = Object.entries(IMG_MIME).find(([, v]) => v === mime)?.[0] ?? (mime.split("/")[1] || "png");
@@ -582,7 +586,7 @@ function buildImageFrame(img: HTMLElement, ctx: OdfCtx): Element | null {
     return frame; // not a resolvable image frame: re-emit verbatim
   }
   if (img.hasAttribute("data-chart-new")) return newChartFrame(img, ctx, wPx, hPx, alt, layout);
-  const m = /^data:([^;]+);base64,(.+)$/.exec(img.getAttribute("src") ?? "");
+  const m = /^data:([^;]+);base64,(.+)$/.exec(uncroppedUrl(img.getAttribute("src") ?? ""));
   if (!m) return null; // not an embeddable image (e.g. an external URL): drop it
   const mime = m[1]!;
   const bin = atob(m[2]!);
@@ -610,16 +614,26 @@ function buildImageFrame(img: HTMLElement, ctx: OdfCtx): Element | null {
   return frame;
 }
 
-/** The mirror and border set in the editor, on the frame's graphic style (left alone when the
-    editor never set them). */
+/** The mirror, border, crop and rotation set in the editor, on the frame and its graphic style
+    (left alone when the editor never set them). */
 function applyPictureLookOdt(frame: Element, img: HTMLElement, ctx: OdfCtx): void {
-  const flip = img.getAttribute("data-rdoc-flip"), border = img.getAttribute("data-rdoc-border");
+  const flip = img.getAttribute("data-rdoc-flip"), border = img.getAttribute("data-rdoc-border"), crop = img.getAttribute("data-rdoc-crop");
   const patch: Record<string, string | null> = {};
   if (flip !== null) patch["style:mirror"] = flip === "hv" ? "horizontal vertical" : flip === "h" ? "horizontal" : flip === "v" ? "vertical" : null;
   if (border !== null) {
     const b = parsePictureBorder(border);
     patch["fo:border"] = b ? `${b.pt}pt solid ${b.color}` : null;
   }
+  if (crop !== null) {
+    const c = parseCrop(crop), m = /^data:[^;]+;base64,(.+)$/.exec(uncroppedUrl(img.getAttribute("src") ?? ""));
+    const bytes = m ? Uint8Array.from(atob(m[1]!), (ch) => ch.charCodeAt(0)) : undefined;
+    // A crop as the file had it keeps the file's own fo:clip.
+    const st = Array.from(ctx.auto.children).find((e) => e.getAttribute("style:family") === "graphic" && e.getAttribute("style:name") === frame.getAttribute("draw:style-name"));
+    const had = clipCrop(Array.from(st?.children ?? []).find((e) => e.tagName === "style:graphic-properties")?.getAttribute("fo:clip") ?? undefined, bytes, lenToPx);
+    const same = !!had && !!c && had.every((v, i) => Math.abs(v - c[i]!) < 0.05);
+    if (!same) patch["fo:clip"] = c && bytes ? cropClip(c, bytes) : null;
+  }
+  applyRotationOdt(frame, img);
   if (!Object.keys(patch).length) return;
   const name = frame.getAttribute("draw:style-name");
   if (name) { frame.setAttributeNS(NS.draw, "draw:style-name", derivedGraphicStyle(name, patch, false, ctx)); return; }
@@ -635,6 +649,33 @@ function applyPictureLookOdt(frame: Element, img: HTMLElement, ctx: OdfCtx): voi
   st.setAttributeNS(NS.style, "style:name", fresh);
   ctx.auto.appendChild(st);
   frame.setAttributeNS(NS.draw, "draw:style-name", fresh);
+}
+
+/** A picture turned in the editor as the frame's draw:transform (rotate, then the turned box's
+ *  corner), in place of svg:x / svg:y; one in line sits on its line as LibreOffice places it. */
+function applyRotationOdt(frame: Element, img: HTMLElement): void {
+  const v = img.getAttribute("data-rdoc-rot");
+  if (v === null) return;
+  const deg = (((Number(v) || 0) % 360) + 360) % 360;
+  if (!deg) { frame.removeAttributeNS(NS.draw, "transform"); return; }
+  const w = parseFloat(img.getAttribute("width") ?? "") || 0, h = parseFloat(img.getAttribute("height") ?? "") || 0;
+  const a = (deg * Math.PI) / 180, c = Math.cos(a), s = Math.sin(a);
+  const turn = (x: number, y: number): [number, number] => [x * c - y * s, x * s + y * c];
+  const [cx, cy] = turn(w / 2, h / 2);
+  let tx: number, ty: number;
+  if (frame.getAttribute("text:anchor-type") === "as-char") {
+    tx = -Math.min(0, turn(w, 0)[0], turn(0, h)[0], turn(w, h)[0]);
+    ty = h / 2 - cy;
+  } else {
+    const x = parseFloat(img.getAttribute("data-rdoc-x") ?? "") || 0, y = parseFloat(img.getAttribute("data-rdoc-y") ?? "") || 0;
+    const free = /^(behind|front)$/.test(img.getAttribute("data-rdoc-wrap") ?? "");
+    tx = (free ? x : 0) + w / 2 - cx;
+    ty = (free ? y : 0) + h / 2 - cy;
+  }
+  frame.removeAttributeNS(NS.svg, "x");
+  frame.removeAttributeNS(NS.svg, "y");
+  const r = (n: number) => Math.round(n * 1e6) / 1e6;
+  frame.setAttributeNS(NS.draw, "draw:transform", `rotate (${r(-a)}) translate (${pxToCm(tx)} ${pxToCm(ty)})`);
 }
 
 /** An edited chart: its object's content.xml rewritten, its stale replacement picture let go
@@ -763,16 +804,26 @@ let textBoxSeq = 0;
 // without it as a drawing, dropping its border and fill).
 const FRAME_STYLE = "Frame";
 
+/** The opacity of an rgba() colour (1 for any other). */
+const alphaOfCss = (c: string): number => { const m = /rgba\([^)]*,\s*([\d.]+)\s*\)/.exec(c); return m ? Number(m[1]) : 1; };
+/** Where a text box's text sits down its box. */
+const valignOf = (body: HTMLElement | null): "top" | "middle" | "bottom" => (body?.style.justifyContent === "center" ? "middle" : body?.style.justifyContent === "flex-end" ? "bottom" : "top");
+
 /** A text box's look as graphic properties: its box's outline and fill, its body's insets. */
 function textBoxLook(box: HTMLElement, body: HTMLElement | null): Record<string, string> {
   const out: Record<string, string> = {};
   const bw = parseFloat(box.style.borderTopWidth || "0");
   const lined = !!box.style.borderTopStyle && box.style.borderTopStyle !== "none" && bw > 0;
-  out["fo:border"] = lined ? `${Math.round(bw * 0.75 * 100) / 100}pt solid #${(toHex6(box.style.borderTopColor) ?? "000000").toLowerCase()}` : "none";
+  const dash = /^(dashed|dotted)$/.test(box.style.borderTopStyle) ? box.style.borderTopStyle : "solid";
+  out["fo:border"] = lined ? `${Math.round(bw * 0.75 * 100) / 100}pt ${dash} #${(toHex6(box.style.borderTopColor) ?? "000000").toLowerCase()}` : "none";
   const bg = toHex6(box.style.backgroundColor);
   out["fo:background-color"] = bg ? `#${bg.toLowerCase()}` : "transparent";
   out["draw:fill"] = bg ? "solid" : "none";
   if (bg) out["draw:fill-color"] = `#${bg.toLowerCase()}`;
+  const a = alphaOfCss(box.style.backgroundColor);
+  if (bg && a < 1) out["draw:opacity"] = `${Math.round(a * 100)}%`;
+  const v = valignOf(body);
+  if (v !== "top") out["draw:textarea-vertical-align"] = v;
   if (body) {
     for (const side of ["top", "right", "bottom", "left"] as const) {
       const v = parseFloat(body.style.getPropertyValue(`padding-${side}`));
@@ -846,7 +897,7 @@ function buildTextBoxFrame(el: HTMLElement, ctx: OdfCtx): Element | null {
 }
 
 /** What the reader saw of a text box (data-odt-base), to tell what the user changed. */
-interface TextBoxBase { w: number; h: number; border: string; bg: string; pad: string; wrap: string; align: string; hrel?: string; vrel?: string }
+interface TextBoxBase { w: number; h: number; border: string; bg: string; pad: string; wrap: string; align: string; hrel?: string; vrel?: string; alpha?: number; valign?: string }
 function readBase(el: HTMLElement): TextBoxBase | null {
   try {
     const b = JSON.parse(el.getAttribute("data-odt-base") ?? "null") as TextBoxBase | null;
@@ -894,6 +945,8 @@ function editReadTextBox(el: HTMLElement, frame: Element, tb: Element, box: HTML
       patch["draw:fill-color"] = look["draw:fill-color"] ?? null;
       dropImage = true; // a colour picked replaces a picture fill
     }
+    if (Math.abs(alphaOfCss(bs.backgroundColor) - (base.alpha ?? 1)) > 0.004) patch["draw:opacity"] = look["draw:opacity"] ?? null;
+    if (valignOf(body) !== (base.valign || "top")) patch["draw:textarea-vertical-align"] = valignOf(body);
     if (body && ["top", "right", "bottom", "left"].some((k) => Math.round(parseFloat(body.style.getPropertyValue(`padding-${k}`)) || 0) !== Math.round(parseFloat(was.getPropertyValue(`padding-${k}`)) || 0))) {
       patch["fo:padding"] = null;
       for (const k of ["top", "right", "bottom", "left"]) patch[`fo:padding-${k}`] = look[`fo:padding-${k}`] ?? "0cm";
@@ -2445,6 +2498,7 @@ function buildOdtFiles(html: string, original: Uint8Array, opts?: OdtOpts): Reco
   for (const old of Array.from(body.children)) if (old.tagName === "office:forms") old.remove();
   if (ctx.forms) body.insertBefore(ctx.forms, body.firstChild);
   ensureArrowMarker(files, ctx.auto); // new lines' arrowheads -> styles.xml
+  ensureDashes(files, ctx.auto); // the shape options' dashes -> styles.xml
   ensureFrameStyle(files, ctx.auto); // new text boxes' parent style -> styles.xml
   addManifestEntries(files, ctx.pics); // register any images embedded above
   addObjectManifestEntries(files, ctx.objs); // register any formula objects embedded above
@@ -2516,6 +2570,26 @@ function ensureArrowMarker(files: Record<string, Uint8Array>, auto: Element): vo
   m.setAttributeNS(NS.svg, "svg:viewBox", ARROW_MARKER.vb);
   m.setAttributeNS(NS.svg, "svg:d", ARROW_MARKER.d);
   styles.insertBefore(m, styles.firstChild);
+  files["styles.xml"] = strToU8(serializeXml(doc));
+}
+
+/** The dash styles the shape options set (draw:stroke-dash), defined in styles.xml when used. */
+function ensureDashes(files: Record<string, Uint8Array>, auto: Element): void {
+  const used = new Set(Array.from(auto.getElementsByTagName("style:graphic-properties")).map((p) => p.getAttribute("draw:stroke-dash")));
+  const want = Object.values(DASHES).filter((d) => used.has(d.name));
+  if (!want.length || !files["styles.xml"]) return;
+  const doc = new DOMParser().parseFromString(strFromU8(files["styles.xml"]), "application/xml");
+  const styles = doc.getElementsByTagName("office:styles")[0];
+  if (!styles) return;
+  if (!doc.documentElement.hasAttribute("xmlns:draw")) doc.documentElement.setAttributeNS("http://www.w3.org/2000/xmlns/", "xmlns:draw", NS.draw);
+  const have = new Set(Array.from(doc.getElementsByTagName("draw:stroke-dash")).map((d) => d.getAttribute("draw:name")));
+  for (const d of want) {
+    if (have.has(d.name)) continue;
+    const el = doc.createElementNS(NS.draw, "draw:stroke-dash");
+    el.setAttributeNS(NS.draw, "draw:name", d.name);
+    for (const [k, v] of Object.entries(d.attrs)) el.setAttributeNS(NS.draw, k, v);
+    styles.insertBefore(el, styles.firstChild);
+  }
   files["styles.xml"] = strToU8(serializeXml(doc));
 }
 

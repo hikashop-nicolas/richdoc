@@ -1,6 +1,6 @@
 // docx READ: parse a .docx archive into editable HTML, header/footer, comments, fonts and
 // page geometry. Pure XML -> HTML; the write half lives in ./write.
-import { pictureLookAttrs, withStyle } from "../../core/picture-look";
+import { croppedUrl, pictureLookAttrs, withStyle } from "../../core/picture-look";
 import { strFromU8, unzipSync } from "fflate";
 import { t } from "../../core/i18n";
 import { bytesToBase64, imageLayoutAttrs, placeholderPictureUrl } from "../../core/util";
@@ -218,14 +218,6 @@ const emuToPx = (v: string | null): number | undefined => {
   return Number.isFinite(n) ? Math.round(n / 9525) : undefined;
 };
 
-/** A picture cropped by percentages per side, as an SVG that stretches the picture over a
-    100x100 box and shows the kept window (no pixel size needed). */
-function croppedUrl(dataUrl: string, l: number, t: number, r: number, b: number, w?: number, h?: number): string {
-  const size = w && h ? ` width="${w}" height="${h}"` : "";
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg"${size} viewBox="${l} ${t} ${100 - l - r} ${100 - t - b}" preserveAspectRatio="none"><image width="100" height="100" preserveAspectRatio="none" href="${dataUrl}"/></svg>`;
-  return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
-}
-
 /** Render an image-bearing run (w:drawing / w:pict) to an <img>, preserving the run. */
 /** A DrawingML picture's rotation, flip and plain line (pic:spPr), as the editor's attributes. */
 function picLook(run: Element): { attrs: string; css: string } {
@@ -340,7 +332,7 @@ function imageHtml(run: Element, ctx: RenderCtx): string {
   const crop = blip?.parentElement ? lkid(blip.parentElement, "srcRect") : undefined;
   const cut = (k: string) => (Number(crop?.getAttribute(k)) || 0) / 1000;
   const [cl, ct, cr, cb] = ["l", "t", "r", "b"].map(cut) as [number, number, number, number];
-  const src = (cl || ct || cr || cb) && 100 - cl - cr > 0 && 100 - ct - cb > 0 ? croppedUrl(dataUrl, cl, ct, cr, cb, wpx, cy) : dataUrl;
+  const src = (cl || ct || cr || cb) && 100 - cl - cr > 0 && 100 - ct - cb > 0 ? croppedUrl(dataUrl, [cl, ct, cr, cb], wpx, cy) : dataUrl;
   const cropAttr = src !== dataUrl ? ` data-rdoc-crop="${[cl, ct, cr, cb].join(",")}"` : "";
   const look = picLook(run);
   // A floating (anchored) image: its wrap mode + position (lay) render it out of line for the bar.

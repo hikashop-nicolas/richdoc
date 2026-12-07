@@ -1,6 +1,6 @@
 // odt READ: parse an .odt archive into editable HTML, header/footer and comments. Pure
 // XML -> HTML; the write half lives in ./write.
-import { pictureLookAttrs, withStyle } from "../../core/picture-look";
+import { croppedUrl, pictureLookAttrs, withStyle } from "../../core/picture-look";
 import { strFromU8, unzipSync } from "fflate";
 import { bytesToBase64, imageLayoutAttrs, placeholderPictureUrl } from "../../core/util";
 import { metafileToSvgUrl } from "../docx/metafile";
@@ -14,7 +14,7 @@ import { fieldHtml } from "../../core/feature/form-fields";
 import { ODF_ALIGN, escapeHtml, escapeAttr, inlinePass, blockPass, passthroughAttr, serializePassthrough, FMT0, IMG_MIME, odtTableRows } from "./shared";
 import type { Fmt, PFmt } from "./shared";
 import { collectGraphicStyles, readOdtLayout } from "./image-layout";
-import { clipCss } from "./crop";
+import { clipCrop } from "./crop";
 import { odtChartSvgUrl, readOdtChart } from "./chart";
 import { chartXmlIn, objectDir } from "./chart-hooks";
 import type { GraphicStyleInfo } from "./image-layout";
@@ -410,7 +410,18 @@ function imageHtml(frame: Element, ctx: RCtx): string {
   const w = lenToPx(frame.getAttribute("svg:width"));
   const h = lenToPx(frame.getAttribute("svg:height"));
   const dims = (w ? ` width="${Math.round(w)}"` : "") + (h ? ` height="${Math.round(h)}"` : "");
-  const lay = imageLayoutAttrs(readOdtLayout(frame, ctx.graphicStyles, lenToPx));
+  // A turned picture: draw:transform="rotate (a) translate (x y)" in place of svg:x / svg:y.
+  const tm = /rotate\s*\(\s*(-?[\d.e+-]+)\s*\)\s*translate\s*\(\s*(\S+)\s+([^)\s]+)\s*\)/.exec(frame.getAttribute("draw:transform") ?? "");
+  const a = tm ? Number(tm[1]) : 0;
+  const rot = tm && Number.isFinite(a) ? Math.round(((((-a * 180) / Math.PI) % 360) + 360) % 360 * 100) / 100 : 0;
+  const layout = readOdtLayout(frame, ctx.graphicStyles, lenToPx);
+  if (tm && layout && w && h) {
+    // Its unturned box: the turned corner's offset less the corner's turn about the centre.
+    const c = Math.cos(-a), sn = Math.sin(-a), tx = lenToPx(tm[2]!) ?? 0, ty = lenToPx(tm[3]!) ?? 0;
+    layout.x = Math.round(tx + (w / 2) * c - (h / 2) * sn - w / 2);
+    layout.y = Math.round(ty + (w / 2) * sn + (h / 2) * c - h / 2);
+  }
+  const lay = imageLayoutAttrs(layout);
   const alt = frame.getElementsByTagName("svg:desc")[0]?.textContent ?? frame.getElementsByTagName("svg:title")[0]?.textContent ?? "";
   // An embedded object: its replacement picture (or a labelled box) for the bar to size and wrap.
   if (obj && w && h) {
@@ -432,15 +443,17 @@ function imageHtml(frame: Element, ctx: RCtx): string {
   const mime = IMG_MIME[ext] ?? "image/png";
   // A cropped picture shows only its kept part, stretched to the frame as LibreOffice does.
   const gstyle = ctx.graphicStyles.get(frame.getAttribute("draw:style-name") ?? "");
-  const crop = clipCss(gstyle?.clip, bytes, lenToPx);
-  const look = crop ? (lay.includes(' style="') ? lay.replace(' style="', ` style="${crop};`) : `${lay} style="${crop}"`) : lay;
+  const crop = clipCrop(gstyle?.clip, bytes, lenToPx);
+  const dataUrl = `data:${mime};base64,${bytesToBase64(bytes)}`;
+  const src = crop ? croppedUrl(dataUrl, crop, w, h) : dataUrl;
+  const cropAttr = crop ? ` data-rdoc-crop="${crop.join(",")}"` : "";
   // Mirroring and a plain solid border, as the picture bar edits them.
   const mir = (gstyle?.mirror ?? "").split(/\s+/);
   const flip = (mir.includes("horizontal") ? "h" : "") + (mir.includes("vertical") ? "v" : "");
   const bm = /^([\d.]+)(pt|cm|mm|in|px)\s+solid\s+(#[0-9a-f]{6})$/i.exec((gstyle?.border ?? "").trim());
   const bpx = bm ? lenToPx(`${bm[1]}${bm[2]}`) : undefined;
-  const pl = pictureLookAttrs(0, flip, bm && bpx ? { pt: Math.round(bpx * 75) / 100, color: bm[3]!.toLowerCase() } : null);
-  return `<img src="data:${mime};base64,${bytesToBase64(bytes)}" alt="${escapeAttr(alt)}" contenteditable="false"${passthroughAttr(frame)}${dims}${withStyle(look, pl.css)}${pl.attrs}>`;
+  const pl = pictureLookAttrs(rot, flip, bm && bpx ? { pt: Math.round(bpx * 75) / 100, color: bm[3]!.toLowerCase() } : null);
+  return `<img src="${escapeAttr(src)}" alt="${escapeAttr(alt)}" contenteditable="false"${passthroughAttr(frame)}${dims}${withStyle(lay, pl.css)}${pl.attrs}${cropAttr}>`;
 }
 
 /** An object's replacement picture as a URL the browser can show, or null (e.g. a StarView metafile). */
@@ -474,9 +487,13 @@ function textBoxHtml(frame: Element, ctx: RCtx, level: "inline" | "block" = "inl
   const css = [`width:${Math.round(w)}px`, `height:${Math.round(h)}px`];
   const border = parseOdtBorder(gs?.border);
   css.push(border ? `border:${border}` : "border:none");
-  if (gs?.bg && gs.bg !== "transparent") css.push(`background-color:${gs.bg}`);
+  // A fill with draw:opacity below 100% shows through.
+  const op = gs?.opacity && /%$/.test(gs.opacity) ? Math.max(0, Math.min(100, parseFloat(gs.opacity))) / 100 : 1;
+  const bgHex = gs?.bg && /^#[0-9a-f]{6}$/i.test(gs.bg) ? gs.bg : undefined;
+  if (gs?.bg && gs.bg !== "transparent") css.push(`background-color:${bgHex && op < 1 ? `rgba(${[1, 3, 5].map((i) => parseInt(bgHex.slice(i, i + 2), 16)).join(", ")}, ${op})` : gs.bg}`);
   const p0 = lenToPx(gs?.padding) ?? 0;
   const pad = [0, 1, 2, 3].map((i) => `${Math.round(lenToPx(gs?.pads?.[i]) ?? p0)}px`).join(" ");
+  const jc = gs?.valign === "middle" ? ";justify-content:center" : gs?.valign === "bottom" ? ";justify-content:flex-end" : "";
   // Real blocks in a block box; spans that keep the surrounding paragraph whole otherwise.
   const saved = ctx.hoist;
   ctx.hoist = undefined;
@@ -502,12 +519,12 @@ function textBoxHtml(frame: Element, ctx: RCtx, level: "inline" | "block" = "inl
   }
   if (page) attrs += ` data-shape-page="${Number(frame.getAttribute("text:anchor-page-number")) || 1}"`;
   // What was read, so the writer rewrites only what the user then changed.
-  const base = { w: Math.round(w), h: Math.round(h), border: border ?? "none", bg: gs?.bg && gs.bg !== "transparent" ? gs.bg : "", pad, wrap, align: lay?.align ?? "left", hrel: gs?.hrel, vrel: gs?.vrel };
+  const base = { w: Math.round(w), h: Math.round(h), border: border ?? "none", bg: gs?.bg && gs.bg !== "transparent" ? gs.bg : "", pad, wrap, align: lay?.align ?? "left", hrel: gs?.hrel, vrel: gs?.vrel, alpha: op, valign: gs?.valign ?? "" };
   attrs += ` data-odt-base="${escapeAttr(JSON.stringify(base))}"`;
   if (block) {
-    return `<div class="docx-shape" contenteditable="false" data-odt-textbox data-odt-block${passthroughAttr(frame)}${attrs}><div class="docx-shape-box" style="${css.join(";")}"><div class="docx-shape-body" contenteditable="true" style="padding:${pad}">${body}</div></div></div>`;
+    return `<div class="docx-shape" contenteditable="false" data-odt-textbox data-odt-block${passthroughAttr(frame)}${attrs}><div class="docx-shape-box" style="${css.join(";")}"><div class="docx-shape-body" contenteditable="true" style="padding:${pad}${jc}">${body}</div></div></div>`;
   }
-  return `<span class="docx-shape" contenteditable="false" data-odt-textbox${passthroughAttr(frame)}${attrs}><span class="docx-shape-box" style="${css.join(";")}"><span class="docx-shape-body" contenteditable="true" style="padding:${pad}">${body}</span></span></span>`;
+  return `<span class="docx-shape" contenteditable="false" data-odt-textbox${passthroughAttr(frame)}${attrs}><span class="docx-shape-box" style="${css.join(";")}"><span class="docx-shape-body" contenteditable="true" style="padding:${pad}${jc}">${body}</span></span></span>`;
 }
 
 /** A draw:frame holding a draw:object that resolves to an embedded formula -> an equation span
@@ -1359,11 +1376,33 @@ function listToHtml(el: Element, ctx: RCtx, level = 1, styleName = ""): string {
 
 /** Render a table:table to an editable HTML table (cells editable, structure locked and
     preserved as passthrough), mirroring the docx adapter so the engine treats both alike. */
+// A table-row style's min-row-height / row-height in px, per document.
+const ROW_H = new WeakMap<Document, Map<string, number>>();
+function rowHeightPx(tr: Element): number | undefined {
+  const name = tr.getAttribute("table:style-name");
+  if (!name) return undefined;
+  const doc = tr.ownerDocument;
+  let m = ROW_H.get(doc);
+  if (!m) {
+    m = new Map();
+    for (const st of Array.from(doc.getElementsByTagName("style:style"))) {
+      if (st.getAttribute("style:family") !== "table-row") continue;
+      const rp = st.getElementsByTagName("style:table-row-properties")[0];
+      const px = lenToPx(rp?.getAttribute("style:min-row-height") ?? rp?.getAttribute("style:row-height"));
+      if (px && px > 0) m.set(st.getAttribute("style:name") ?? "", Math.round(px));
+    }
+    ROW_H.set(doc, m);
+  }
+  return m.get(name);
+}
+
 function odtTableHtml(el: Element, ctx: RCtx): string {
   let rows = "";
   let thead = "";
   for (const tr of odtTableRows(el)) {
     let cells = "";
+    const rh = rowHeightPx(tr);
+    const trAttr = rh ? ` style="height:${rh}px"` : "";
     for (const tc of Array.from(tr.children)) {
       if (tc.tagName !== "table:table-cell") continue; // skip table:covered-table-cell (covered by a span)
       const span = Number(tc.getAttribute("table:number-columns-spanned")) || 1;
@@ -1385,8 +1424,8 @@ function odtTableHtml(el: Element, ctx: RCtx): string {
       cells += `<td${cs}${rs}${cellStyle}${look}${borders}><div class="docx-cell" contenteditable="true">${inner || "<br>"}</div></td>`;
     }
     // Rows of table:table-header-rows repeat on each page: the <thead>.
-    if (!rows && tr.parentElement?.tagName === "table:table-header-rows") thead += `<tr>${cells}</tr>`;
-    else rows += `<tr>${cells}</tr>`;
+    if (!rows && tr.parentElement?.tagName === "table:table-header-rows") thead += `<tr${trAttr}>${cells}</tr>`;
+    else rows += `<tr${trAttr}>${cells}</tr>`;
   }
   if (thead) rows = `<thead>${thead}</thead><tbody>${rows}</tbody>`;
   // Preserve the table style-name and the column declarations so a structural edit keeps styling.

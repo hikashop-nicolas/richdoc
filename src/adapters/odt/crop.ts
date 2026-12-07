@@ -1,4 +1,5 @@
-// Picture cropping for odt: fo:clip on a frame's graphic style, shown with object-view-box.
+// Picture cropping for odt: fo:clip on a frame's graphic style, as the editor's crop percentages.
+import type { Crop } from "../../core/picture-look";
 // fo:clip="rect(top, right, bottom, left)" gives the lengths cut from each edge of the picture
 // at its natural size, which comes from its pixel size and resolution (96 dpi when unstated).
 
@@ -49,16 +50,25 @@ export function imageNaturalPx(b: Uint8Array): { w: number; h: number } | null {
   return null;
 }
 
-/** The CSS showing a picture cropped by an fo:clip value, or "" when there is nothing to show. */
-export function clipCss(clip: string | undefined, bytes: Uint8Array | undefined, lenToPx: (v: string | null) => number | undefined): string {
+/** A picture's crop (percent cut per side, l t r b) from an fo:clip value, or null. */
+export function clipCrop(clip: string | undefined, bytes: Uint8Array | undefined, lenToPx: (v: string | null) => number | undefined): Crop | null {
   const m = /^\s*rect\(([^)]*)\)\s*$/i.exec(clip ?? "");
-  if (!m || !bytes) return "";
+  if (!m || !bytes) return null;
   const parts = m[1]!.split(/[\s,]+/).filter(Boolean);
-  if (parts.length !== 4) return "";
+  if (parts.length !== 4) return null;
   const nat = imageNaturalPx(bytes);
-  if (!nat || nat.w <= 0 || nat.h <= 0) return "";
+  if (!nat || nat.w <= 0 || nat.h <= 0) return null;
   const [t, r, bt, l] = parts.map((p) => (p === "auto" ? 0 : lenToPx(p) ?? 0));
-  if (!t && !r && !bt && !l) return "";
-  const pct = (v: number, of: number) => `${Math.round((Math.max(0, v) / of) * 10000) / 100}%`;
-  return `object-view-box:inset(${pct(t!, nat.h)} ${pct(r!, nat.w)} ${pct(bt!, nat.h)} ${pct(l!, nat.w)})`;
+  if (!t && !r && !bt && !l) return null;
+  const pct = (v: number, of: number) => Math.round((Math.max(0, v) / of) * 10000) / 100;
+  const c: Crop = [pct(l!, nat.w), pct(t!, nat.h), pct(r!, nat.w), pct(bt!, nat.h)];
+  return 100 - c[0] - c[2] > 0 && 100 - c[1] - c[3] > 0 ? c : null;
+}
+
+/** The fo:clip for a crop of a picture (its natural size at its resolution), or null when uncut. */
+export function cropClip(crop: Crop, bytes: Uint8Array): string | null {
+  const nat = imageNaturalPx(bytes);
+  if (!nat || crop.every((v) => !v)) return null;
+  const cm = (pct: number, of: number) => `${Math.round(((pct / 100) * of * 2.54 / 96) * 1e6) / 1e6}cm`;
+  return `rect(${cm(crop[1], nat.h)}, ${cm(crop[2], nat.w)}, ${cm(crop[3], nat.h)}, ${cm(crop[0], nat.w)})`;
 }

@@ -50,3 +50,43 @@ export function withStyle(attrs: string, css: string): string {
   if (!css) return attrs;
   return attrs.includes(' style="') ? attrs.replace(' style="', ` style="${css};`) : `${attrs} style="${css}"`;
 }
+
+// Cropping: data-rdoc-crop="l,t,r,b", the percent of the picture cut from each side, shown by
+// an SVG src that wraps the picture itself, so the uncropped picture is always at hand.
+export type Crop = [number, number, number, number];
+
+export function parseCrop(v: string | null | undefined): Crop | null {
+  const p = (v ?? "").split(",").map(Number);
+  if (p.length !== 4 || p.some((n) => !Number.isFinite(n))) return null;
+  return 100 - p[0]! - p[2]! > 0 && 100 - p[1]! - p[3]! > 0 ? (p as Crop) : null;
+}
+
+const isCut = (c: Crop | null): c is Crop => !!c && c.some((n) => Math.abs(n) > 1e-6);
+const r3 = (n: number) => Math.round(n * 1000) / 1000;
+
+/** The picture `url` cropped (percent per side), as an SVG data URL; w and h its display size. */
+export function croppedUrl(url: string, [l, t, r, b]: Crop, w?: number, h?: number): string {
+  const size = w && h ? ` width="${Math.round(w)}" height="${Math.round(h)}"` : "";
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" class="rdoc-crop"${size} viewBox="${r3(l)} ${r3(t)} ${r3(100 - l - r)} ${r3(100 - t - b)}" preserveAspectRatio="none"><image width="100" height="100" preserveAspectRatio="none" href="${url}"/></svg>`;
+  return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
+}
+
+/** The picture a src shows before any crop (the src itself when it is not a cropped one). */
+export function uncroppedUrl(src: string): string {
+  if (!src.startsWith("data:image/svg+xml;charset=utf-8,%3Csvg")) return src;
+  let svg: string;
+  try { svg = decodeURIComponent(src.slice(src.indexOf(",") + 1)); } catch { return src; }
+  if (!svg.includes('class="rdoc-crop"')) return src;
+  return /<image [^>]*href="([^"]+)"/.exec(svg)?.[1] ?? src;
+}
+
+/** A picture's src and crop attribute for a crop: cut (an SVG src) or whole (its own src). */
+export function setPictureCrop(img: HTMLElement, crop: Crop): void {
+  const orig = uncroppedUrl(img.getAttribute("src") ?? "");
+  const w = Number(img.getAttribute("width")) || 0, h = Number(img.getAttribute("height")) || 0;
+  img.setAttribute("data-rdoc-crop", crop.map(r3).join(","));
+  img.setAttribute("src", isCut(crop) ? croppedUrl(orig, crop, w, h) : orig);
+}
+
+/** Whether a crop cuts anything. */
+export const cropCuts = (c: Crop | null): boolean => isCut(c);

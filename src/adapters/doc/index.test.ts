@@ -843,6 +843,22 @@ describe("doc write -> read round trip", () => {
     expect(docToHtml(htmlToDoc(html))).toContain('class="doc-pic"');
   });
 
+  it("puts a display equation in its own centred paragraph and reads it back as one", () => {
+    const eq = (d: string) => `<span class="docx-eq" data-rdoc-eq contenteditable="false"><math display="${d}"><msup><mi>x</mi><mn>2</mn></msup></math></span>`;
+    const back = new DOMParser().parseFromString(docToHtml(htmlToDoc(`<p>Before ${eq("block")} after ${eq("inline")} end.</p><p>z</p>`)), "text/html");
+    const ps = Array.from(back.querySelectorAll("p"));
+    expect(ps.map((p) => p.textContent!.replace(/\s+/g, " ").trim().slice(0, 7))).toEqual(["Before", "x2", "after x", "z"]);
+    expect(ps[1]!.style.textAlign).toBe("center");
+    expect(ps[1]!.querySelector("math")!.getAttribute("display")).toBe("block");
+    expect(ps[2]!.querySelector("math")!.getAttribute("display")).not.toBe("block");
+    // Saved again untouched, it stays a display equation.
+    const first = htmlToDoc(`<p>Before ${eq("block")} after ${eq("inline")} end.</p><p>z</p>`);
+    const ad = createDocAdapter(first);
+    const again = new DOMParser().parseFromString(docToHtml(ad.write(ad.read().body, [], { edited: [], deletedComments: [] } as never, undefined as never) as Uint8Array), "text/html");
+    expect(again.querySelectorAll('math[display="block"]').length).toBe(1);
+    expect(again.querySelectorAll("p").length).toBe(4);
+  });
+
   it("resolves section margins: negative bottom -> footer distance, gutter kept apart", () => {
     // A SEPX matching a real Word doc (MULTINAT): left 2592tw, bottom -1440tw (negative -> use the
     // 720tw footer distance), plus a 245tw binding gutter added to the left. Twips / 15 = px.
@@ -896,6 +912,26 @@ describe("table bar properties", () => {
     expect(html).toContain('data-doc-grid="0,2000,5000"');
     expect(html).toMatch(/<tr><td colspan="2"[^>]*>A<\/td><\/tr>/);
     expect(html).toMatch(/<tr><td rowspan="2"[^>]*>B<\/td><td[^>]*>C<\/td><\/tr><tr><td[^>]*>D<\/td><\/tr>/);
+  });
+
+  it("round-trips a table's width, alignment and indent (table properties)", () => {
+    const at = (h: string) => new DOMParser().parseFromString(docToHtml(htmlToDoc(h)), "text/html").querySelector("table")!;
+    let t = at('<table data-rdoc-tprops="" data-rdoc-talign="right" style="width:300px"><tr><td>a</td><td>b</td></tr></table><p>z</p>');
+    expect(t.getAttribute("data-rdoc-talign")).toBe("right");
+    expect(t.style.width).toBe("300px");
+    expect(t.getAttribute("data-doc-grid")).toBe("0,2250,4500");
+    t = at('<table data-rdoc-tprops="" style="width:40%;margin-left:30px"><tr><td>a</td></tr></table><p>z</p>');
+    expect(t.style.width).toBe("40%");
+    expect(t.style.marginLeft).toBe("30px");
+    expect(t.getAttribute("data-doc-grid")).toBe("450,3906");
+    // Saved again unchanged, it stays put.
+    const again = at(t.outerHTML + "<p>z</p>");
+    expect([again.style.width, again.style.marginLeft, again.getAttribute("data-doc-grid")]).toEqual(["40%", "30px", "450,3906"]);
+    expect(at("<table><tr><td>a</td></tr></table><p>z</p>").hasAttribute("data-rdoc-tprops")).toBe(false);
+    // Row heights: an exact one stays exact while unchanged, a changed one is at least that.
+    const rows = (h: string) => Array.from(at(h).querySelectorAll("tr")).map((tr) => [tr.style.height, tr.getAttribute("data-doc-rowh")]);
+    expect(rows('<table><tr style="height:40px" data-doc-rowh="-600"><td>a</td></tr><tr style="height:50px" data-doc-rowh="-600"><td>b</td></tr></table><p>z</p>'))
+      .toEqual([["40px", "-600"], ["50px", "750"]]);
   });
 
   it("saves each paragraph of an editor table cell as its own paragraph", () => {

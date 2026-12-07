@@ -9,8 +9,9 @@ import { mtefToMathml } from "./mtef";
 import { docShapeSvg } from "./shapes";
 import { bytesToBase64, placeholderPictureUrl } from "../../core/util";
 import { t } from "../../core/i18n";
+import { lookOfProps, picfLink, picfLook, type PicLook } from "./picf";
+import { croppedUrl, pictureLookAttrs, withStyle } from "../../core/picture-look";
 import { columnBreakHtml } from "../../core/page";
-import { picfLink } from "./picf";
 import { metafileBlipUrl } from "./metafile";
 import { metafileToSvgUrl } from "../docx/metafile";
 import { docArtHtml, docShapeHtml } from "./shape-html";
@@ -39,6 +40,7 @@ interface DocFloat {
   link?: string; // a linked picture: the file it names, and whether no copy is stored
   nodata?: boolean;
   blip?: Uint8Array; // an object's or a link's blip record, which the writer carries as read
+  look?: PicLook; // a picture's crop, rotation, flips and line
 }
 
 // Read half of the .doc adapter: bytes -> HTML in richdoc's vocabulary. It extracts the
@@ -273,6 +275,8 @@ interface ParaProps {
   brcFull?: Set<string>; // sides set by the full-colour border sprm
   spaceAfterTw?: number; // sprmPDyaAfter: space below the paragraph (twips)
   cellShd?: (string | null)[]; // per-cell background colour (#rrggbb) from sprmTDefTableShd, on a ttp
+  rowH?: number; // sprmTDyaRowHeight: twips, > 0 at least, < 0 exact
+  tlook?: { jc?: number; fts?: number; w?: number; ind?: number }; // sprmTJc / sprmTTableWidth / sprmTWidthIndent
   tdef?: TDef; // sprmTDefTable: the row's cell boundaries and per-cell merge / vertical alignment
   firstLineTw?: number; // sprmPDxaLeft1: first-line indent (negative = hanging), twips
   rightTw?: number; // sprmPDxaRight: right indent, twips
@@ -501,6 +505,10 @@ function decodeParaSprms(g: Uint8Array): ParaProps {
     const v = g.subarray(i, i + len);
     i += len;
     if (op === 0xd608) p.tdef = parseTDef(v);
+    else if (op === 0x9407 && len >= 2) p.rowH = dv.getInt16(i - len, true);
+    else if ((op === 0x548a || op === 0x5400) && len >= 2) p.tlook = { ...p.tlook, jc: v[0]! };
+    else if (op === 0xf614 && len >= 3) p.tlook = { ...p.tlook, fts: v[0]!, w: v[1]! | (v[2]! << 8) };
+    else if (op === 0xf661 && len >= 3 && v[0] === 3) p.tlook = { ...p.tlook, ind: dv.getInt16(i - len + 1, true) };
     if (FRAME_SPRMS.has(op)) p.frame = [...(p.frame ?? []), op & 0xff, op >> 8, ...v];
     if (TPOS_SPRMS.has(op)) p.tpos = [...(p.tpos ?? []), op & 0xff, op >> 8, ...v];
     if (op === 0x2403 || op === 0x2461) { p.align = v[0]; p.jcLogical = op === 0x2461; }
@@ -1544,7 +1552,10 @@ export function extractImageHtml(data: Uint8Array | undefined, offset: number): 
     return `<img src="${src}" data-doc-pic="${raw}" data-doc-size="${info.w},${info.h}" data-rdoc-link="${esc(link).replace(/"/g, "&quot;")}"${shown ? "" : ' data-rdoc-nodata="1"'} width="${info.w}" height="${info.h}">`;
   }
   // shown at the PICF's display size; data-doc-size tells the writer whether it was resized
-  if (url) return `<img src="${url}" data-doc-pic="${raw}" data-doc-size="${info.w},${info.h}" width="${info.w}" height="${info.h}">`;
+  if (url) {
+    const lk = lookHtml(url, picfLook(info.raw), info.w, info.h);
+    return `<img src="${lk.src}" data-doc-pic="${raw}" data-doc-size="${info.w},${info.h}" width="${info.w}" height="${info.h}"${withStyle("", lk.css)}${lk.attrs}>`;
+  }
   if (!info.blip && info.hr) {
     // drawn as a rule: etched (two-tone) unless set to a flat colour
     const line = info.hr.shade ? "border-top:1px solid #a0a0a0;border-bottom:1px solid #f4f4f4;background:#d8d8d8" : `background:${info.hr.color}`;
@@ -1666,21 +1677,23 @@ function parseBlipStore(table: Uint8Array, wd: Uint8Array, recs: (Uint8Array | u
 }
 
 // Each shape id (spid) to its blip (pib, -1 for none), its object's storage (pictureId on an fOleShape) or linked file (pibName).
-interface ShapePic { pib: number; ole?: number; link?: string }
+interface ShapePic { pib: number; ole?: number; link?: string; look?: PicLook }
 function parseShapePibs(table: Uint8Array): Map<number, ShapePic> {
   const map = new Map<number, ShapePic>();
   const tdv = new DataView(table.buffer, table.byteOffset, table.byteLength);
-  let lastSpid = -1, oleShape = false;
+  let lastSpid = -1, oleShape = false, fspFl = 0;
   for (let i = 0; i + 8 <= table.length; i++) {
     const rt = tdv.getUint16(i + 2, true);
-    if (rt === 0xf00a && i + 16 <= table.length) { lastSpid = tdv.getUint32(i + 8, true); oleShape = (tdv.getUint32(i + 12, true) & 0x10) !== 0; }
+    if (rt === 0xf00a && i + 16 <= table.length) { lastSpid = tdv.getUint32(i + 8, true); fspFl = tdv.getUint32(i + 12, true); oleShape = (fspFl & 0x10) !== 0; }
     else if (rt === 0xf00b) {
       const nProp = (tdv.getUint16(i, true) >> 4) & 0xfff;
       let p = i + 8, cx = i + 8 + nProp * 6;
       const sh: ShapePic = { pib: -1 };
       let flags = 0, name: string | undefined;
+      const simple = new Map<number, number>();
       for (let q = 0; q < nProp && p + 6 <= table.length; q++) {
         const opid = tdv.getUint16(p, true), v = tdv.getUint32(p + 2, true), id = opid & 0x3fff;
+        if (!(opid & 0x8000)) simple.set(id, v);
         if (id === 0x0104 && !(opid & 0x8000)) sh.pib = v;
         if (id === 0x010b) sh.ole = v;
         if (id === 0x0106) flags = v;
@@ -1694,6 +1707,7 @@ function parseShapePibs(table: Uint8Array): Map<number, ShapePic> {
         p += 6;
       }
       if (!oleShape) delete sh.ole;
+      sh.look = lookOfProps(simple, fspFl);
       if (name !== undefined && (flags & 0x08 || sh.pib <= 0)) sh.link = name;
       if (lastSpid >= 0) { map.set(lastSpid, sh); lastSpid = -1; }
     }
@@ -1726,7 +1740,10 @@ function parseFloats(wd: Uint8Array, table: Uint8Array, fib: ReturnType<typeof p
     const xl = dv.getInt32(o + 4, true), yt = dv.getInt32(o + 8, true);
     const xr = dv.getInt32(o + 12, true), yb = dv.getInt32(o + 16, true);
     if (xr <= xl || yb <= yt) continue;
-    const w = px(xr - xl), h = px(yb - yt);
+    let w = px(xr - xl), h = px(yb - yt), dx = px(xl), dy = px(yt);
+    // Turned by 45 to 135 degrees (or 225 to 315), Word stores the anchor turned a quarter.
+    const rot = sh?.look?.rot ?? 0;
+    if ((rot >= 45 && rot < 135) || (rot >= 225 && rot < 315)) { dx += Math.round((w - h) / 2); dy += Math.round((h - w) / 2); [w, h] = [h, w]; }
     // An object or a linked picture: its preview drawn (a metafile too), else a box naming it.
     const more: Partial<DocFloat> = {};
     if (sh?.ole !== undefined || sh?.link !== undefined) {
@@ -1737,7 +1754,8 @@ function parseFloats(wd: Uint8Array, table: Uint8Array, fib: ReturnType<typeof p
       img ??= placeholderPictureUrl(sh.link?.split(/[\\/]/).pop() || more.prog || t("embeddedObject"), w, h);
     }
     if (!img) continue;
-    floats.push({ img, cp, dx: px(xl), dy: px(yt), w, h, xl, yt, fl: dv.getUint16(o + 20, true), colW, spid: dv.getUint32(o, true), ...more });
+    if (sh?.look && sh.ole === undefined) more.look = sh.look;
+    floats.push({ img, cp, dx, dy, w, h, xl, yt, fl: dv.getUint16(o + 20, true), colW, spid: dv.getUint32(o, true), ...more });
   }
   return floats;
 }
@@ -1795,7 +1813,18 @@ function floatImg(f: DocFloat): string {
   let more = f.blip ? ` data-doc-blip="${bytesToBase64(f.blip)}"` : "";
   if (f.ole !== undefined) more += ` class="doc-ole" data-doc-ole="${f.ole}" data-doc-ole-instr="${q(f.instr ?? ` EMBED ${f.prog ?? ""} `)}" data-rdoc-ole="${q(f.prog ?? "")}" title="${q(f.prog ?? "")}" contenteditable="false"`;
   if (f.link !== undefined) more += ` data-rdoc-link="${q(f.link)}"${f.nodata ? ' data-rdoc-nodata="1"' : ""}`;
-  return `<img src="${f.img}" alt="" width="${f.w}" height="${f.h}" data-rdoc-wrap="${l.wrap}" data-rdoc-align="${l.align}"${pos} data-doc-anchor="${f.xl},${f.yt},${f.fl},${l.wrap},${l.align},${free ? `${f.dx},${f.dy}` : ","}"${more}${style}>`;
+  const lk = lookHtml(f.img, f.look, f.w, f.h);
+  const rot = f.look?.rot ?? 0;
+  if ((rot >= 45 && rot < 135) || (rot >= 225 && rot < 315)) more += ' data-doc-turned="1"';
+  return `<img src="${lk.src}" alt="" width="${f.w}" height="${f.h}" data-rdoc-wrap="${l.wrap}" data-rdoc-align="${l.align}"${pos} data-doc-anchor="${f.xl},${f.yt},${f.fl},${l.wrap},${l.align},${free ? `${f.dx},${f.dy}` : ","}"${more}${withStyle(style, lk.css)}${lk.attrs}>`;
+}
+
+/** A picture's src (cropped when its shape crops it) and its look's attributes and CSS. */
+function lookHtml(url: string, look: PicLook | null | undefined, w: number, h: number): { src: string; attrs: string; css: string } {
+  if (!look || !url.startsWith("data:image/")) return { src: url, attrs: "", css: "" };
+  const pl = pictureLookAttrs(look.rot, look.flip, look.line);
+  const src = look.crop ? croppedUrl(url, look.crop, w, h) : url;
+  return { src, attrs: pl.attrs + (look.crop ? ` data-rdoc-crop="${look.crop.join(",")}"` : ""), css: pl.css };
 }
 
 // Drawn shapes carried back unchanged, by anchor CP: the FSPA (26 bytes) plus the shape's
@@ -2606,6 +2635,7 @@ function buildHtml(
   let tableRowHdr: boolean[] = [];
   let tableRowShd: (string | null)[][] = []; // per-row, per-cell background colour (parallel to tableRows)
   let tableRowDef: (TDef | undefined)[] = []; // per-row cell boundaries and merges
+  let tableRowH: (number | undefined)[] = []; // per-row height (sprmTDyaRowHeight)
   let rowCells: string[] = [];
   let cellParas: string[] = []; // finished paragraphs of the current cell
   // Tables nested in a cell: nest[k] is the open table at depth k + 2.
@@ -2623,13 +2653,21 @@ function buildHtml(
   };
   let tableFrame: number[] | undefined; // a table placed in a positioned frame (its first row's)
   let tablePos: number[] | undefined; // a floating table's position (its first row's)
+  let tableLk: ParaProps["tlook"]; // width, alignment and indent (its first row's)
   const flushTable = (): void => {
     if (!tableRows.length) return;
     const lay = tableLayout(tableRows.map((c) => c.length), tableRowDef);
     // Column widths from the rows' cell boundaries, never below a few px, so no column collapses.
     const colPx = lay && lay.grid.length > 1 ? lay.grid.slice(1).map((e, k) => Math.max(4, Math.round((e - lay.grid[k]!) / 15))) : null;
-    const tableW = colPx ? `;width:${colPx.reduce((a, b) => a + b, 0)}px` : ";width:100%";
-    const row = (cells: string[], r: number): string => `<tr>${cells.map((c, i) => {
+    const lk = !tablePos && !tableFrame ? tableLk : undefined;
+    const pct = lk?.fts === 2 && lk.w ? Math.min(100, Math.round(lk.w / 5) / 10) : 0;
+    const jc = lk?.jc === 1 ? "center" : lk?.jc === 2 ? "right" : "";
+    const indPx = !jc && lk?.ind && lk.ind > 0 ? Math.round(lk.ind / 15) : 0;
+    const tableW = (pct ? `;width:${pct}%` : lk?.fts === 1 && (jc || lk.ind) ? "" : colPx ? `;width:${colPx.reduce((a, b) => a + b, 0)}px` : ";width:100%")
+      + (jc === "center" ? ";margin-left:auto;margin-right:auto" : jc === "right" ? ";margin-left:auto" : indPx ? `;margin-left:${indPx}px` : "");
+    const lookAttr = jc || pct || indPx ? (jc ? ` data-rdoc-talign="${jc}"` : "") + ` data-rdoc-tprops=""` : "";
+    const trOf = (r: number): string => { const h = tableRowH[r]; return h ? `<tr style="height:${Math.round(Math.abs(h) / 15)}px" data-doc-rowh="${h}">` : "<tr>"; };
+    const row = (cells: string[], r: number): string => `${trOf(r)}${cells.map((c, i) => {
       const L = lay?.cells[r]![i];
       if (L?.covered) return "";
       const bg = tableRowShd[r]?.[i];
@@ -2647,15 +2685,17 @@ function buildHtml(
     const bodyRows = tableRows.slice(head).map((c, i) => row(c, i + head)).join("");
     blocks.push({
       tag: "table",
-      attr: ` style="border-collapse:collapse${tableW}"` + (lay ? ` data-doc-grid="${lay.grid.join(",")}"` : "") + (tableFrame ? ` data-doc-frame="${bytesToBase64(Uint8Array.from(tableFrame))}"` : "") + (tablePos ? ` data-doc-tpos="${bytesToBase64(Uint8Array.from(tablePos))}"` : ""),
+      attr: ` style="border-collapse:collapse${tableW}"` + (lay ? ` data-doc-grid="${lay.grid.join(",")}"` : "") + lookAttr + (tableFrame ? ` data-doc-frame="${bytesToBase64(Uint8Array.from(tableFrame))}"` : "") + (tablePos ? ` data-doc-tpos="${bytesToBase64(Uint8Array.from(tablePos))}"` : ""),
       inner: headRows ? `<thead>${headRows}</thead><tbody>${bodyRows}</tbody>` : bodyRows,
     });
     tableRows = [];
     tableRowShd = [];
     tableRowHdr = [];
     tableRowDef = [];
+    tableRowH = [];
     tableFrame = undefined;
     tablePos = undefined;
+    tableLk = undefined;
   };
 
   const flushRun = (): void => {
@@ -2735,6 +2775,8 @@ function buildHtml(
         tableRowHdr.push(!!pp.tableHeader);
         tableRowShd.push(pp.cellShd ?? []);
         tableRowDef.push(pp.tdef);
+        tableRowH.push(pp.rowH);
+        if (tableRows.length === 1 && (pp.itap ?? 1) <= 1) tableLk = pp.tlook;
         rowCells = [];
       } else {
         rowCells.push(cellHtml());
@@ -2774,6 +2816,10 @@ function buildHtml(
     const named = pp?.styleName ? ` data-rdoc-style="${esc(pp.styleName).replace(/"/g, "&quot;")}"` : "";
     const attr = cls + (styles.length ? ` style="${styles.join(";")}"` : "") + named + more.attr + secAttr + listAttr + frameAttr;
     const tag = curHeading >= 1 && curHeading <= 6 ? `h${curHeading}` : "p";
+    // An equation alone in a centred paragraph is a display equation.
+    if (pp?.align === 1 && /^<span class="doc-ole"[^>]*data-doc-ole-eq="1"[^>]*><span class="docx-eq"[^>]*><math\b/.test(runHtml) && runHtml.split('class="doc-ole"').length === 2 && runHtml.endsWith("</math></span></span>")) {
+      runHtml = runHtml.replace(/<math\b([^>]*)>/, (_m, a: string) => `<math${a.replace(/\sdisplay="[^"]*"/, "")} display="block">`);
+    }
     // A trailing line break needs a second <br>: a browser does not show the last one.
     blocks.push({ tag, attr, inner: runHtml.endsWith("<br>") ? runHtml + "<br>" : runHtml || "<br>", list });
     // A text box anchored in this paragraph renders as a bordered block right after it (its

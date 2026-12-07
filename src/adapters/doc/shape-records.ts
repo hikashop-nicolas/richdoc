@@ -191,10 +191,16 @@ export function buildShapeRaw(el: HTMLElement, ctx: ShapeWriteCtx, hasText: bool
   const fill = bg && bg !== "transparent" ? colorRef(bg) : undefined;
   boolP(0x1bf, 4, fill !== undefined);
   if (fill !== undefined) setP(0x181, fill);
+  // Its transparency (fillOpacity, 16.16) from an rgba() fill.
+  const alpha = /rgba\([^)]*,\s*([\d.]+)\s*\)/.exec(bg)?.[1];
+  if (fill !== undefined && alpha !== undefined && Number(alpha) < 1) setP(0x182, Math.round(Number(alpha) * 65536)); else drop(0x182);
   const bw = box.style.borderTopStyle && box.style.borderTopStyle !== "none" ? px(box.style.borderTopWidth) : 0;
   const line = bw ? colorRef(box.style.borderTopColor || "#000000") ?? 0 : undefined;
   boolP(0x1ff, 3, line !== undefined);
   if (line !== undefined) { setP(0x1c0, line); setP(0x1cb, emu(bw)); }
+  // Dashes: dashGEL for dashed, dotSys for dotted, as Word's own dash and square dot.
+  const st = box.style.borderTopStyle;
+  if (line !== undefined && (st === "dashed" || st === "dotted")) setP(0x1ce, st === "dashed" ? 6 : 2); else if (line !== undefined) drop(0x1ce);
   // Line ends ("type width length").
   const ends = (attr: string, t: number, sw: number, sl: number) => {
     const v = el.getAttribute(attr)?.split(" ");

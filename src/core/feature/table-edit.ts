@@ -901,7 +901,9 @@ export function setupTableEdit(deps: TableEditDeps) {
     alignRow.appendChild(b);
   }
   const indRow = propRow(t("tableIndent"), indIn);
-  propsPanel.append(propRow(t("tableWidth"), wUnit, wIn), alignRow, indRow);
+  // The caret row's height: at least this much, empty for automatic.
+  const rowHIn = numIn(t("tableRowHeight"), "0.1");
+  propsPanel.append(propRow(t("tableWidth"), wUnit, wIn), alignRow, indRow, propRow(t("tableRowHeight"), rowHIn));
   const tableOfBar = (): HTMLTableElement | null => (barCell?.isConnected ? barCell.closest("table") : null);
   const showProps = (): void => {
     const table = tableOfBar();
@@ -915,6 +917,8 @@ export function setupTableEdit(deps: TableEditDeps) {
     for (const [v, b] of alignBtns) b.setAttribute("aria-pressed", String(v === align));
     indRow.hidden = align !== "left";
     indIn.value = String(Math.round(((parseFloat(table.style.marginLeft) || 0) / PX_CM) * 100) / 100);
+    const rh = parseFloat(barCell?.closest("tr")?.style.height ?? "");
+    rowHIn.value = rh > 0 ? String(Math.round((rh / PX_CM) * 100) / 100) : "";
   };
   const applyProps = (o: { align?: string }): void => {
     const table = tableOfBar();
@@ -954,6 +958,14 @@ export function setupTableEdit(deps: TableEditDeps) {
   });
   wIn.addEventListener("change", () => applyProps({}));
   indIn.addEventListener("change", () => applyProps({}));
+  rowHIn.addEventListener("change", () => {
+    const tr = tableOfBar() ? barCell!.closest("tr") : null;
+    if (!tr) return;
+    const v = parseFloat(rowHIn.value);
+    tr.style.height = v > 0 ? `${Math.round(Math.min(55, v) * PX_CM)}px` : "";
+    dirty(tr.closest("table")!);
+    placeBar();
+  });
   pops.add(propsBtn, t("tableProps"), propsPanel, () => { useCaret(); showProps(); });
 
   const rgbToHex = (c: string): string | null => {

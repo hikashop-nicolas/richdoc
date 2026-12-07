@@ -22,6 +22,8 @@ export interface GraphicStyleInfo {
   pads?: [string?, string?, string?, string?]; // fo:padding-top/-right/-bottom/-left, as written
   clip?: string; // fo:clip, the picture's crop
   mirror?: string; // style:mirror
+  opacity?: string; // draw:opacity, the fill's
+  valign?: string; // draw:textarea-vertical-align
 }
 
 // A picture's own adjustments on its graphic style, which have nothing to do with wrapping.
@@ -54,6 +56,8 @@ export function collectGraphicStyles(doc: Document, lenToPx: (v: string | null) 
         : undefined,
       clip: gp?.getAttribute("fo:clip") ?? undefined,
       mirror: gp?.getAttribute("style:mirror") ?? undefined,
+      opacity: gp?.getAttribute("draw:opacity") ?? undefined,
+      valign: gp?.getAttribute("draw:textarea-vertical-align") ?? undefined,
     });
   }
   return map;

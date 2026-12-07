@@ -1,7 +1,7 @@
 // docx WRITE: rebuild a .docx archive from edited HTML, preserving every untouched part.
 // Pure HTML -> XML (body, header/footer, comments, reactions, replies, page margins); the
 // read half lives in ./read.
-import { parsePictureBorder } from "../../core/picture-look";
+import { parseCrop, parsePictureBorder, uncroppedUrl } from "../../core/picture-look";
 import { tocEdited, tocInstr, tocOptions } from "../../core/toc";
 import { galleryPreset, setAvLst, shapeAdjust } from "./shape-hooks";
 import { strFromU8, strToU8, unzipSync, zipSync } from "fflate";
@@ -234,7 +234,7 @@ function relinkVml(ctx: DocxCtx, run: Element, img: HTMLElement): void {
   }
   // Embedded: the copy stored beside the link, else the picture shown.
   if (external || !rid) {
-    const nid = img.hasAttribute("data-rdoc-nodata") ? null : addImageMedia(ctx, img.getAttribute("src") ?? "");
+    const nid = img.hasAttribute("data-rdoc-nodata") ? null : addImageMedia(ctx, uncroppedUrl(img.getAttribute("src") ?? ""));
     if (!nid) return; // nothing to embed: the link stays
     data.setAttributeNS(R, "r:id", nid);
   }
@@ -265,7 +265,7 @@ function relinkBlip(ctx: DocxCtx, graphic: Element, img: HTMLElement): void {
   const emb = blip.getAttribute("r:embed");
   const stored = emb ? relById(ctx, emb) : undefined;
   if (!stored || stored.getAttribute("TargetMode") === "External") {
-    const rid = addImageMedia(ctx, img.getAttribute("src") ?? "");
+    const rid = addImageMedia(ctx, uncroppedUrl(img.getAttribute("src") ?? ""));
     if (!rid) return; // nothing to embed: the link stays
     blip.setAttributeNS(R, "r:embed", rid);
   }
@@ -302,15 +302,32 @@ function buildImageRun(ctx: DocxCtx, img: HTMLElement): Element | null {
       drawing.replaceChild(makeContainer(ctx.doc, graphic, docPr, cx, cy, layout), container!);
       relinkBlip(ctx, graphic, img);
       applyPicLook(ctx, graphic, img);
+      applyPicCrop(ctx, graphic, img);
       return run;
     }
     if (run) { resizeVml(run, img); layoutVml(run, img); relinkVml(ctx, run, img); }
     return run; // non-DrawingML (VML, an embedded object): as read, sized, placed and relinked again
   }
-  const src = img.getAttribute("src") ?? "";
+  const src = uncroppedUrl(img.getAttribute("src") ?? "");
   const run = src.startsWith("data:") ? buildImageDrawing(ctx, src, w, h, layout, alt) : null;
-  if (run) applyPicLook(ctx, run, img);
+  if (run) { applyPicLook(ctx, run, img); applyPicCrop(ctx, run, img); }
   return run;
+}
+
+/** The crop set in the editor as the picture's a:srcRect (thousandths of a percent per side);
+    a picture the editor never cropped keeps the file's. */
+function applyPicCrop(ctx: DocxCtx, root: Element, img: HTMLElement): void {
+  const v = img.getAttribute("data-rdoc-crop");
+  const fill = root.getElementsByTagName("pic:blipFill")[0];
+  if (v === null || !fill) return;
+  for (const c of Array.from(fill.children)) if (c.localName === "srcRect") fill.removeChild(c);
+  const crop = parseCrop(v);
+  if (!crop || crop.every((n) => !Math.round(n * 1000))) return;
+  const rect = ctx.doc.createElementNS(A_NS, "a:srcRect");
+  (["l", "t", "r", "b"] as const).forEach((k, i) => { const n = Math.round(crop[i]! * 1000); if (n) rect.setAttribute(k, String(n)); });
+  // a:srcRect sits after the a:blip, before a:tile or a:stretch.
+  const blip = Array.from(fill.children).find((c) => c.localName === "blip");
+  fill.insertBefore(rect, blip ? blip.nextSibling : fill.firstChild);
 }
 
 /** The rotation, flip and line set in the editor, on the picture's pic:spPr; values the editor
@@ -1795,7 +1812,7 @@ function buildNewTable(ctx: DocxCtx, tableEl: HTMLElement): Element {
       th.setAttributeNS(W, "w:val", String(Math.round(rh * 15))); // px -> twips
       th.setAttributeNS(W, "w:hRule", "atLeast");
       trPr.appendChild(th);
-    }
+    } else if (!(rh > 0) && oldH) oldH.parentNode?.removeChild(oldH); // set back to automatic
     for (const o of Array.from(trPr.getElementsByTagName("w:tblHeader"))) o.parentNode?.removeChild(o);
     if (tr.parentElement?.tagName === "THEAD") trPr.appendChild(ctx.doc.createElementNS(W, "w:tblHeader"));
     if (trPr.children.length) wtr.insertBefore(trPr, wtr.firstChild); // w:trPr must precede the cells

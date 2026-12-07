@@ -11,7 +11,8 @@ import { frameBytes } from "./frames";
 import { buildFFData, newFFData, parseFFData } from "./formfield";
 import { EMPTY_TEXT, fieldOf, textOf } from "../../core/feature/form-fields";
 import { splitRaw } from "./shape-html";
-import { linkFlags, picfBlip, picfLink, setPicfLink } from "./picf";
+import { linkFlags, lookProps, picfBlip, picfLink, setPicfLink, setPicfLook, type LookPatch } from "./picf";
+import { parseCrop, parsePictureBorder, uncroppedUrl } from "../../core/picture-look";
 import { readShape } from "./shapes";
 import { equationStorage, mathmlToMtefModel, writeMtef, equationNative } from "./mtef-write";
 import { equationPreview } from "./eq-preview";
@@ -40,6 +41,7 @@ const TEXT_START = 1536; // fc where the FIB template ends and the text begins
 
 interface Run {
   text: string;
+  eqBlock?: boolean; // part of a display equation: written in its own centred paragraph
   b: boolean;
   i: boolean;
   u: boolean;
@@ -60,7 +62,7 @@ interface Run {
   fnRef?: { id: string; kind: SubKind }; // an inline reference (note or comment) in the main text
   bookmark?: { name: string; end: boolean }; // a bookmark boundary; contributes no text
   cmtRange?: { id: string; end: boolean }; // where a commented range opens or closes
-  image?: { bytes: Uint8Array; mime: string; wTwips: number; hTwips: number }; // an inline picture
+  image?: { bytes: Uint8Array; mime: string; wTwips: number; hTwips: number; look?: LookPatch }; // an inline picture
   shape?: Uint8Array; // a drawn shape carried from the source: its FSPA + OfficeArt container
   txbx?: Para[][]; // with shape: the stories of its text boxes (one, or a group's several)
   txids?: number[]; // those stories' ids in the written file ((index + 1) << 16)
@@ -92,7 +94,7 @@ interface Para {
   spaceAfterTw?: number; // space below the paragraph (twips) -> sprmPDyaAfter
   endChar?: number; // paragraph terminator (0x0D normally, 0x07 for table cells/rows)
   // depth: nesting level (1 = top table); a nested cell/row ends on 0x0D with the inner flags.
-  table?: { cell?: boolean; ttp?: boolean; cols?: number; shd?: (number | null)[]; header?: boolean; depth?: number; width?: number; tc?: TcLayout[] };
+  table?: { cell?: boolean; ttp?: boolean; cols?: number; shd?: (number | null)[]; header?: boolean; depth?: number; width?: number; tc?: TcLayout[]; look?: TableLook; rowH?: number };
   noteBoundary?: SubKind; // first para of a note/comment (or its subdoc's trailing mark)
   hddStory?: number; // first paragraph of header/footer story slot 0..5 (even/odd/first)
   boxStory?: { part: 0 | 1; k: number }; // first paragraph of text box story k (k = count: the closing mark); part 1 = headers
@@ -255,7 +257,7 @@ function mkRun(text: string, f: Fmt): Run {
 // and its display size in twips. Only embeddable raster blips (PNG/JPEG) are kept; anything
 // else (an external URL, a metafile) is dropped, as the reader cannot round-trip it either.
 function imageRun(el: HTMLImageElement, f: Fmt): Run | null {
-  const dec = decodeDataUrl(el.getAttribute("src") || "");
+  const dec = decodeDataUrl(uncroppedUrl(el.getAttribute("src") || ""));
   if (!dec) return null;
   const kind = BLIP_KINDS[dec.mime];
   if (!kind || dec.mime === "image/gif") return null; // GIF has no valid MS blip slot
@@ -264,16 +266,33 @@ function imageRun(el: HTMLImageElement, f: Fmt): Run | null {
   const styleH = parseFloat((el.getAttribute("style")?.match(/height:\s*([\d.]+)px/) || [])[1] || "");
   const w = Number(el.getAttribute("width")) || styleW || wPx || 96;
   const h = Number(el.getAttribute("height")) || styleH || hPx || 96;
-  return { ...mkRun("\x01", f), special: true, image: { bytes: dec.bytes, mime: dec.mime, wTwips: Math.round(w * 15), hTwips: Math.round(h * 15) } };
+  return { ...mkRun("\x01", f), special: true, image: { bytes: dec.bytes, mime: dec.mime, wTwips: Math.round(w * 15), hTwips: Math.round(h * 15), look: pictureLookOf(el) } };
+}
+
+/** The look the editor set on a picture (crop, rotation, flips, border); unset parts are left out. */
+function pictureLookOf(el: Element): LookPatch {
+  const look: LookPatch = {};
+  const crop = el.getAttribute("data-rdoc-crop"), rot = el.getAttribute("data-rdoc-rot"), flip = el.getAttribute("data-rdoc-flip"), border = el.getAttribute("data-rdoc-border");
+  if (crop !== null) look.crop = parseCrop(crop);
+  if (rot !== null) look.rot = Number(rot) || 0;
+  if (flip !== null) look.flip = flip;
+  if (border !== null) look.line = parsePictureBorder(border);
+  return look;
+}
+
+/** A source PICF with the editor's look on its shape (a picture never touched keeps its own). */
+function lookPicf(raw: Uint8Array, el: Element): Uint8Array {
+  const look = pictureLookOf(el);
+  return Object.keys(look).length ? setPicfLook(raw, look) : raw;
 }
 
 // A floating picture: its blip record and BSE type (none for a link with no stored copy), the
 // object (ObjectPool id) or file it stands for, and its FSPA rectangle and flags.
-interface FloatPic { blip: { rec: Uint8Array; bt: number } | null; ole?: number; link?: string; xTw: number; yTw: number; wTw: number; hTw: number; fl: number }
+interface FloatPic { blip: { rec: Uint8Array; bt: number } | null; ole?: number; link?: string; xTw: number; yTw: number; wTw: number; hTw: number; fl: number; look?: LookPatch }
 
 // The picture a floating drawing shows: a PNG or JPEG as shown, else the blip read with it.
 function floatBlip(el: HTMLElement): { rec: Uint8Array; bt: number } | null {
-  const dec = decodeDataUrl(el.getAttribute("src") || "");
+  const dec = decodeDataUrl(uncroppedUrl(el.getAttribute("src") || ""));
   const kind = dec && dec.mime !== "image/gif" ? BLIP_KINDS[dec.mime] : undefined;
   if (dec && kind) {
     const rec = new Buf();
@@ -312,7 +331,7 @@ function floatRun(el: HTMLElement, f: Fmt): Run | null {
   }
   const tw = (v: string | null) => Math.round((parseFloat(v || "") || 0) * 15);
   const st = el.style;
-  const dec = decodeDataUrl(el.getAttribute("src") || "");
+  const dec = decodeDataUrl(uncroppedUrl(el.getAttribute("src") || ""));
   const [wPx, hPx] = dec ? imageSizePx(dec.bytes) : [0, 0];
   const wTw = tw(el.getAttribute("width")) || tw(st.width) || Math.round((wPx || 96) * 15);
   const hTw = tw(el.getAttribute("height")) || tw(st.height) || Math.round((hPx || 96) * 15);
@@ -337,9 +356,19 @@ function floatRun(el: HTMLElement, f: Fmt): Run | null {
       yTw = 0;
     }
     const wr = free ? 3 : wrap === "topbottom" ? 1 : wrap === "tight" ? 4 : 2;
-    fl = (bx << 1) | (by << 3) | (wr << 5) | (wrap === "behind" ? 0x4000 : 0);
+    fl = (bx << 1) | (by << 3) | (wrap === "behind" ? 0x4000 : 0) | (wr << 5);
   }
-  return { ...mkRun("\x08", f), special: true, float: { blip, ole, link, xTw, yTw, wTw, hTw, fl }, txbx };
+  // Turned by 45 to 135 degrees (or 225 to 315): the anchor turned a quarter about its centre.
+  const turn = ((((Number(el.getAttribute("data-rdoc-rot")) || 0) % 360) + 360) % 360);
+  const quarter = (turn >= 45 && turn < 135) || (turn >= 225 && turn < 315);
+  const wasQuarter = el.hasAttribute("data-doc-turned") && a.length === 7 && xTw === (Number(a[0]) || 0) && yTw === (Number(a[1]) || 0);
+  if (quarter || wasQuarter) {
+    const cx = xTw + (wasQuarter ? hTw : wTw) / 2, cy = yTw + (wasQuarter ? wTw : hTw) / 2;
+    const [bw, bh] = quarter ? [hTw, wTw] : [wTw, hTw];
+    xTw = Math.round(cx - bw / 2); yTw = Math.round(cy - bh / 2);
+    if (quarter) return { ...mkRun("\x08", f), special: true, float: { blip, ole, link, xTw, yTw, wTw: bw, hTw: bh, fl, look: ole === undefined ? pictureLookOf(el) : undefined }, txbx };
+  }
+  return { ...mkRun("\x08", f), special: true, float: { blip, ole, link, xTw, yTw, wTw, hTw, fl, look: ole === undefined ? pictureLookOf(el) : undefined }, txbx };
 }
 
 /** A PICF for a picture read as a float and put in line: its blip, and the file it links to. */
@@ -518,7 +547,7 @@ function collectRuns(node: Node, f: Fmt, runs: Run[]): void {
       if (el.classList.contains("docx-eq")) {
         // A new equation: a new Equation 3.0 object.
         const math = el.querySelector("math");
-        if (math) runs.push(...equationRuns(math, newPoolId(), " EMBED Equation.3  ", f));
+        if (math) runs.push(...blockEq(equationRuns(math, newPoolId(), " EMBED Equation.3  ", f), math));
         continue;
       }
       if (el.classList.contains("docx-comment")) {
@@ -551,8 +580,10 @@ function collectRuns(node: Node, f: Fmt, runs: Run[]): void {
           if (!eq) continue;
           // Re-edited: the same object with its Equation Native stream and preview written again.
           const math = eq.querySelector("math");
-          if (eq.hasAttribute("data-latex") && math) { runs.push(...equationRuns(math, id, /^\s*EMBED\b/i.test(instr) ? instr : " EMBED Equation.3  ", f)); continue; }
+          if (eq.hasAttribute("data-latex") && math) { runs.push(...blockEq(equationRuns(math, id, /^\s*EMBED\b/i.test(instr) ? instr : " EMBED Equation.3  ", f), math)); continue; }
         }
+        const from = runs.length;
+        const eqMath = el.hasAttribute("data-doc-ole-eq") ? el.querySelector(".docx-eq math") : null;
         if (writeCtx.ole(id) && /^\s*EMBED\b/i.test(instr)) {
           writeCtx.used.add(id);
           runs.push({ ...mkRun("\x13", f), special: true, fldFlt: 58 });
@@ -561,6 +592,7 @@ function collectRuns(node: Node, f: Fmt, runs: Run[]): void {
           if (raw) runs.push({ ...mkRun("\x01", f), special: true, rawPic: raw });
           runs.push({ ...mkRun("\x15", f), special: true });
         } else if (raw) runs.push({ ...mkRun("\x01", f), special: true, rawPic: raw });
+        if (eqMath) blockEq(runs.slice(from), eqMath);
         continue;
       }
       // A wrapped or floating picture: an anchored drawing.
@@ -572,18 +604,18 @@ function collectRuns(node: Node, f: Fmt, runs: Run[]): void {
       // A floating picture read back as linked, or with a picture only its blip keeps, put in line.
       if (tag === "img" && !rawAttr && (el.hasAttribute("data-doc-blip") || el.hasAttribute("data-rdoc-link"))) {
         const raw = floatPicf(el as HTMLElement);
-        if (raw) { runs.push({ ...mkRun("\x01", f), special: true, rawPic: raw }); continue; }
+        if (raw) { runs.push({ ...mkRun("\x01", f), special: true, rawPic: lookPicf(raw, el) }); continue; }
       }
       // A source picture left as it was (a placeholder, or an <img> nobody resized): its PICF as read.
       const [iw, ih] = tag === "img" ? imgDims(el as HTMLElement) : [0, 0];
       const asRead = tag === "img" && (!(iw || ih) || `${Math.round(iw)},${Math.round(ih)}` === el.getAttribute("data-doc-size"));
       if (rawAttr && (el.classList.contains("doc-pic") || asRead)) {
-        runs.push({ ...mkRun("\x01", f), special: true, rawPic: relinkPicf(b64Bytes(rawAttr), el) });
+        runs.push({ ...mkRun("\x01", f), special: true, rawPic: lookPicf(relinkPicf(b64Bytes(rawAttr), el), el) });
         continue;
       }
       // A source picture resized: its PICF scaled, so any blip (a metafile too) keeps as stored.
       if (rawAttr && tag === "img") {
-        runs.push({ ...mkRun("\x01", f), special: true, rawPic: scalePicf(relinkPicf(b64Bytes(rawAttr), el), iw, ih) });
+        runs.push({ ...mkRun("\x01", f), special: true, rawPic: scalePicf(lookPicf(relinkPicf(b64Bytes(rawAttr), el), el), iw, ih) });
         continue;
       }
       if (el.classList.contains("doc-pic")) continue;
@@ -773,6 +805,13 @@ function tableParas(table: Element, depth: number, width = 8640): Para[] {
   const src = (table.getAttribute("data-doc-grid") ?? "").split(",").map(Number).filter((n) => Number.isFinite(n));
   const edges = src.length === cols + 1 && !table.querySelector(":scope > colgroup") ? src
     : colgroupEdges(table, cols) ?? Array.from({ length: cols + 1 }, (_, k) => Math.round((k * width) / cols));
+  const look = tableLook(table, width);
+  if (look) {
+    // Width, alignment and indent from the table properties: the grid scaled to the width, moved by the indent.
+    const span = edges[edges.length - 1]! - edges[0]!, x0 = edges[0]!;
+    const to = look.fts === 3 ? look.w : look.fts === 2 ? Math.round((width * look.w) / 5000) : span;
+    for (let k = 0; k < edges.length; k++) edges[k] = Math.round(look.ind + ((edges[k]! - x0) * to) / Math.max(1, span));
+  }
   const out: Para[] = [];
   const open = new Map<number, { cs: number; left: number }>(); // grid column -> rows a merge still covers
   rows.forEach((tr, r) => {
@@ -803,9 +842,27 @@ function tableParas(table: Element, depth: number, width = 8640): Para[] {
       c = p.col + p.cs;
     }
     const header = tr.parentElement?.tagName.toLowerCase() === "thead";
-    out.push({ align: 0, runs: [], istd: 0, endChar: depth > 1 ? undefined : 0x07, table: { ttp: true, cols: tc.length, shd: shd.some((c) => c != null) ? shd : undefined, header: header || undefined, depth, width, tc } });
+    // Row height: the source's (exact stays exact) while unchanged, else at least the set height.
+    const hPx = parseFloat((tr as HTMLElement).style.height), srcH = Number(tr.getAttribute("data-doc-rowh")) || 0;
+    const rowH = !(hPx > 0) ? undefined : srcH && Math.abs(Math.abs(srcH) / 15 - hPx) < 1 ? srcH : Math.min(31680, Math.round(hPx * 15));
+    out.push({ align: 0, runs: [], istd: 0, endChar: depth > 1 ? undefined : 0x07, table: { ttp: true, cols: tc.length, shd: shd.some((c) => c != null) ? shd : undefined, header: header || undefined, depth, width, tc, look, rowH } });
   });
   return out;
+}
+
+/** A table's properties popover values: jc (0 left, 1 centre, 2 right), width (ftsWidth 1 auto, 2 fiftieths of a percent, 3 twips) and indent in twips. */
+interface TableLook { jc: number; fts: number; w: number; ind: number }
+
+function tableLook(table: Element, width: number): TableLook | undefined {
+  if (!table.hasAttribute("data-rdoc-tprops") || table.closest("td,th") || table.hasAttribute("data-doc-tpos")) return undefined;
+  const el = table as HTMLElement, css = el.style.width;
+  const al = table.getAttribute("data-rdoc-talign");
+  const jc = al === "center" ? 1 : al === "right" ? 2 : 0;
+  const pct = css.endsWith("%") ? Math.min(100, parseFloat(css)) : 0, px = css.endsWith("px") ? parseFloat(css) : 0;
+  const fts = pct > 0 ? 2 : px > 0 ? 3 : 1;
+  const w = fts === 2 ? Math.round(pct * 50) : fts === 3 ? Math.min(31680, Math.round(px * 15)) : 0;
+  const ind = jc === 0 ? Math.min(width, Math.round((parseFloat(el.style.marginLeft) || 0) * 15)) : 0;
+  return { jc, fts, w, ind };
 }
 
 /** Grid edges from a resized table's <colgroup> (px widths), or null. */
@@ -977,7 +1034,15 @@ function parseHtml(bodyHtml: string, txbx = false): Para[] {
         const st = (child as HTMLElement).style;
         const fr = child.getAttribute("data-doc-frame");
         const frame = fr ? Uint8Array.from(atob(fr), (ch) => ch.charCodeAt(0)) : undefined;
-        paras.push({ align: blockAlign(child), runs, istd: level, list: listInfo, indentTwips: indent || (tag !== "li" && !srcIlfo ? px2tw(st.marginLeft) : undefined), spaceBeforeTw: px2tw(st.marginTop), spaceAfterTw: px2tw(st.marginBottom), secBreak, endChar: secBreak ? 0x0c : undefined, frame, borders: blockBorders(child as HTMLElement), ...paraProps(child as HTMLElement), styleName: level ? undefined : child.getAttribute("data-rdoc-style") || undefined, secBands: secBreak ? { header: child.getAttribute("data-rdoc-secheaderkey") || undefined, footer: child.getAttribute("data-rdoc-secfooterkey") || undefined } : undefined });
+        const parts = runs.some((r) => r.eqBlock) ? splitBlockEqs(runs) : [{ runs, eq: false }];
+        const whole: Para = { align: blockAlign(child), runs, istd: level, list: listInfo, indentTwips: indent || (tag !== "li" && !srcIlfo ? px2tw(st.marginLeft) : undefined), spaceBeforeTw: px2tw(st.marginTop), spaceAfterTw: px2tw(st.marginBottom), secBreak, endChar: secBreak ? 0x0c : undefined, frame, borders: blockBorders(child as HTMLElement), ...paraProps(child as HTMLElement), styleName: level ? undefined : child.getAttribute("data-rdoc-style") || undefined, secBands: secBreak ? { header: child.getAttribute("data-rdoc-secheaderkey") || undefined, footer: child.getAttribute("data-rdoc-secfooterkey") || undefined } : undefined };
+        // Split around display equations: the list marker and space above go first, the break and space below last.
+        if (parts.length === 1) paras.push(whole);
+        else for (const [k, part] of parts.entries()) {
+          const first = k === 0, last = k === parts.length - 1;
+          paras.push({ ...whole, runs: part.runs, align: part.eq ? 1 : whole.align, list: first ? whole.list : undefined, spaceBeforeTw: first ? whole.spaceBeforeTw : undefined,
+            spaceAfterTw: last ? whole.spaceAfterTw : undefined, secBreak: last ? whole.secBreak : undefined, endChar: last ? whole.endChar : undefined, secBands: last ? whole.secBands : undefined });
+        }
         for (const sub of subs) walk(sub, { ordered: sub.tagName === "OL", depth: (list?.depth ?? -1) + 1, def: list?.def });
       }
     }
@@ -1187,6 +1252,15 @@ function papxGrpprl(p: Para, textTw = 8640): Uint8Array {
       b.u16(operand.length + 1); // Word counts one more than the operand it writes
       b.bytes(operand);
     });
+    const rh = p.table.rowH;
+    if (rh) add(0x9407, (b) => b.u16(rh & 0xffff)); // sprmTDyaRowHeight: > 0 at least, < 0 exact
+    const lk = p.table.look;
+    if (lk) {
+      add(0x5400, (b) => b.u16(lk.jc)); // sprmTJc90
+      add(0x548a, (b) => b.u16(lk.jc)); // sprmTJc
+      add(0xf614, (b) => { b.u8(lk.fts); b.u16(lk.w); }); // sprmTTableWidth: FtsWWidth_Table
+      add(0xf661, (b) => { b.u8(3); b.u16(lk.ind); }); // sprmTWidthIndent: FtsWWidth_Indent
+    }
     if (p.table.shd) {
       const shd = buildTableShd(p.table.shd, p.table.cols || 1);
       add(0xd612, (b) => { b.u8(shd.length); b.bytes(shd); }); // per-cell background
@@ -1833,6 +1907,24 @@ function newPoolId(): number {
   return id;
 }
 
+// A display equation's runs, flagged to go in their own centred paragraph.
+function blockEq(runs: Run[], math: Element): Run[] {
+  if (math.getAttribute("display") === "block") for (const r of runs) r.eqBlock = true;
+  return runs;
+}
+
+/** A paragraph's runs split around its display equations: the text before, each equation, the text after. */
+function splitBlockEqs(runs: Run[]): { runs: Run[]; eq: boolean }[] {
+  const out: { runs: Run[]; eq: boolean }[] = [];
+  for (const r of runs) {
+    const eq = !!r.eqBlock, last = out[out.length - 1];
+    // A field begin starts a new equation, so two display equations in a row stay apart.
+    if (last && last.eq === eq && !(eq && r.text === "\x13")) last.runs.push(r);
+    else out.push({ runs: [r], eq });
+  }
+  return out;
+}
+
 // An equation as an EMBED field around its preview, its Equation 3.0 object (re)built from the MathML.
 function equationRuns(math: Element, id: number, instr: string, f: Fmt): Run[] {
   const model = mathmlToMtefModel(math);
@@ -2097,8 +2189,12 @@ function escherRec(inst: number, ver: number, type: number, inner: Uint8Array): 
 
 // A shape's property table (FOPT): the pib property (0x4104) selects blip #pib; the rest are the
 // fill/line defaults Word writes for a picture frame.
-function buildFopt(pib: number, behind = false, more: { ole?: number; link?: string } = {}): Uint8Array {
-  const props: [number, number, Uint8Array?][] = [[0x0081, 0], [0x0082, 0], [0x0083, 0], [0x0084, 0], [0x013f, 0], [0x0181, 0x00ffffff], [0x0183, 0], [0x01bf, 0x00100010], [0x01ff, 0x00080000]];
+function buildFopt(pib: number, behind = false, more: { ole?: number; link?: string; look?: LookPatch } = {}): Uint8Array {
+  let props: [number, number, Uint8Array?][] = [[0x0081, 0], [0x0082, 0], [0x0083, 0], [0x0084, 0], [0x013f, 0], [0x0181, 0x00ffffff], [0x0183, 0], [0x01bf, 0x00100010], [0x01ff, 0x00080000]];
+  // The picture's crop, rotation and line, over the defaults.
+  const look = more.look ? lookProps(more.look) : new Map<number, number | null>();
+  props = props.filter(([id]) => !look.has(id));
+  for (const [id, v] of look) if (v !== null) props.push([id, v]);
   if (pib) props.push([0x4104, pib]); // pib | fBid: blip index (1-based)
   if (more.link !== undefined) {
     // pibName (UTF-16, NUL-ended) and pibFlags: the file the picture is linked to
@@ -2177,8 +2273,10 @@ function buildFloats(anchors: FloatAnchor[], ccpText: number, delayBase: number,
       if (sh.body) { spgr.bytes(sh.body); return; }
       const sp = new Buf();
       const fl = "float" in sh ? sh.float : undefined;
-      sp.bytes(escherRec(0x4b, 2, 0xf00a, (() => { const g = new Buf(); g.u32(sh.spid); g.u32(fl?.ole !== undefined ? 0xa10 : 0xa00); return g.done(); })())); // FSP: picture frame, fHaveSpt | fHaveAnchor (| fOleShape)
-      sp.bytes(buildFopt(sh.pib, "behind" in sh && !!sh.behind, { ole: fl?.ole, link: fl?.link }));
+      const flip = fl?.look?.flip ?? "";
+      const fspFl = (fl?.ole !== undefined ? 0xa10 : 0xa00) | (flip.includes("h") ? 0x40 : 0) | (flip.includes("v") ? 0x80 : 0);
+      sp.bytes(escherRec(0x4b, 2, 0xf00a, (() => { const g = new Buf(); g.u32(sh.spid); g.u32(fspFl); return g.done(); })())); // FSP: picture frame, fHaveSpt | fHaveAnchor (| fOleShape), flips
+      sp.bytes(buildFopt(sh.pib, "behind" in sh && !!sh.behind, { ole: fl?.ole, link: fl?.link, look: fl?.look }));
       sp.bytes(escherRec(0, 0, 0xf010, (() => { const g = new Buf(); g.u32(sh.idx); return g.done(); })())); // ClientAnchor: its FSPA's index
       spgr.bytes(escherRec(0, 0xf, 0xf004, sp.done()));
     });
@@ -2414,7 +2512,13 @@ function writeDoc(bodyHtml: string, page?: PageGeometry, notes?: Note[], comment
     const kind = BLIP_KINDS[r.image.mime];
     if (!kind) continue;
     r.picLoc = dataBuf.length;
-    dataBuf.bytes(buildPictureData(r.image.bytes, kind, r.image.wTwips, r.image.hTwips));
+    // Cropped: the goal is the whole picture at this scale, mx / my then shrink it to the kept part.
+    const c = r.image.look?.crop;
+    const kw = c ? (100 - c[0] - c[2]) / 100 : 1, kh = c ? (100 - c[1] - c[3]) / 100 : 1;
+    let pic = buildPictureData(r.image.bytes, kind, Math.round(r.image.wTwips / kw), Math.round(r.image.hTwips / kh));
+    if (r.image.look && Object.keys(r.image.look).length) pic = setPicfLook(pic, r.image.look);
+    if (c) pic = scalePicf(pic, r.image.wTwips / 15, r.image.hTwips / 15);
+    dataBuf.bytes(pic);
   }
 
   // Revision (tracked-change) authors -> SttbfRMark, with an author->index resolver.

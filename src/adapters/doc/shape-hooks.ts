@@ -33,6 +33,7 @@ export const docShapeHooks: ShapeHooks = {
     if (adjustable(shape)) docxShapeHooks.moveHandle!(shape, i, x, y);
   },
   textBox: true,
+  options: true,
   create,
   gallery() {
     return (docxShapeHooks.gallery?.() ?? [])

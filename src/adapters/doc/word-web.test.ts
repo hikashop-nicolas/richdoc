@@ -162,4 +162,55 @@ describe("doc structures Word for the web requires", () => {
     expect(lfo(papx[papx.length - 1]!)).toBe(lfo(papx[2]!)); // the doc-end mark
     expect(docToHtml(doc).match(/<li\b/g)?.length).toBe(2);
   });
+
+  it("crops an inline picture by its shape's crop properties, mx / my keeping its display size", () => {
+    const html = `<p>A <img src="${PNG}" width="60" height="40" data-rdoc-crop="25,0,0,50" data-rdoc-flip="h" data-rdoc-border="1.5pt #ff0000"> B</p>`;
+    const data = readCfb(htmlToDoc(html)).get("Data")!;
+    const dv = new DataView(data.buffer, data.byteOffset, data.byteLength);
+    // PICMID: the goal is the whole picture, the reserved crops stay 0, mx / my scale to the kept part.
+    expect(dv.getInt16(28, true)).toBe(1200);
+    expect(dv.getInt16(30, true)).toBe(1200);
+    expect([36, 38, 40, 42].map((o) => dv.getInt16(o, true))).toEqual([0, 0, 0, 0]);
+    expect(dv.getUint16(32, true)).toBe(750);
+    expect(dv.getUint16(34, true)).toBe(500);
+    // The FOPT: ids ascending, cropFromLeft and cropFromBottom as 16.16 fractions.
+    const sp = 68, fopt = sp + 8 + 16;
+    expect(dv.getUint16(fopt + 2, true)).toBe(0xf00b);
+    const n = dv.getUint16(fopt, true) >> 4;
+    const props = Array.from({ length: n }, (_, k) => [dv.getUint16(fopt + 8 + k * 6, true) & 0x3fff, dv.getUint32(fopt + 10 + k * 6, true)] as const);
+    expect(props.map((p) => p[0])).toEqual([...props.map((p) => p[0])].sort((a, b) => a - b));
+    const get = (id: number) => props.find((p) => p[0] === id)?.[1];
+    expect(get(0x0102)).toBe(0x4000);
+    expect(get(0x0101)).toBe(0x8000);
+    expect(get(0x0100)).toBeUndefined();
+    expect(get(0x01c0)).toBe(0x0000ff);
+    expect(get(0x01cb)).toBe(19050);
+    expect(dv.getUint32(sp + 8 + 12, true) & 0xc0).toBe(0x40); // fFlipH on the FSP
+    // Read back: the same crop, size and look.
+    const img = new DOMParser().parseFromString(docToHtml(htmlToDoc(html)), "text/html").querySelector("img")!;
+    expect(img.getAttribute("data-rdoc-crop")).toBe("25,0,0,50");
+    expect([img.getAttribute("width"), img.getAttribute("height")]).toEqual(["60", "40"]);
+    expect(img.getAttribute("data-rdoc-flip")).toBe("h");
+    expect(img.getAttribute("data-rdoc-border")).toBe("1.5pt #ff0000");
+  });
+
+  it("writes a floating picture's crop and rotation in its FOPT, the anchor turned a quarter", () => {
+    const html = `<p>A<img src="${PNG}" width="80" height="40" data-rdoc-wrap="front" data-rdoc-x="30" data-rdoc-y="20" data-rdoc-relh="margin" data-rdoc-relv="para" data-rdoc-crop="0,10,0,10" data-rdoc-rot="90"></p>`;
+    const doc = htmlToDoc(html);
+    const { at } = open(doc);
+    const sps = records(at(FC.dggInfo)).filter((r) => r.type === 0xf00b && r.parent === 0xf004);
+    const body = sps[sps.length - 1]!.body;
+    const dv = new DataView(body.buffer, body.byteOffset, body.byteLength);
+    const ids = Array.from({ length: body.length / 6 | 0 }, (_, k) => k * 6 + 6 <= body.length ? dv.getUint16(k * 6, true) & 0x3fff : 0).filter((x, k, a) => k === 0 || x > a[k - 1]!);
+    expect(ids).toContain(0x0004);
+    expect(ids).toContain(0x0100);
+    const fspa = at(FC.plcfspaMom);
+    const f = new DataView(fspa.buffer, fspa.byteOffset + 8, 26);
+    // 80 x 40 px at (30, 20), turned: 40 x 80 about the same centre.
+    expect([f.getInt32(4, true), f.getInt32(8, true), f.getInt32(12, true), f.getInt32(16, true)]).toEqual([750, 0, 1350, 1200]);
+    const img = new DOMParser().parseFromString(docToHtml(doc), "text/html").querySelector("img")!;
+    expect(img.getAttribute("data-rdoc-rot")).toBe("90");
+    expect(img.getAttribute("data-rdoc-crop")).toBe("0,10,0,10");
+    expect([img.getAttribute("width"), img.getAttribute("height"), img.getAttribute("data-rdoc-x"), img.getAttribute("data-rdoc-y")]).toEqual(["80", "40", "30", "20"]);
+  });
 });
