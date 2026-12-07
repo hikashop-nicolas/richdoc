@@ -2189,11 +2189,13 @@ export function setupToolbar(deps: ToolbarDeps) {
 
   // Keyboard: the main toolbar is one Tab stop (arrows move along it, Home / End jump), Alt+F10
   // from the document reaches it when no contextual bar claims the key, Escape goes back.
-  const rovingItems = (): HTMLElement[] =>
-    Array.from(toolbar.querySelectorAll<HTMLElement>("button, select, input")).filter((el) => !(el as HTMLButtonElement).disabled && !el.closest("[hidden]") && el.style.display !== "none" && getComputedStyle(el).display !== "none");
+  const rovingCands = (): HTMLElement[] =>
+    Array.from(toolbar.querySelectorAll<HTMLElement>("button, select, input")).filter((el) => !(el as HTMLButtonElement).disabled && !el.closest("[hidden]") && el.style.display !== "none");
+  // Computed style only when the keyboard moves: it is costly on every toolbar change.
+  const rovingItems = (): HTMLElement[] => rovingCands().filter((el) => getComputedStyle(el).display !== "none");
   let rovingCur: HTMLElement | null = null;
   const applyRoving = (): void => {
-    const items = rovingItems();
+    const items = rovingCands();
     if (!rovingCur || !items.includes(rovingCur)) rovingCur = items[0] ?? null;
     for (const el of Array.from(toolbar.querySelectorAll<HTMLElement>("button, select, input"))) el.tabIndex = el === rovingCur ? 0 : -1;
     // Controls pocketed in "⋯" or the Formatting group are ordinary Tab stops there.
@@ -2232,8 +2234,10 @@ export function setupToolbar(deps: ToolbarDeps) {
     e.preventDefault();
     const sel = window.getSelection();
     backToDoc = sel && sel.rangeCount ? sel.getRangeAt(0).cloneRange() : null;
+    const items = rovingItems();
+    if (!rovingCur || !items.includes(rovingCur)) rovingCur = items[0] ?? null;
     applyRoving();
-    (rovingCur ?? rovingItems()[0])?.focus();
+    rovingCur?.focus();
   };
   document.addEventListener("keydown", onAltF10); // after the table / header bars had their turn
   // The small menus: opened from the keyboard, focus goes in; arrows move, Escape closes.
