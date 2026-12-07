@@ -271,6 +271,7 @@ interface ParaProps {
   brcFull?: Set<string>; // sides set by the full-colour border sprm
   spaceAfterTw?: number; // sprmPDyaAfter: space below the paragraph (twips)
   cellShd?: (string | null)[]; // per-cell background colour (#rrggbb) from sprmTDefTableShd, on a ttp
+  tlook?: { jc?: number; fts?: number; w?: number; ind?: number }; // sprmTJc / sprmTTableWidth / sprmTWidthIndent
   tdef?: TDef; // sprmTDefTable: the row's cell boundaries and per-cell merge / vertical alignment
   firstLineTw?: number; // sprmPDxaLeft1: first-line indent (negative = hanging), twips
   rightTw?: number; // sprmPDxaRight: right indent, twips
@@ -499,6 +500,9 @@ function decodeParaSprms(g: Uint8Array): ParaProps {
     const v = g.subarray(i, i + len);
     i += len;
     if (op === 0xd608) p.tdef = parseTDef(v);
+    else if ((op === 0x548a || op === 0x5400) && len >= 2) p.tlook = { ...p.tlook, jc: v[0]! };
+    else if (op === 0xf614 && len >= 3) p.tlook = { ...p.tlook, fts: v[0]!, w: v[1]! | (v[2]! << 8) };
+    else if (op === 0xf661 && len >= 3 && v[0] === 3) p.tlook = { ...p.tlook, ind: dv.getInt16(i - len + 1, true) };
     if (FRAME_SPRMS.has(op)) p.frame = [...(p.frame ?? []), op & 0xff, op >> 8, ...v];
     if (TPOS_SPRMS.has(op)) p.tpos = [...(p.tpos ?? []), op & 0xff, op >> 8, ...v];
     if (op === 0x2403 || op === 0x2461) { p.align = v[0]; p.jcLogical = op === 0x2461; }
@@ -2537,12 +2541,19 @@ function buildHtml(
   };
   let tableFrame: number[] | undefined; // a table placed in a positioned frame (its first row's)
   let tablePos: number[] | undefined; // a floating table's position (its first row's)
+  let tableLk: ParaProps["tlook"]; // width, alignment and indent (its first row's)
   const flushTable = (): void => {
     if (!tableRows.length) return;
     const lay = tableLayout(tableRows.map((c) => c.length), tableRowDef);
     // Column widths from the rows' cell boundaries, never below a few px, so no column collapses.
     const colPx = lay && lay.grid.length > 1 ? lay.grid.slice(1).map((e, k) => Math.max(4, Math.round((e - lay.grid[k]!) / 15))) : null;
-    const tableW = colPx ? `;width:${colPx.reduce((a, b) => a + b, 0)}px` : ";width:100%";
+    const lk = !tablePos && !tableFrame ? tableLk : undefined;
+    const pct = lk?.fts === 2 && lk.w ? Math.min(100, Math.round(lk.w / 5) / 10) : 0;
+    const jc = lk?.jc === 1 ? "center" : lk?.jc === 2 ? "right" : "";
+    const indPx = !jc && lk?.ind && lk.ind > 0 ? Math.round(lk.ind / 15) : 0;
+    const tableW = (pct ? `;width:${pct}%` : lk?.fts === 1 && (jc || lk.ind) ? "" : colPx ? `;width:${colPx.reduce((a, b) => a + b, 0)}px` : ";width:100%")
+      + (jc === "center" ? ";margin-left:auto;margin-right:auto" : jc === "right" ? ";margin-left:auto" : indPx ? `;margin-left:${indPx}px` : "");
+    const lookAttr = jc || pct || indPx ? (jc ? ` data-rdoc-talign="${jc}"` : "") + ` data-rdoc-tprops=""` : "";
     const row = (cells: string[], r: number): string => `<tr>${cells.map((c, i) => {
       const L = lay?.cells[r]![i];
       if (L?.covered) return "";
@@ -2561,7 +2572,7 @@ function buildHtml(
     const bodyRows = tableRows.slice(head).map((c, i) => row(c, i + head)).join("");
     blocks.push({
       tag: "table",
-      attr: ` style="border-collapse:collapse${tableW}"` + (lay ? ` data-doc-grid="${lay.grid.join(",")}"` : "") + (tableFrame ? ` data-doc-frame="${bytesToBase64(Uint8Array.from(tableFrame))}"` : "") + (tablePos ? ` data-doc-tpos="${bytesToBase64(Uint8Array.from(tablePos))}"` : ""),
+      attr: ` style="border-collapse:collapse${tableW}"` + (lay ? ` data-doc-grid="${lay.grid.join(",")}"` : "") + lookAttr + (tableFrame ? ` data-doc-frame="${bytesToBase64(Uint8Array.from(tableFrame))}"` : "") + (tablePos ? ` data-doc-tpos="${bytesToBase64(Uint8Array.from(tablePos))}"` : ""),
       inner: headRows ? `<thead>${headRows}</thead><tbody>${bodyRows}</tbody>` : bodyRows,
     });
     tableRows = [];
@@ -2570,6 +2581,7 @@ function buildHtml(
     tableRowDef = [];
     tableFrame = undefined;
     tablePos = undefined;
+    tableLk = undefined;
   };
 
   const flushRun = (): void => {
@@ -2649,6 +2661,7 @@ function buildHtml(
         tableRowHdr.push(!!pp.tableHeader);
         tableRowShd.push(pp.cellShd ?? []);
         tableRowDef.push(pp.tdef);
+        if (tableRows.length === 1 && (pp.itap ?? 1) <= 1) tableLk = pp.tlook;
         rowCells = [];
       } else {
         rowCells.push(cellHtml());

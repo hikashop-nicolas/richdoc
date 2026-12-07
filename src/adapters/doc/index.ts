@@ -156,6 +156,7 @@ export function createDocAdapter(bytes: Uint8Array): Adapter {
       pictureLook: "floating",
       pictureCrop: true,
       tables: true,
+      tableProps: true,
       headerFooter: true,
       pageBreak: true,
       textColor: true,

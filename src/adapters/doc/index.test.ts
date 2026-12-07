@@ -897,6 +897,22 @@ describe("table bar properties", () => {
     expect(html).toMatch(/<tr><td rowspan="2"[^>]*>B<\/td><td[^>]*>C<\/td><\/tr><tr><td[^>]*>D<\/td><\/tr>/);
   });
 
+  it("round-trips a table's width, alignment and indent (table properties)", () => {
+    const at = (h: string) => new DOMParser().parseFromString(docToHtml(htmlToDoc(h)), "text/html").querySelector("table")!;
+    let t = at('<table data-rdoc-tprops="" data-rdoc-talign="right" style="width:300px"><tr><td>a</td><td>b</td></tr></table><p>z</p>');
+    expect(t.getAttribute("data-rdoc-talign")).toBe("right");
+    expect(t.style.width).toBe("300px");
+    expect(t.getAttribute("data-doc-grid")).toBe("0,2250,4500");
+    t = at('<table data-rdoc-tprops="" style="width:40%;margin-left:30px"><tr><td>a</td></tr></table><p>z</p>');
+    expect(t.style.width).toBe("40%");
+    expect(t.style.marginLeft).toBe("30px");
+    expect(t.getAttribute("data-doc-grid")).toBe("450,3906");
+    // Saved again unchanged, it stays put.
+    const again = at(t.outerHTML + "<p>z</p>");
+    expect([again.style.width, again.style.marginLeft, again.getAttribute("data-doc-grid")]).toEqual(["40%", "30px", "450,3906"]);
+    expect(at("<table><tr><td>a</td></tr></table><p>z</p>").hasAttribute("data-rdoc-tprops")).toBe(false);
+  });
+
   it("saves each paragraph of an editor table cell as its own paragraph", () => {
     const html = docToHtml(htmlToDoc('<table class="docx-table"><tr><td><div class="docx-cell"><p>one</p><p>two</p></div></td></tr></table><p>z</p>'));
     expect(html).toMatch(/<td[^>]*><p>one<\/p><p>two<\/p><\/td>/);

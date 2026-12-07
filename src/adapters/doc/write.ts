@@ -93,7 +93,7 @@ interface Para {
   spaceAfterTw?: number; // space below the paragraph (twips) -> sprmPDyaAfter
   endChar?: number; // paragraph terminator (0x0D normally, 0x07 for table cells/rows)
   // depth: nesting level (1 = top table); a nested cell/row ends on 0x0D with the inner flags.
-  table?: { cell?: boolean; ttp?: boolean; cols?: number; shd?: (number | null)[]; header?: boolean; depth?: number; width?: number; tc?: TcLayout[] };
+  table?: { cell?: boolean; ttp?: boolean; cols?: number; shd?: (number | null)[]; header?: boolean; depth?: number; width?: number; tc?: TcLayout[]; look?: TableLook };
   noteBoundary?: SubKind; // first para of a note/comment (or its subdoc's trailing mark)
   hddStory?: number; // first paragraph of header/footer story slot 0..5 (even/odd/first)
   boxStory?: { part: 0 | 1; k: number }; // first paragraph of text box story k (k = count: the closing mark); part 1 = headers
@@ -793,6 +793,13 @@ function tableParas(table: Element, depth: number, width = 8640): Para[] {
   const src = (table.getAttribute("data-doc-grid") ?? "").split(",").map(Number).filter((n) => Number.isFinite(n));
   const edges = src.length === cols + 1 && !table.querySelector(":scope > colgroup") ? src
     : colgroupEdges(table, cols) ?? Array.from({ length: cols + 1 }, (_, k) => Math.round((k * width) / cols));
+  const look = tableLook(table, width);
+  if (look) {
+    // Width, alignment and indent from the table properties: the grid scaled to the width, moved by the indent.
+    const span = edges[edges.length - 1]! - edges[0]!, x0 = edges[0]!;
+    const to = look.fts === 3 ? look.w : look.fts === 2 ? Math.round((width * look.w) / 5000) : span;
+    for (let k = 0; k < edges.length; k++) edges[k] = Math.round(look.ind + ((edges[k]! - x0) * to) / Math.max(1, span));
+  }
   const out: Para[] = [];
   const open = new Map<number, { cs: number; left: number }>(); // grid column -> rows a merge still covers
   rows.forEach((tr, r) => {
@@ -823,9 +830,24 @@ function tableParas(table: Element, depth: number, width = 8640): Para[] {
       c = p.col + p.cs;
     }
     const header = tr.parentElement?.tagName.toLowerCase() === "thead";
-    out.push({ align: 0, runs: [], istd: 0, endChar: depth > 1 ? undefined : 0x07, table: { ttp: true, cols: tc.length, shd: shd.some((c) => c != null) ? shd : undefined, header: header || undefined, depth, width, tc } });
+    out.push({ align: 0, runs: [], istd: 0, endChar: depth > 1 ? undefined : 0x07, table: { ttp: true, cols: tc.length, shd: shd.some((c) => c != null) ? shd : undefined, header: header || undefined, depth, width, tc, look } });
   });
   return out;
+}
+
+/** A table's properties popover values: jc (0 left, 1 centre, 2 right), width (ftsWidth 1 auto, 2 fiftieths of a percent, 3 twips) and indent in twips. */
+interface TableLook { jc: number; fts: number; w: number; ind: number }
+
+function tableLook(table: Element, width: number): TableLook | undefined {
+  if (!table.hasAttribute("data-rdoc-tprops") || table.closest("td,th") || table.hasAttribute("data-doc-tpos")) return undefined;
+  const el = table as HTMLElement, css = el.style.width;
+  const al = table.getAttribute("data-rdoc-talign");
+  const jc = al === "center" ? 1 : al === "right" ? 2 : 0;
+  const pct = css.endsWith("%") ? Math.min(100, parseFloat(css)) : 0, px = css.endsWith("px") ? parseFloat(css) : 0;
+  const fts = pct > 0 ? 2 : px > 0 ? 3 : 1;
+  const w = fts === 2 ? Math.round(pct * 50) : fts === 3 ? Math.min(31680, Math.round(px * 15)) : 0;
+  const ind = jc === 0 ? Math.min(width, Math.round((parseFloat(el.style.marginLeft) || 0) * 15)) : 0;
+  return { jc, fts, w, ind };
 }
 
 /** Grid edges from a resized table's <colgroup> (px widths), or null. */
@@ -1207,6 +1229,13 @@ function papxGrpprl(p: Para, textTw = 8640): Uint8Array {
       b.u16(operand.length + 1); // Word counts one more than the operand it writes
       b.bytes(operand);
     });
+    const lk = p.table.look;
+    if (lk) {
+      add(0x5400, (b) => b.u16(lk.jc)); // sprmTJc90
+      add(0x548a, (b) => b.u16(lk.jc)); // sprmTJc
+      add(0xf614, (b) => { b.u8(lk.fts); b.u16(lk.w); }); // sprmTTableWidth: FtsWWidth_Table
+      add(0xf661, (b) => { b.u8(3); b.u16(lk.ind); }); // sprmTWidthIndent: FtsWWidth_Indent
+    }
     if (p.table.shd) {
       const shd = buildTableShd(p.table.shd, p.table.cols || 1);
       add(0xd612, (b) => { b.u8(shd.length); b.bytes(shd); }); // per-cell background
