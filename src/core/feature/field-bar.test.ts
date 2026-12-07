@@ -211,7 +211,7 @@ describe("field formats read from files", () => {
 describe("table of figures", () => {
   it("lists the caption paragraphs of its label and keeps its switches on save", async () => {
     const cap = (n: string) => `<span class="docx-field docx-field-seq" data-field="seq" data-seq="Figure" contenteditable="false">1</span>: ${n}`;
-    const body = `<h1>Intro</h1><div class="docx-field-toc" data-rdoc-toc-instr="TOC \\h \\z \\c &quot;Figure&quot;"></div><p>Figure ${cap("A chart")}</p><p>Figure ${cap("A map")}</p>`;
+    const body = `<h1>Intro</h1><div class="docx-field-toc" data-field-instr="TOC \\h \\z \\c &quot;Figure&quot;"></div><p>Figure ${cap("A chart")}</p><p>Figure ${cap("A map")}</p>`;
     const host = document.createElement("div");
     document.body.appendChild(host);
     const ed = createDocEditor(host, htmlToDoc(body), {});

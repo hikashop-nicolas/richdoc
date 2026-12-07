@@ -806,7 +806,7 @@ describe("doc write -> read round trip", () => {
     const html = docToParts(htmlToDoc(body)).body;
     // The TOC becomes an empty div the engine repopulates from the headings; entries/para marks
     // of the cached field result are dropped, and the surrounding content is preserved in order.
-    expect(html).toContain('<div class="docx-field-toc" data-rdoc-toc-instr="TOC \\o &quot;1-3&quot; \\h \\z \\u"></div>');
+    expect(html).toContain('<div class="docx-field-toc" data-field-instr="TOC \\o &quot;1-3&quot; \\h \\z \\u"></div>');
     expect(html).not.toContain("docx-field-toc-row");
     expect(html).toMatch(/<h1>Alpha<\/h1>.*<h2>Beta<\/h2>.*<div class="docx-field-toc"[^>]*><\/div><p>After\.<\/p>/);
   });
@@ -814,10 +814,10 @@ describe("doc write -> read round trip", () => {
   it("keeps a table of figures' switches and its caption numbers", () => {
     const body =
       '<p>Figure <span class="docx-field docx-field-seq" data-field="seq" data-seq="Figure" contenteditable="false">1</span>: A chart</p>' +
-      '<div class="docx-field-toc" data-rdoc-toc-instr="TOC \\h \\z \\c &quot;Figure&quot;"></div><p>After.</p>';
+      '<div class="docx-field-toc" data-field-instr="TOC \\h \\z \\c &quot;Figure&quot;"></div><p>After.</p>';
     const html = docToParts(htmlToDoc(body)).body;
     expect(html).toContain('data-field="seq" data-seq="Figure" contenteditable="false">1</span>: A chart');
-    expect(html).toContain('data-rdoc-toc-instr="TOC \\h \\z \\c &quot;Figure&quot;"');
+    expect(html).toContain('data-field-instr="TOC \\h \\z \\c &quot;Figure&quot;"');
     const text = new TextDecoder("utf-16le").decode(readCfb(htmlToDoc(body)).get("WordDocument")!);
     expect(text).toContain("\x13 SEQ Figure \\* ARABIC \x141\x15");
   });

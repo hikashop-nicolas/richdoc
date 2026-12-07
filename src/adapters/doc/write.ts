@@ -659,7 +659,7 @@ function emitToc(el: HTMLElement, paras: Para[]): void {
   const rows = Array.from(el.querySelectorAll<HTMLElement>(".docx-field-toc-row"));
   const begin: Run[] = [
     { ...mkRun("\x13", F), special: true, fldFlt: 13 }, // sprmCFSpec field-begin, flt = TOC (0x0D)
-    mkRun(` ${el.getAttribute("data-rdoc-toc-instr") || 'TOC \\o "1-3" \\h \\z \\u'} `, F),
+    mkRun(` ${el.getAttribute("data-field-instr") || 'TOC \\o "1-3" \\h \\z \\u'} `, F),
     { ...mkRun("\x14", F), special: true },
   ];
   if (!rows.length) {

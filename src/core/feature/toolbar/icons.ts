@@ -131,3 +131,6 @@ export const INSERT_ICONS = {
   ffText: ico('<rect x="1.5" y="4" width="13" height="8" rx="1.5"/><path d="M4 6.5v3M3.3 6.5h1.4M3.3 9.5h1.4"/>'),
   ffDate: ico('<rect x="2" y="3" width="12" height="11" rx="1.5"/><path d="M2 6.5h12M5.5 1.5v3M10.5 1.5v3"/>'),
 };
+export const textOptionsIcon = '<svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M1 12 4.2 3h1.6L9 12H7.4l-.8-2.3H3.4L2.6 12H1zm2.9-3.6h2.2L5 5.2 3.9 8.4z"/><circle cx="11" cy="11.5" r="1"/><circle cx="13.5" cy="11.5" r="1"/></svg>';
+export const formatPainterIcon = '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><rect x="2" y="2" width="10" height="4" rx="1"/><path d="M12 4h2v4H8v2"/><rect x="6.8" y="10" width="2.4" height="4.5" rx=".6"/></svg>';
+export const clipboardIcon = '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><rect x="3" y="2.5" width="10" height="12" rx="1.2"/><rect x="5.5" y="1.2" width="5" height="2.6" rx=".6"/><path d="M5.5 7.5h5M5.5 10h5"/></svg>';

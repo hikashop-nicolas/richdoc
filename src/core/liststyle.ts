@@ -35,6 +35,25 @@ export const LIST_PRESETS: ListPreset[] = [
   { id: "multi-bullet", kind: "multi", label: "• ◦ ▪", levels: per((l) => lv("bullet", BULLETS[l % 3]!)) },
 ];
 export const presetById = (id: string | null | undefined): ListPreset | undefined => LIST_PRESETS.find((p) => p.id === id);
+/** A one-level preset the user defined: a bullet symbol, or a number format with its label (%1 = the number). */
+export function customPreset(fmt: LvlFmt, text: string): ListPreset {
+  const t = fmt === "bullet" ? Array.from(text.trim())[0] ?? "•" : text.includes("%1") ? text : `%1${text}`;
+  return { id: "custom", kind: fmt === "bullet" ? "bullet" : "number", label: t, levels: single(fmt, (l) => (fmt === "bullet" ? t : t.replace(/%1/g, `%${l + 1}`))) };
+}
+
+/** After Tab / Shift+Tab moved an item: take the indent of an item already at its new level, so a
+ *  demoted item lines up with the file's own level-2 items. */
+export function matchLevelIndent(li: HTMLElement): void {
+  const list = li.parentElement;
+  if (!list) return;
+  const depth = listDepth(list);
+  const peerIn = (scope: Element): HTMLElement | undefined =>
+    Array.from(scope.querySelectorAll<HTMLElement>("li")).find((x) => x !== li && x.parentElement && listDepth(x.parentElement) === depth && !li.contains(x) && x.style.marginLeft !== "");
+  const peer = Array.from(list.children).find((x): x is HTMLElement => x !== li && x.tagName === "LI" && (x as HTMLElement).style.marginLeft !== "") ?? peerIn(rootList(list));
+  if (!peer) return;
+  li.style.marginLeft = peer.style.marginLeft;
+  li.style.textIndent = peer.style.textIndent;
+}
 
 /** What a list level shows when nothing was chosen: bullets cycle, numbers go 1. a. i. */
 export function defaultLevel(ordered: boolean, level: number): LevelSpec {

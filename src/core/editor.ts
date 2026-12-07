@@ -7,6 +7,7 @@ import { t, getLocale } from "./i18n";
 import { numFmtOf } from "./fieldfmt";
 import { formatPageNumber, firstFontFamily, fontSizeToHalfPt } from "./util";
 import { defaultPageGeometry, paginate } from "./page";
+import { SPLITCOL_ATTR, TSPLIT_ATTR, applyTableLock, createSplitter, readTableLock, removeInnerSpacers } from "./page-split";
 import type { Adapter, BlockChanges, BlockPosition, DocExtra, EditorOptions, RichEditor, RichDoc, SecGeom, Note, UndoHandler } from "./types";
 import { setupComments } from "./feature/comments";
 import { setupImages } from "./feature/images";
@@ -37,11 +38,9 @@ import "../adapters/docx/docxedit.css";
 // fragments (each at most one content page), which the block-level paginator then places
 // cleanly. Fragments of one original table share a data-rdoc-tsplit group id; they are merged
 // back before every measurement and before saving so the model always sees one whole table.
-const TSPLIT_ATTR = "data-rdoc-tsplit";
 function tableRowContainer(t: HTMLTableElement): HTMLElement {
   return (t.tBodies[0] as HTMLElement | undefined) ?? t;
 }
-const SPLITCOL_ATTR = "data-rdoc-splitcol"; // marks a colgroup added only to lock split-table widths
 const TOC_SEL = ".docx-field-toc";
 // The row container and per-row list differ between a table (rows in the tbody) and a TOC field
 // (its entry rows are direct children); everything else about splitting is shared.
@@ -82,6 +81,10 @@ function mergeSplitTables(root: HTMLElement): void {
 function splitTallTables(parent: HTMLElement, contentHeight: number, firstBudget?: Map<HTMLElement, number>): void {
   const EPS = 2;
   const MIN_FRAG = 40; // don't bother filling a sliver at the page foot; start clean instead
+  // Reads and writes are batched in phases: interleaving them forced a full-document layout per
+  // row, which made long documents with big tables take minutes to open.
+  type Job = { t: HTMLElement; isTable: boolean; rows: HTMLElement[]; lock?: ReturnType<typeof readTableLock>; heights?: number[] };
+  const jobs: Job[] = [];
   for (const el of Array.from(parent.children)) {
     const isTable = el.tagName === "TABLE";
     if (!isTable && !isTocField(el)) continue;
@@ -90,7 +93,12 @@ function splitTallTables(parent: HTMLElement, contentHeight: number, firstBudget
     const rc = splitRowContainer(t);
     const rows = (isTable ? Array.from(rc.children) : Array.from(rc.querySelectorAll<HTMLElement>(":scope > .docx-field-toc-row, :scope > .docx-field-toc-title, :scope > .docx-field-toc-empty"))) as HTMLElement[];
     if (rows.length < 2) continue; // a single indivisible row cannot be split further
-    if (isTable) lockTableColumns(t as HTMLTableElement, rows);
+    jobs.push({ t, isTable, rows, lock: isTable ? readTableLock(t as HTMLTableElement, rows) : undefined });
+  }
+  for (const j of jobs) if (j.lock) applyTableLock(j.t as HTMLTableElement, j.lock);
+  for (const j of jobs) j.heights = j.rows.map((r) => r.offsetHeight); // one layout for all locked tables
+  for (const { t, isTable, rows, heights } of jobs) {
+    const rc = splitRowContainer(t);
     const gid = "ts" + Math.random().toString(36).slice(2, 9);
     t.setAttribute(TSPLIT_ATTR, gid);
     const hasTbody = isTable && !!(t as HTMLTableElement).tBodies[0];
@@ -99,8 +107,8 @@ function splitTallTables(parent: HTMLElement, contentHeight: number, firstBudget
     let curRc = rc;
     let curBlock: HTMLElement = t;
     let acc = 0;
-    for (const row of rows) {
-      const rh = row.offsetHeight;
+    rows.forEach((row, ri) => {
+      const rh = heights![ri]!;
       if (acc > 0 && acc + rh > limit - EPS) {
         const frag = t.cloneNode(false) as HTMLElement; // shell only (attrs + style)
         frag.setAttribute(TSPLIT_ATTR, gid);
@@ -116,23 +124,51 @@ function splitTallTables(parent: HTMLElement, contentHeight: number, firstBudget
         acc = 0;
         limit = contentHeight; // fragments after the first get a whole page
       }
-      curRc.appendChild(row);
+      if (row.parentNode !== curRc) curRc.appendChild(row);
       acc += rh;
-    }
+    });
   }
 }
-// Freeze a table's rendered column widths so its row heights survive being split across fragments.
-function lockTableColumns(t: HTMLTableElement, rows: HTMLElement[]): void {
-  const bodyRow = rows.find((r) => r.children.length) ?? rows[0];
-  if (!bodyRow) return;
-  const widths = Array.from(bodyRow.children).map((c) => (c as HTMLElement).getBoundingClientRect().width);
-  if (t.dataset.rdocSplitw === undefined) t.dataset.rdocSplitw = t.style.width;
-  t.style.width = `${t.getBoundingClientRect().width}px`;
-  t.style.tableLayout = "fixed";
-  const cg = document.createElement("colgroup");
-  cg.setAttribute(SPLITCOL_ATTR, "1");
-  for (const w of widths) { const col = document.createElement("col"); col.style.width = `${w}px`; cg.appendChild(col); }
-  t.insertBefore(cg, t.firstChild);
+// Greedy fill of page boxes: each box takes as many blocks as fit (`full(box)` says it overflowed;
+// a lone oversized block stays). The fitting count is searched (gallop from the previous box's
+// count, then bisect), so a box costs a few layouts instead of one per block. A block for which
+// `breakBefore(i)` holds starts a new box unless the box is empty. Blocks never leave the document
+// (they wait in a holder inside `parent`), so a caret in one survives.
+function fillBoxes(parent: HTMLElement, blocks: HTMLElement[], newBox: (index: number) => HTMLElement, full: (box: HTMLElement) => boolean, finalize: (box: HTMLElement) => void, breakBefore?: (i: number) => boolean): HTMLElement[] {
+  const boxes: HTMLElement[] = [];
+  // Waiting blocks sit in a display:none holder, so each overflow check lays out only the boxes.
+  const hold = document.createElement("div");
+  hold.style.display = "none";
+  parent.appendChild(hold);
+  for (const b of blocks) hold.appendChild(b);
+  let i = 0, guess = 8;
+  do {
+    const box = newBox(boxes.length);
+    parent.insertBefore(box, hold);
+    boxes.push(box);
+    let max = blocks.length - i;
+    if (breakBefore) for (let j = i + 1; j < blocks.length; j++) if (breakBefore(j)) { max = j - i; break; }
+    let n = 0; // blocks currently in the box: blocks[i .. i+n)
+    const setCount = (k: number) => {
+      for (; n < k; n++) box.appendChild(blocks[i + n]!);
+      for (; n > k; n--) hold.insertBefore(blocks[i + n - 1]!, hold.firstChild);
+    };
+    const fits = (k: number) => { setCount(k); return k <= 1 || !full(box); };
+    let lo = Math.min(1, max), hi = max + 1; // fits(lo) holds; hi is a known misfit (or past the end)
+    let k = Math.min(Math.max(guess, 1), max);
+    if (k > 1 && !fits(k)) hi = k;
+    else {
+      lo = k;
+      for (let step = Math.max(k, 1); lo < max; step *= 2) { k = Math.min(lo + step, max); if (fits(k)) lo = k; else { hi = k; break; } }
+    }
+    while (hi - lo > 1) { const mid = (lo + hi) >> 1; if (fits(mid)) lo = mid; else hi = mid; }
+    setCount(lo);
+    finalize(box);
+    i += lo;
+    if (lo) guess = lo;
+  } while (i < blocks.length);
+  hold.remove();
+  return boxes;
 }
 
 export function createRichEditor(container: HTMLElement, adapter: Adapter, options: EditorOptions = {}): RichEditor {
@@ -154,7 +190,6 @@ export function createRichEditor(container: HTMLElement, adapter: Adapter, optio
   const doc = document.createElement("div");
   doc.className = "docxedit-doc";
   doc.contentEditable = "true";
-  doc.spellcheck = false;
   doc.setAttribute("role", "textbox");
   doc.setAttribute("aria-multiline", "true");
   doc.setAttribute("aria-label", t("documentText"));
@@ -201,6 +236,9 @@ export function createRichEditor(container: HTMLElement, adapter: Adapter, optio
   const defFaces = [parts.defaultFont, parts.defaultFontEastAsia].filter((f): f is string => !!f).map((f) => `"${f.replace(/"/g, "")}"`);
   if (defFaces.length) page.style.setProperty("--docxedit-doc-font", defFaces.join(", "));
   if (parts.defaultSizeHalfPt) page.style.setProperty("--docxedit-doc-size", `${parts.defaultSizeHalfPt / 2}pt`);
+  // Automatic hyphenation: the browser hyphenates only text whose language it knows.
+  if (parts.hyphenate) page.style.hyphens = "auto";
+  if (parts.lang && (parts.hyphenate || parts.styleCss?.includes("hyphens:auto"))) page.lang = parts.lang;
 
   // Page geometry: render at the document's real size and margins, or the default size
   // (A4 unless options override) when the file declares none. Height is unused until
@@ -217,6 +255,8 @@ export function createRichEditor(container: HTMLElement, adapter: Adapter, optio
     page.classList.toggle("is-columns", cols > 1);
     page.style.setProperty("--rdoc-columns", String(cols));
     page.style.setProperty("--rdoc-column-gap", `${geometry.columnGapPx ?? 36}px`);
+    page.classList.toggle("has-line-grid", !!geometry.linePitchPx);
+    if (geometry.linePitchPx) page.style.setProperty("--rdoc-line-pitch", `${geometry.linePitchPx}px`);
     // Writing direction (re-applied here so it can be toggled live): vertical Japanese tategaki
     // (fixed-height page, columns advancing right-to-left) or horizontal RTL.
     page.classList.toggle("is-vertical", isVertical());
@@ -243,7 +283,6 @@ export function createRichEditor(container: HTMLElement, adapter: Adapter, optio
     const el = document.createElement("div");
     el.className = cls;
     el.contentEditable = "true";
-    el.spellcheck = false;
     el.setAttribute("role", "textbox");
     el.setAttribute("aria-multiline", "true");
     el.setAttribute("aria-label", label);
@@ -290,7 +329,6 @@ export function createRichEditor(container: HTMLElement, adapter: Adapter, optio
     const el = document.createElement("div");
     el.className = "docxedit-note";
     el.contentEditable = "true";
-    el.spellcheck = false;
     el.innerHTML = n.html || "<p><br></p>";
     el.addEventListener("focus", () => { activeEl = el; });
     el.addEventListener("input", () => mark("note"));
@@ -442,7 +480,7 @@ export function createRichEditor(container: HTMLElement, adapter: Adapter, optio
     scheduleReflow(); // content changed: re-paginate (debounced)
     commitHistory(coalesce ?? null);
   };
-  const { addThreadCard, positionCards, setActiveComment, allocId, freshParaId, getEdits, editEntries, mergeEdits } =
+  const { addThreadCard, positionCards, setActiveComment, allocId, freshParaId, getEdits, editEntries, mergeEdits, snapshot: commentSnapshot } =
     setupComments({ wrap, cmtPanel, pagebox, options, caps, mark });
 
   // Page geometry write-back is gated on this flag (set when the document geometry is edited via
@@ -634,7 +672,8 @@ export function createRichEditor(container: HTMLElement, adapter: Adapter, optio
   const { applyZoom, effectiveZoom, setZoom, zoomSlider, zoomLabel, pageSetupBtn, sectionBreakBtn, teardown: teardownPageView } = setupPageView({
     page, pagebox, canvas, leftSpacer, rightArea, scroll, geometry, options, caps,
     getVertical: () => isVertical(),
-    applyGeometry, mark, positionCards, reflow: () => reflow(), scheduleReflow: () => scheduleReflow(),
+    // One undo step per ruler drag or dialog apply, not one per pointer move.
+    applyGeometry, mark: () => mark("geom"), positionCards, reflow: () => reflow(), scheduleReflow: () => scheduleReflow(),
     markGeometryDirty: () => { geometryDirty = true; },
     readSectionGeom, writeSectionGeom, insertSectionBreak, toggleHFVariant,
   });
@@ -683,7 +722,21 @@ export function createRichEditor(container: HTMLElement, adapter: Adapter, optio
   bottomBar.append(bottomLeft, bottomRight);
   // The outline pane sits left of the scroll area in a flex row; its toggle lives in the status bar.
   const outline = setupOutline({ doc });
-  const findReplace = setupFindReplace({ doc, wrap });
+  // Find looks in the body, then each header/footer once (its first page copy, or the band itself
+  // when pageless), the notes on the pages, and comment text.
+  const findRoots = (): HTMLElement[] => {
+    const out: HTMLElement[] = [doc];
+    const seen = new Set<HTMLElement>();
+    for (const c of Array.from(hflayer.querySelectorAll<HTMLElement>(".docxedit-hf-clone"))) {
+      const src = cloneInfo.get(c)?.src;
+      if (src && !seen.has(src)) { seen.add(src); out.push(c); }
+    }
+    if (!paginated) out.push(...([header, footer].filter(Boolean) as HTMLElement[]));
+    for (const { el } of noteBands.values()) if (el.isConnected) out.push(el);
+    out.push(...Array.from(cmtPanel.querySelectorAll<HTMLElement>(".docxedit-cmt-text")));
+    return out;
+  };
+  const findReplace = setupFindReplace({ doc, wrap, roots: findRoots });
   const main = document.createElement("div");
   main.className = "docxedit-main";
   main.append(outline.pane, scroll);
@@ -709,6 +762,8 @@ export function createRichEditor(container: HTMLElement, adapter: Adapter, optio
     const text = doc.textContent ?? "";
     const words = text.match(/[\p{L}\p{N}''-]+/gu)?.length ?? 0;
     countEl.textContent = t("wordCount", { words, chars: [...text.replace(/\s/gu, "")].length });
+    countEl.title = countEl.textContent;
+    countEl.dataset.short = t("wordCountShort", { words }); // what a phone shows (CSS)
   };
   const scheduleCount = () => {
     window.clearTimeout(countTimer);
@@ -837,7 +892,6 @@ export function createRichEditor(container: HTMLElement, adapter: Adapter, optio
     const nb = document.createElement("div");
     nb.className = "docxedit-note";
     nb.contentEditable = "true";
-    nb.spellcheck = false;
     const p = document.createElement("p");
     if (text.trim()) p.textContent = text; else p.innerHTML = "<br>";
     nb.appendChild(p);
@@ -890,7 +944,6 @@ export function createRichEditor(container: HTMLElement, adapter: Adapter, optio
     c.removeAttribute("aria-label");
     c.classList.add("docxedit-hf-clone");
     c.setAttribute("contenteditable", "true");
-    c.spellcheck = false;
     c.style.cssText = posCss;
     c.title = t("editHeaderFooter");
     c.addEventListener("focus", () => {
@@ -1000,7 +1053,8 @@ export function createRichEditor(container: HTMLElement, adapter: Adapter, optio
     const colHeight = geometry.heightPx - contentTop - contentBottomInset;
     const footRefs = footnoteRefs();
     footnotesPerPage = true;
-    const kidIndexOf = (ref: HTMLElement) => kids.findIndex((k) => k.contains(ref));
+    const kidIdx = new Map(kids.map((k, i) => [k as Node, i]));
+    const kidIndexOf = (ref: HTMLElement) => { let n: Node | null = ref; while (n && n.parentNode !== doc) n = n.parentNode; return n ? kidIdx.get(n) ?? -1 : -1; };
     const { fnRow, fnSize } = measureFootnotes(footRefs, true, colHeight);
     const reserveFor = (pob: number[]): number[] => footnoteReserve(footRefs, fnSize, (ref) => { const ki = kidIndexOf(ref); return ki < 0 ? -1 : pob[ki]!; });
     let reserve = footRefs.length ? reserveFor(paginate(sizes, { pageStep, contentHeight: contentExtent }, manualBreaks(kids)).pageOfBlock) : [];
@@ -1253,34 +1307,9 @@ export function createRichEditor(container: HTMLElement, adapter: Adapter, optio
     // a block straight from its old parent into the new wrapper, so the node holding the caret stays
     // connected and the selection is not collapsed.
     const EPS = 2;
-    const bucket = (reserveOf: (i: number) => number): HTMLElement[] => {
-      const ws: HTMLElement[] = [];
-      let wrap = newWrapper(true, reserveOf(0));
-      doc.appendChild(wrap);
-      ws.push(wrap);
-      for (const block of blocks) {
-        if (isManual(block) && wrap.children.length) {
-          finalize(wrap);
-          wrap = newWrapper(false, reserveOf(ws.length));
-          doc.appendChild(wrap);
-          ws.push(wrap);
-          wrap.appendChild(block);
-          continue;
-        }
-        wrap.appendChild(block);
-        // scrollWidth grows when content spills into an (N+1)th column: this page is full.
-        if (wrap.scrollWidth > wrap.clientWidth + EPS && wrap.children.length > 1) {
-          wrap.removeChild(block);
-          finalize(wrap);
-          wrap = newWrapper(false, reserveOf(ws.length));
-          doc.appendChild(wrap);
-          ws.push(wrap);
-          wrap.appendChild(block); // a lone oversized block stays even if it still overflows
-        }
-      }
-      finalize(wrap);
-      return ws;
-    };
+    const bucket = (reserveOf: (i: number) => number): HTMLElement[] =>
+      // scrollWidth grows when content spills into an (N+1)th column: this page is full.
+      fillBoxes(doc, blocks, (n) => newWrapper(n === 0, reserveOf(n)), (w) => w.scrollWidth > w.clientWidth + EPS, finalize, (i) => isManual(blocks[i]!));
     // Two passes when there are footnotes: the first finds which page each note lands on, the second
     // re-buckets with that page's reserve baked in so the body stops above the footnote strip.
     const footRefs = footnoteRefs();
@@ -1316,6 +1345,11 @@ export function createRichEditor(container: HTMLElement, adapter: Adapter, optio
       (p) => `top:${p * pageStep + (geometry.heightPx - contentBottomInset) - (reserve[p] || 0)}px;left:${geometry.margin.left}px;width:${contentWidth}px`);
     page.style.minHeight = `${cardCount * pageStep - PAGE_GAP}px`;
     decorateFields(cardCount, pageStep, false);
+    if (geometry.lineNumbers) {
+      const pageOfBlock = new Map<HTMLElement, number>();
+      wrappers.forEach((w, i) => { for (const c of Array.from(w.children) as HTMLElement[]) pageOfBlock.set(c, i); });
+      drawLineNumbers([...pageOfBlock.keys()], (b) => pageOfBlock.get(b) ?? 0, boxLeftOf());
+    }
     if (caretBlock && caretBlock.isConnected) placeCaret(caretBlock, caretOffset);
   };
 
@@ -1488,28 +1522,21 @@ export function createRichEditor(container: HTMLElement, adapter: Adapter, optio
     // Bucket every section into its page boxes, each reserving reserveOf(boxIndex) for footnotes.
     const buildBoxes = (reserveOf: (i: number) => number): BoxMeta[] => {
       const boxMeta: BoxMeta[] = [];
+      // Park every block out of layout first: loose blocks are flex items of the doc, and each
+      // overflow check would otherwise lay out all of them again.
+      const park = document.createElement("div");
+      park.style.display = "none";
+      doc.appendChild(park);
+      for (const sec of sections) for (const b of sec.blocks) park.appendChild(b);
       for (const sec of sections) {
         const cw = sec.geom.w - sec.geom.ml - sec.geom.mr;
         const hH = bandH(sec.headerEl, cw);
         const fH = bandH(sec.footerEl, cw);
         const meta = { g: sec.geom, hH, fH, headerEl: sec.headerEl, footerEl: sec.footerEl, boundaryEl: sec.boundaryEl };
         if (sec.geom.vertical && (sec.geom.cols ?? 0) > 1) { layoutVCols(sec, cw, hH, fH, meta, boxMeta, reserveOf); continue; }
-        let box = newBox(sec.geom, hH, fH, false, reserveOf(boxMeta.length));
-        doc.appendChild(box);
-        boxMeta.push({ box, ...meta });
-        for (const block of sec.blocks) {
-          box.appendChild(block);
-          if (overflowed(box, sec.geom) && box.children.length > 1) {
-            box.removeChild(block);
-            finalize(box, sec.geom);
-            box = newBox(sec.geom, hH, fH, false, reserveOf(boxMeta.length));
-            doc.appendChild(box);
-            boxMeta.push({ box, ...meta });
-            box.appendChild(block); // a lone oversized block stays even if it still overflows
-          }
-        }
-        finalize(box, sec.geom);
+        for (const box of fillBoxes(doc, sec.blocks, (n) => newBox(sec.geom, hH, fH, false, reserveOf(boxMeta.length + n)), (b) => overflowed(b, sec.geom), (b) => finalize(b, sec.geom))) boxMeta.push({ box, ...meta });
       }
+      park.remove();
       return boxMeta;
     };
     // Two passes when there are footnotes: bucket once to find each note's box (measuring it at that
@@ -1542,8 +1569,11 @@ export function createRichEditor(container: HTMLElement, adapter: Adapter, optio
     // clones its own section's bands; a non-main section also gets a corner chip to link/unlink.
     const dx = doc.offsetLeft, dy = doc.offsetTop;
     const total = boxMeta.length;
-    boxMeta.forEach(({ box, g, fH, headerEl, footerEl, boundaryEl }, i) => {
+    // Read every box position before adding clones: interleaving forced a layout per box.
+    const boxPos = boxMeta.map((m) => ({ left: m.box.offsetLeft, top: m.box.offsetTop }));
+    boxMeta.forEach(({ g, fH, headerEl, footerEl, boundaryEl }, i) => {
       const cw = g.w - g.ml - g.mr;
+      const box = { offsetLeft: boxPos[i]!.left, offsetTop: boxPos[i]!.top };
       const left = dx + box.offsetLeft + g.ml;
       // A section using the document default gets the first/even variant for its page; a section with
       // its own band keeps it. (i is the cumulative 0-based page index.)
@@ -1569,25 +1599,36 @@ export function createRichEditor(container: HTMLElement, adapter: Adapter, optio
     boxMeta.forEach((m, i) => {
       const refs = footRefs.filter((fr) => m.box.contains(fr.ref));
       if (!refs.length) return;
-      const g = m.g, cw = g.w - g.ml - g.mr, left = dx + m.box.offsetLeft + g.ml;
+      const g = m.g, cw = g.w - g.ml - g.mr, left = dx + boxPos[i]!.left + g.ml, top = boxPos[i]!.top;
       const area = document.createElement("div");
       area.className = g.vertical ? "docxedit-fnarea is-vertical" : "docxedit-fnarea";
       area.style.cssText = g.vertical
-        ? `top:${dy + m.box.offsetTop + g.mt + m.hH}px;left:${left}px;width:${reserve[i] || 0}px;height:${colHeightOf(m)}px;${noteAreaCss}`
-        : `top:${dy + m.box.offsetTop + g.h - g.mb - m.fH - (reserve[i] || 0)}px;left:${left}px;width:${cw}px;${noteAreaCss}`;
+        ? `top:${dy + top + g.mt + m.hH}px;left:${left}px;width:${reserve[i] || 0}px;height:${colHeightOf(m)}px;${noteAreaCss}`
+        : `top:${dy + top + g.h - g.mb - m.fH - (reserve[i] || 0)}px;left:${left}px;width:${cw}px;${noteAreaCss}`;
       for (const fr of refs) { const row = fnRow.get(fr.id); if (row) area.appendChild(row); }
       hflayer.appendChild(area);
     });
     page.style.minHeight = "";
     decorateFields(0, 0, false); // refresh field text (page-number fields show no count here)
+    // Line numbers for horizontal sections that enable them, counted page by page (box by box).
+    const numbered = new Map<HTMLElement, number>();
+    boxMeta.forEach((m, i) => { if (m.g.lineNumbers && !m.g.vertical) for (const c of Array.from(m.box.children) as HTMLElement[]) numbered.set(c, i); });
+    if (numbered.size) drawLineNumbers([...numbered.keys()], (b) => numbered.get(b) ?? 0, boxLeftOf());
     if (caretBlock && caretBlock.isConnected) placeCaret(caretBlock, caretOffset);
   };
 
   // Line numbers in the margin, for the single-column horizontal layout. Counts every wrapped line
   // (via line-box rects), shows one every `interval`, optionally restarting each page. Other layouts
   // (sections / vertical / columns) round-trip the setting but do not render the numbers.
-  const drawLineNumbers = (kids: HTMLElement[], pageStep: number): void => {
-    if (!geometry.lineNumbers) return;
+  // Numbers beside each column / section box: left of the block's own box, less its indent.
+  const boxLeftOf = (): ((b: HTMLElement) => number) => {
+    const pr = page.getBoundingClientRect();
+    const z = page.offsetWidth ? pr.width / page.offsetWidth : 1;
+    return (b) => (b.getBoundingClientRect().left - pr.left) / (z || 1) - (parseFloat(getComputedStyle(b).marginLeft) || 0) - 36;
+  };
+  // `pageAt` gives the page a line at y (page px) is on; `leftOf` the x of a block's number, when
+  // numbers follow each column or section box rather than the page's left margin.
+  const drawLineNumbers = (kids: HTMLElement[], pageAt: (block: HTMLElement, y: number) => number, leftOf?: (block: HTMLElement) => number): void => {
     const interval = Math.max(1, Math.round(geometry.lineNumberInterval ?? 1));
     const start = geometry.lineNumberStart ?? 1;
     const perPage = geometry.lineNumberRestart === "newPage";
@@ -1602,22 +1643,25 @@ export function createRichEditor(container: HTMLElement, adapter: Adapter, optio
     let n = start, curPage = -1;
     for (const block of kids) {
       if (block.classList.contains("docxedit-pagespacer") || block.classList.contains("docx-pagebreak")) continue;
+      const left = leftOf ? leftOf(block) : rtl ? geometry.widthPx - geometry.margin.right + 8 : geometry.margin.left - 36;
       range.selectNodeContents(block);
       const tops: number[] = [];
+      // A page break inside the block is a spacer, not a line.
+      const gaps = Array.from(block.querySelectorAll(".docxedit-pagespacer")).map((g) => g.getBoundingClientRect());
       for (const r of Array.from(range.getClientRects())) {
-        if (r.height <= 1) continue;
+        if (r.height <= 1 || gaps.some((g) => Math.abs(g.top - r.top) < 1 && Math.abs(g.height - r.height) < 1)) continue;
         const yU = (r.top - pageRect.top) / z;
         if (!tops.some((y) => Math.abs(y - yU) < 4)) tops.push(yU); // collapse inline fragments to one line
       }
       for (const yU of tops) {
-        const pg = Math.floor(yU / pageStep);
+        const pg = pageAt(block, yU);
         if (perPage && pg !== curPage) { n = start; curPage = pg; }
         if (n % interval === 0) {
           const lab = document.createElement("div");
           lab.className = "docxedit-linenumber";
           lab.textContent = String(n);
           lab.style.top = `${yU}px`;
-          lab.style.left = rtl ? `${geometry.widthPx - geometry.margin.right + 8}px` : `${geometry.margin.left - 36}px`;
+          lab.style.left = `${left}px`;
           layer.appendChild(lab);
         }
         n++;
@@ -1647,6 +1691,7 @@ export function createRichEditor(container: HTMLElement, adapter: Adapter, optio
       w.remove();
     }
     for (const s of Array.from(doc.querySelectorAll(":scope > .docxedit-pagespacer"))) s.remove();
+    removeInnerSpacers(doc);
     pagelayer.replaceChildren();
     hflayer.replaceChildren();
 
@@ -1717,9 +1762,31 @@ export function createRichEditor(container: HTMLElement, adapter: Adapter, optio
     const kidIndexOf = (ref: HTMLElement) => kids.findIndex((k) => k.contains(ref));
     const { fnRow, fnSize } = measureFootnotes(footRefs, false, cw);
     const reserveFor = (pob: number[]): number[] => footnoteReserve(footRefs, fnSize, (ref) => { const ki = kidIndexOf(ref); return ki < 0 ? -1 : pob[ki]!; });
-    let reserve = footRefs.length ? reserveFor(paginate(heights, { pageStep, contentHeight, keepWithNext }, forceBreakBefore).pageOfBlock) : [];
-    const { spacerBefore, cardCount, pageOfBlock } = paginate(heights, { pageStep, contentHeight, keepWithNext, reserveOf: (p) => reserve[p] || 0 }, forceBreakBefore);
+    // Paragraphs and lists break at line / item boundaries instead of moving whole to the next page.
+    const zoomNow = page.offsetWidth ? page.getBoundingClientRect().width / page.offsetWidth : 1;
+    const splitter = createSplitter(kids, zoomNow || 1);
+    const splitAt = splitter.splitAt;
+    let reserve = footRefs.length ? reserveFor(paginate(heights, { pageStep, contentHeight, keepWithNext, splitAt }, forceBreakBefore).pageOfBlock) : [];
+    const { spacerBefore, cardCount, pageOfBlock, splits, usedOfPage, pageStart } = paginate(heights, { pageStep, contentHeight, keepWithNext, splitAt, reserveOf: (p) => reserve[p] || 0 }, forceBreakBefore);
     reserve = footRefs.length ? reserveFor(pageOfBlock) : [];
+    // Page vertical alignment (centre / bottom): each page's content moves down by its share of
+    // the room left, through the spacer that starts the page ("both" stays top in the preview).
+    let shift0 = 0;
+    if (geometry.pageVAlign === "center" || geometry.pageVAlign === "bottom") {
+      const part = geometry.pageVAlign === "center" ? 0.5 : 1;
+      const shift = (p: number) => Math.max(0, (contentHeight - (reserve[p] || 0) - (usedOfPage[p] ?? 0)) * part);
+      shift0 = shift(0);
+      let prev = shift0;
+      for (let p = 1; p < cardCount; p++) {
+        const st = pageStart[p];
+        if (!st) continue; // nothing to move this page by: it keeps the previous page's shift
+        const d = shift(p) - prev;
+        if ("block" in st) spacerBefore.set(st.block, (spacerBefore.get(st.block) ?? 0) + d);
+        else splits[st.split]!.spacer += d;
+        prev += d;
+      }
+    }
+    splitter.apply(splits);
 
     for (const [idx, h] of spacerBefore) {
       const sp = document.createElement("div");
@@ -1748,13 +1815,8 @@ export function createRichEditor(container: HTMLElement, adapter: Adapter, optio
 
     page.style.minHeight = `${cardCount * pageStep - PAGE_GAP}px`;
     decorateFields(cardCount, pageStep, false);
-    drawLineNumbers(kids, pageStep);
-    // Page vertical alignment: on a single page with spare room, push content down (centre /
-    // bottom). Multi-page and "both" (justified) stay top in the preview; all values round-trip.
-    if (cardCount === 1 && (geometry.pageVAlign === "center" || geometry.pageVAlign === "bottom")) {
-      const leftover = contentHeight - heights.reduce((a, b) => a + b, 0);
-      if (leftover > 0) doc.style.paddingTop = `${contentTop + (geometry.pageVAlign === "center" ? leftover / 2 : leftover)}px`;
-    }
+    if (geometry.lineNumbers) drawLineNumbers(kids, (_b, y) => Math.floor(y / pageStep));
+    if (shift0 > 0) doc.style.paddingTop = `${contentTop + shift0}px`;
   };
 
   // Body HTML for saving: the live doc minus pagination artifacts (inert spacers and the
@@ -1812,6 +1874,14 @@ export function createRichEditor(container: HTMLElement, adapter: Adapter, optio
 
   let afterReflow = () => {}; // assigned once the toolbar exists (toggles change buttons)
   let destroyed = false; // set on destroy: late timers, frames and load events then do nothing
+  // What the last reflow left: the body's size and any body mutation since. A settle-time pass
+  // (first frame, font or picture load) is skipped when neither moved, which on a long
+  // document saves whole layouts at open.
+  let laidOut = "";
+  let bodyMutated = true;
+  const bodyWatch = typeof MutationObserver === "undefined" ? null : new MutationObserver(() => { bodyMutated = true; });
+  bodyWatch?.observe(doc, { childList: true, subtree: true, characterData: true, attributes: true });
+  const layoutKey = () => `${doc.offsetWidth}x${doc.offsetHeight}|${scroll.clientWidth}`;
   const reflow = () => {
     if (destroyed || editingBand) return; // don't yank the band currently being edited
     repaginate();
@@ -1820,21 +1890,65 @@ export function createRichEditor(container: HTMLElement, adapter: Adapter, optio
     positionCards();
     afterReflow();
     peerCarets.reposition(); // the text moved, so the carets drawn over it did too
+    bodyWatch?.takeRecords(); // our own spacers and fields are not edits
+    bodyMutated = false;
+    laidOut = layoutKey();
+  };
+  const settleReflow = () => {
+    if (destroyed) return;
+    if (!bodyMutated && !(bodyWatch?.takeRecords().length) && laidOut === layoutKey()) return;
+    reflow();
   };
   let reflowTimer = 0;
   const scheduleReflow = () => {
     window.clearTimeout(reflowTimer);
     reflowTimer = window.setTimeout(reflow, 150);
   };
+  let settleTimer = 0;
+  const scheduleSettle = () => {
+    window.clearTimeout(settleTimer);
+    settleTimer = window.setTimeout(settleReflow, 150);
+  };
 
   // Undo/redo over the logical body. A restore swaps the body wholesale and re-runs
   // the same plumbing as an edit; reflow is immediate so the user never sees the
   // unpaginated intermediate state.
+  // Everything outside the body that an undo must also take back: header/footer and note text,
+  // page geometry (page setup, header variants, ruler drags) and the comment panel.
+  const captureExtra = () => {
+    const bands = bandEntries().map(({ el }) => ({ el, html: el.innerHTML }));
+    const notes = [...noteBands.values()].map(({ el }) => ({ el, html: el.innerHTML }));
+    const geom = JSON.stringify(geometry);
+    const cmt = commentSnapshot();
+    return {
+      sig: JSON.stringify([bands.map((b) => b.html), notes.map((n) => n.html), geom, cmt.sig]),
+      restore: () => {
+        const active = document.activeElement as HTMLElement | null;
+        for (const b of bands) if (b.el.innerHTML !== b.html) b.el.innerHTML = b.html;
+        for (const n of notes) if (n.el.innerHTML !== n.html) n.el.innerHTML = n.html;
+        // A band being edited shows a page copy (pages are not re-laid meanwhile): refresh it.
+        const info = active ? cloneInfo.get(active) : undefined;
+        if (active && info && active.innerHTML !== info.src.innerHTML) {
+          active.innerHTML = info.src.innerHTML;
+          placeCaret(active, (active.textContent ?? "").length);
+        } else if (active && notes.some((n) => n.el === active)) placeCaret(active, (active.textContent ?? "").length);
+        if (JSON.stringify(geometry) !== geom) {
+          for (const k of Object.keys(geometry)) delete (geometry as unknown as Record<string, unknown>)[k];
+          Object.assign(geometry, JSON.parse(geom));
+          geometryDirty = true;
+          applyGeometry();
+          applyZoom();
+        }
+        cmt.restore();
+      },
+    };
+  };
   const history = setupHistory({
     doc,
     cleanBody,
     charOffsetIn,
     placeCaret,
+    captureExtra,
     onRestore: () => {
       dirty = true;
       options.onChange?.();
@@ -1843,6 +1957,8 @@ export function createRichEditor(container: HTMLElement, adapter: Adapter, optio
     },
   });
   commitHistory = (key) => history.commit(key);
+  // A view change that hides or shows text (the Review menu's markup modes) re-lays the pages.
+  wrap.addEventListener("rdoc-relayout", () => reflow());
 
   /**
    * Put a peer's blocks into the body.
@@ -1970,16 +2086,18 @@ export function createRichEditor(container: HTMLElement, adapter: Adapter, optio
     }
   };
 
-  // Ctrl/Cmd+Z / Shift+Z / Y anywhere in the body use the snapshot history (and
-  // suppress the native undo it replaces). Bands and notes are separate small
-  // editables outside the snapshots; they keep the browser's native undo.
+  // Ctrl/Cmd+Z / Shift+Z / Y in the body, a header/footer or a note use the snapshot history
+  // (which also holds bands and notes) and suppress the native undo it replaces. Text fields of
+  // dialogs and comment boxes keep the browser's own.
   const onUndoKeys = (e: KeyboardEvent) => {
     if (!(e.metaKey || e.ctrlKey) || e.altKey) return;
     const k = e.key.toLowerCase();
     const isUndo = k === "z" && !e.shiftKey;
     const isRedo = (k === "z" && e.shiftKey) || k === "y";
     if (!isUndo && !isRedo) return;
-    if (!doc.contains(e.target as Node | null)) return;
+    const tgt = e.target as HTMLElement | null;
+    if (!tgt || !wrap.contains(tgt) || tgt.closest("input, textarea, select")) return;
+    if (!doc.contains(tgt) && tgt.closest("[contenteditable]")?.getAttribute("contenteditable") !== "true") return;
     e.preventDefault();
     // A session owns the stack while it runs: this editor's own undo restores a whole-body
     // snapshot, which would take a peer's edits back along with this person's.
@@ -1997,7 +2115,6 @@ export function createRichEditor(container: HTMLElement, adapter: Adapter, optio
     const el = document.createElement("div");
     el.className = kind === "header" ? "docxedit-header" : "docxedit-footer";
     el.contentEditable = "true";
-    el.spellcheck = false;
     el.setAttribute("role", "textbox");
     el.setAttribute("aria-multiline", "true");
     el.setAttribute("aria-label", kind === "header" ? t("header") : t("footer"));
@@ -2036,20 +2153,22 @@ export function createRichEditor(container: HTMLElement, adapter: Adapter, optio
   }
 
   for (const thread of parts.comments) addThreadCard(thread);
+  history.rebase(); // the comment cards are part of the undoable state from the start
   // Lay out pages + comment cards now and once the layout settles (rAF is throttled in
   // background tabs, so also use a timeout), and again whenever heights can shift: after
   // fonts and images load, on container width change, and (debounced) on every edit.
   reflow();
-  const firstFrame = requestAnimationFrame(reflow);
-  reflowTimer = window.setTimeout(reflow, 150);
+  const firstFrame = requestAnimationFrame(settleReflow);
+  settleTimer = window.setTimeout(settleReflow, 150);
   // Vertical reads right-to-left, so start scrolled to the rightmost page (page 1).
   if (isVertical()) {
     const scrollRight = () => { scroll.scrollLeft = scroll.scrollWidth; };
     requestAnimationFrame(scrollRight);
     setTimeout(scrollRight, 200);
   }
-  if (document.fonts?.ready) document.fonts.ready.then(reflow).catch(() => {});
-  for (const img of Array.from(doc.querySelectorAll("img"))) img.addEventListener("load", reflow);
+  // Debounced: a document with hundreds of pictures would otherwise lay out once per picture.
+  if (document.fonts?.ready) document.fonts.ready.then(scheduleSettle).catch(() => {});
+  for (const img of Array.from(doc.querySelectorAll("img"))) img.addEventListener("load", scheduleSettle);
   let lastWidth = scroll.clientWidth;
   const repositionObserver = new ResizeObserver(() => {
     const w = scroll.clientWidth;
@@ -2415,6 +2534,8 @@ export function createRichEditor(container: HTMLElement, adapter: Adapter, optio
       for (const u of fontUrls) URL.revokeObjectURL(u);
       window.clearTimeout(reflowTimer);
       repositionObserver.disconnect();
+      bodyWatch?.disconnect();
+      window.clearTimeout(settleTimer);
       history.teardown();
       teardownToolbar();
       tableEdit?.teardown();

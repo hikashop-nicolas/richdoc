@@ -136,4 +136,15 @@ describe("block ids", () => {
 
     expect(changedBlocks(before, blockSnapshot(root)).changed).toEqual([]);
   });
+
+  it("leaves a page break inside a block out of its snapshot", () => {
+    const root = bodyOf("<p>one two</p>");
+    assignBlockIds(root);
+    const before = blockSnapshot(root);
+    const t = root.querySelector("p")!.firstChild as Text;
+    const sp = root.ownerDocument.createElement("span");
+    sp.className = "docxedit-pagespacer is-inner";
+    t.parentNode!.insertBefore(sp, t.splitText(4));
+    expect(changedBlocks(before, blockSnapshot(root)).changed).toEqual([]);
+  });
 });

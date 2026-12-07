@@ -2789,7 +2789,7 @@ function buildHtml(
         const title = tocLead.split(brk).join("");
         if (title.replace(/<[^>]+>/g, "").trim()) blocks.push({ tag: "p", attr: "", inner: title });
         tocLead = "";
-        const ia = tocInstr ? ` data-rdoc-toc-instr="${esc(tocInstr).replace(/"/g, "&quot;")}"` : "";
+        const ia = tocInstr ? ` data-field-instr="${esc(tocInstr).replace(/"/g, "&quot;")}"` : "";
         blocks.push({ tag: "div", attr: ` class="docx-field-toc"${ia}`, inner: "" });
         pendingToc = false;
         suppressResult = false;

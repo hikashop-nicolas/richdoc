@@ -148,6 +148,7 @@ const ICON = {
   props: '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/></svg>',
   list: '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M5 7h14M5 12h14M5 17h9"/></svg>',
   date: '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><rect x="4" y="5" width="16" height="15" rx="2"/><path d="M4 10h16M9 3v4M15 3v4"/></svg>',
+  del: '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M5 7h14M10 7V5h4v2M7 7l1 12h8l1-12"/></svg>',
   check: '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="2"/><path d="M8 12l3 3 5-6"/></svg>',
 };
 
@@ -175,7 +176,8 @@ export function setupFormFields(deps: FormFieldDeps) {
   const listBtn = btn(ICON.list, t("fieldChoose"));
   const dateBtn = btn(ICON.date, t("fieldPickDate"));
   const propsBtn = btn(ICON.props, t("fieldProps"));
-  bar.append(toggleBtn, listBtn, dateBtn, propsBtn);
+  const delBtn = btn(ICON.del, t("fieldDelete"));
+  bar.append(toggleBtn, listBtn, dateBtn, propsBtn, delBtn);
   wrap.appendChild(bar);
   const pops = setupPopovers(wrap, bar);
 
@@ -355,6 +357,21 @@ export function setupFormFields(deps: FormFieldDeps) {
     changed(field, "value");
   };
   toggleBtn.addEventListener("click", toggle);
+  // Delete the field; the caret goes where it was.
+  delBtn.addEventListener("click", () => {
+    const el = field;
+    if (!el) return;
+    const r = document.createRange();
+    r.setStartBefore(el);
+    r.collapse(true);
+    hide();
+    el.remove();
+    getActiveEl().focus({ preventScroll: true });
+    const sel = window.getSelection();
+    sel?.removeAllRanges();
+    sel?.addRange(r);
+    mark();
+  });
 
   const onClick = (e: MouseEvent) => {
     const el = (e.target as Element | null)?.closest?.(".rdoc-field") as HTMLElement | null;

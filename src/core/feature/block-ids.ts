@@ -97,7 +97,14 @@ export function blockSnapshot(root: HTMLElement): Map<string, string> {
   const out = new Map<string, string>();
   for (const block of topLevelBlocks(root)) {
     const id = block.getAttribute(BID);
-    if (id) out.set(id, block.outerHTML);
+    if (!id) continue;
+    // A page break inside the block is view-only, like the spacers between blocks.
+    if (block.querySelector(VIEW_ONLY)) {
+      const c = block.cloneNode(true) as HTMLElement;
+      for (const s of Array.from(c.querySelectorAll(VIEW_ONLY))) s.remove();
+      c.normalize();
+      out.set(id, c.outerHTML);
+    } else out.set(id, block.outerHTML);
   }
   return out;
 }

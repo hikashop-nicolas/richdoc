@@ -79,6 +79,9 @@ export interface PageGeometry {
   lineNumberRestart?: "continuous" | "newPage" | "newSection";
   /** Starting line number (docx w:lnNumType@w:start); round-tripped, no dedicated control. */
   lineNumberStart?: number;
+  /** Line grid pitch (docx w:docGrid of type lines): paragraphs without their own line spacing
+      advance by this many px per line. View-only, never written back. */
+  linePitchPx?: number;
   /** Vertical alignment of page content (docx w:vAlign; docx only). "top" = default. */
   pageVAlign?: "top" | "center" | "both" | "bottom";
   /** Top-to-bottom, right-to-left text (Japanese tategaki) when true. */
@@ -120,6 +123,8 @@ export interface RichDoc {
   defaultFont?: string;
   defaultFontEastAsia?: string; // the default East Asian typeface, a display fallback after defaultFont
   defaultSizeHalfPt?: number; // the default run size (half-points), the page's base font size
+  hyphenate?: boolean; // the document turns on automatic hyphenation
+  lang?: string; // the document's default language (BCP 47), which hyphenation needs
   page?: PageGeometry; // the document's own page size/margins, if it declares them
   paragraphStyles?: ParagraphStyle[]; // named paragraph styles, for the style picker
   characterStyles?: ParagraphStyle[]; // named character styles, for the character-style picker
@@ -214,6 +219,9 @@ export interface Capabilities {
   lineNumbering: "full" | "basic" | false;
   /** Page-content vertical alignment authoring (docx w:vAlign; odt has no equivalent). */
   pageVAlign: boolean;
+  /** The paragraph popover's first-line / hanging and right indents, exact line heights and keep
+      flags save (docx, odt); without it only left indent, spacing and line multiples show. */
+  paragraphProps?: boolean;
   /** Pictures in front of or behind the text are offset from their paragraph (odt anchors to the
       paragraph or a character) rather than from the page (docx). */
   floatsFromParagraph?: boolean;
@@ -258,6 +266,9 @@ export interface NewStyle {
   name: string;
   kind: "paragraph" | "character";
   css: Record<string, string>;
+  /** Paragraph styles: the style it is based on and the next paragraph's style (ids, "" = Normal); unset = unchanged. */
+  basedOn?: string;
+  next?: string;
 }
 
 /** The document-wide default run font and size, as the editor applies them to the page. */
@@ -447,6 +458,12 @@ export interface EditorOptions {
    * photo into JPEG). Without it the picture goes in as picked. A rejection cancels the insert.
    */
   convertPicture?: (file: File) => Promise<{ name: string; bytes: Uint8Array; mime: string }>;
+  /** Browser spell check in the document (red underlines, suggestions from the browser). Default off. */
+  spellcheck?: boolean;
+  /** Told when the user turns spell check on or off from the Review menu, so a host can keep it. */
+  onSpellcheckChange?: (on: boolean) => void;
+  /** Ctrl/Cmd+S in the editor: the host saves. Without it the browser's own save is left alone. */
+  onSave?: () => void;
 }
 
 export interface RichEditor {

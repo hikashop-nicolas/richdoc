@@ -17,10 +17,10 @@ import { setupFontPicker } from "./font-picker";
 import { setupTouchBar } from "./touch-bar";
 import { askText, caretRect, fitX } from "../popover";
 import type { FieldKind } from "../form-fields";
-import { LIST_PRESETS, applyListPreset, labelStyledLists, shiftItemLevel, styleNewSublist, type ListPreset } from "../../liststyle";
+import { LIST_PRESETS, applyListPreset, customPreset, labelStyledLists, matchLevelIndent, shiftItemLevel, styleNewSublist, type ListPreset, type LvlFmt } from "../../liststyle";
 import {
   alignIcon, indentIcon, bulletIcon, numberIcon, linkIcon, pbIcon, imgIcon, cmtIcon,
-  supIcon, subIcon, lineSpacingIcon, tableIcon, fieldIcon, furiganaIcon, footnoteIcon, bookmarkIcon, xrefIcon, captionIcon, equationIcon, symbolIcon, borderIcon, undoIcon, redoIcon, caret, styleGroupSvg, insertGroupSvg, INSERT_ICONS, clearFormatIcon,
+  supIcon, subIcon, lineSpacingIcon, textOptionsIcon, formatPainterIcon, clipboardIcon, tableIcon, fieldIcon, furiganaIcon, footnoteIcon, bookmarkIcon, xrefIcon, captionIcon, equationIcon, symbolIcon, borderIcon, undoIcon, redoIcon, caret, styleGroupSvg, insertGroupSvg, INSERT_ICONS, clearFormatIcon,
 } from "./icons";
 import type { Adapter, Capabilities, CommentThread, EditorOptions, NewStyle, RichDoc } from "../../types";
 
@@ -95,9 +95,13 @@ export function setupToolbar(deps: ToolbarDeps) {
   // syncToolbarState refers to them, so the holder is declared up front.
   let styles: ReturnType<typeof setupStyles> | null = null;
 
+  // The last formatting command, for F4 (repeat).
+  let lastAction: (() => void) | null = null;
+  const REPEATABLE = new Set(["bold", "italic", "underline", "strikeThrough", "superscript", "subscript", "foreColor", "hiliteColor", "fontName", "justifyLeft", "justifyCenter", "justifyRight", "justifyFull", "insertUnorderedList", "insertOrderedList", "removeFormat", "formatBlock"]);
   const exec = (cmd: string, val?: string) => {
     getActiveEl().focus();
     document.execCommand(cmd, false, val);
+    if (REPEATABLE.has(cmd)) lastAction = () => { beginFormatChange(); exec(cmd, val); };
     mark();
     syncToolbarState();
   };
@@ -111,6 +115,7 @@ export function setupToolbar(deps: ToolbarDeps) {
   // Wrap the current selection in a span carrying one CSS property (for font size, which
   // has no execCommand equivalent in CSS mode). No-op on a collapsed selection.
   const styleSel = (prop: string, val: string) => {
+    lastAction = () => { beginFormatChange(); styleSel(prop, val); };
     getActiveEl().focus();
     const sel = window.getSelection();
     if (!sel || !sel.rangeCount) return;
@@ -155,23 +160,6 @@ export function setupToolbar(deps: ToolbarDeps) {
     return b;
   };
 
-  // A select whose first option is a non-selectable title; firing fn(value) on change.
-  const pickerSelect = (title: string, opts: [string, string][], fn: (v: string) => void): HTMLSelectElement => {
-    const s = document.createElement("select");
-    s.title = title;
-    s.setAttribute("aria-label", title);
-    const head = new Option(title, "");
-    head.disabled = true;
-    head.selected = true;
-    s.add(head);
-    for (const [v, label] of opts) s.add(new Option(label, v));
-    s.addEventListener("mousedown", () => getActiveEl().focus());
-    s.addEventListener("change", () => {
-      if (s.value) fn(s.value); // keep the chosen value shown (do not reset to the placeholder)
-    });
-    return s;
-  };
-
   // Text colour: a native colour input that applies w:color via foreColor (CSS mode).
   const colorInput = document.createElement("input");
   colorInput.type = "color";
@@ -200,7 +188,7 @@ export function setupToolbar(deps: ToolbarDeps) {
     beginFormatChange();
     exec("hiliteColor", bgInput.value);
   });
-  const bgClear = btn("⌫", t("none"), () => exec("hiliteColor", "transparent"), "docxedit-bg-clear");
+  const bgClear = btn("⌫", t("removeHighlight"), () => exec("hiliteColor", "transparent"), "docxedit-bg-clear");
   bgWrap.append(bgInput, bgClear);
 
   // Fonts/sizes the document actually uses but that are not in the defaults are added to
@@ -229,9 +217,35 @@ export function setupToolbar(deps: ToolbarDeps) {
   });
   const fontSel = fontPicker.select;
 
-  const sizeSel = pickerSelect(t("size"), SIZES.map((s) => [s, s] as [string, string]), (v) => {
+  // Font size: an editable combobox, so 10.5 or 13 can be typed as well as picked.
+  const sizeSel = document.createElement("input");
+  sizeSel.type = "text";
+  sizeSel.inputMode = "decimal";
+  sizeSel.className = "docxedit-tb-size";
+  sizeSel.title = t("size");
+  sizeSel.setAttribute("aria-label", t("size"));
+  sizeSel.setAttribute("role", "combobox");
+  sizeSel.placeholder = t("size");
+  const sizeList = document.createElement("datalist");
+  sizeList.id = `rdoc-sizes-${Math.random().toString(36).slice(2, 8)}`;
+  for (const v of SIZES) sizeList.appendChild(new Option(v, v));
+  sizeSel.setAttribute("list", sizeList.id);
+  const applySize = (): void => {
+    const v = parseFloat(sizeSel.value.replace(",", "."));
+    if (!(v >= 1 && v <= 1638)) return;
+    const pt = String(Math.round(v * 2) / 2); // Word sizes go by half points
+    sizeSel.value = pt;
+    restoreSel();
     beginFormatChange();
-    styleSel("fontSize", `${v}pt`);
+    styleSel("fontSize", `${pt}pt`);
+  };
+  sizeSel.addEventListener("mousedown", captureSel);
+  sizeSel.addEventListener("focus", captureSel);
+  sizeSel.addEventListener("change", applySize);
+  sizeSel.addEventListener("input", (e) => { if (!(e as InputEvent).inputType || (e as InputEvent).inputType === "insertReplacementText") applySize(); }); // picked from the list
+  sizeSel.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") { e.preventDefault(); applySize(); }
+    else if (e.key === "Escape") { e.preventDefault(); restoreSel(); getActiveEl().focus(); }
   });
 
   // A new (empty) document gets a default font + size, shown in the pickers and applied so
@@ -304,6 +318,9 @@ export function setupToolbar(deps: ToolbarDeps) {
         ok.click();
       }
     });
+    cmtOverlay.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); cmtOverlay.hidden = true; getActiveEl().focus(); }
+    });
     cmtTa = ta;
   }
   let cmtRange: Range | null = null;
@@ -358,8 +375,8 @@ export function setupToolbar(deps: ToolbarDeps) {
 
   // Track changes (suggestion mode) lives in its own feature module; it builds its own
   // toolbar buttons and exposes beginFormatChange for the bold/italic/underline buttons.
-  const { beginFormatChange, suggestBtn, acceptAllBtn, rejectAllBtn, updateChangeButtons } = setupTrackChanges({
-    doc, wrap, regions, options, mark, positionCards, getActiveEl, iconBtn, btn,
+  const { beginFormatChange, suggestBtn, reviewBtn, updateChangeButtons } = setupTrackChanges({
+    doc, wrap, regions, options, mark, positionCards, getActiveEl, iconBtn, btn, caps, setActiveComment,
   });
 
   // Toolbar: shared controls always shown; image/comment/page-break/track-changes are
@@ -417,8 +434,8 @@ export function setupToolbar(deps: ToolbarDeps) {
   const italicBtn = btn("I", withSc(t("italic"), "I"), () => { beginFormatChange(); exec("italic"); }, "docxedit-tb-italic");
   const underlineBtn = btn("U", withSc(t("underline"), "U"), () => { beginFormatChange(); exec("underline"); }, "docxedit-tb-underline");
   const strikeBtn = btn("S", t("strikethrough"), () => { beginFormatChange(); exec("strikeThrough"); }, "docxedit-tb-strike");
-  const supBtn = iconBtn(supIcon, t("superscript"), () => { beginFormatChange(); exec("superscript"); });
-  const subBtn = iconBtn(subIcon, t("subscript"), () => { beginFormatChange(); exec("subscript"); });
+  const supBtn = iconBtn(supIcon, withSc(t("superscript"), "=", { shift: true }), () => { beginFormatChange(); exec("superscript"); });
+  const subBtn = iconBtn(subIcon, withSc(t("subscript"), "="), () => { beginFormatChange(); exec("subscript"); });
   // Small caps and all caps have no editing command: a span with the CSS property, turned off
   // with the property's plain value so an outer setting is undone too.
   const caretEl = (): HTMLElement | null => {
@@ -435,7 +452,353 @@ export function setupToolbar(deps: ToolbarDeps) {
   };
   const smallCapsBtn = btn("Aᴀ", t("smallCaps"), () => toggleCaps("fontVariant", "small-caps", "normal"), "docxedit-tb-caps");
   const allCapsBtn = btn("AA", t("allCaps"), () => toggleCaps("textTransform", "uppercase", "none"), "docxedit-tb-caps");
-  const clearBtn = iconBtn(clearFormatIcon, t("clearFormatting"), () => { beginFormatChange(); exec("removeFormat"); exec("unlink"); });
+  // Wrap the selection in one span and let `fn` style it; returns the span (null when collapsed).
+  const wrapSel = (fn: (span: HTMLElement) => void): HTMLElement | null => {
+    const sel = window.getSelection();
+    if (!sel || !sel.rangeCount || sel.getRangeAt(0).collapsed) return null;
+    const range = sel.getRangeAt(0);
+    const span = document.createElement("span");
+    fn(span);
+    try {
+      span.appendChild(range.extractContents());
+      range.insertNode(span);
+    } catch {
+      return null;
+    }
+    const r2 = document.createRange();
+    r2.selectNodeContents(span);
+    sel.removeAllRanges();
+    sel.addRange(r2);
+    return span;
+  };
+  // Change case on the selected text itself: lower, upper, title, sentence or toggle.
+  const changeCase = (mode: "lower" | "upper" | "title" | "sentence" | "toggle" | "cycle"): void => {
+    getActiveEl().focus();
+    const sel = window.getSelection();
+    if (!sel || !sel.rangeCount || sel.getRangeAt(0).collapsed) return;
+    const range = sel.getRangeAt(0);
+    if (mode === "cycle") {
+      // Shift+F3: lowercase, then UPPERCASE, then Capitalize Each Word.
+      const txt = range.toString();
+      mode = txt === txt.toLowerCase() ? "upper" : txt === txt.toUpperCase() ? "title" : "lower";
+    }
+    const nodes: Text[] = [];
+    const walker = document.createTreeWalker(range.commonAncestorContainer, NodeFilter.SHOW_TEXT);
+    for (let n = walker.currentNode.nodeType === 3 ? walker.currentNode : walker.nextNode(); n; n = walker.nextNode()) if (range.intersectsNode(n)) nodes.push(n as Text);
+    let atStart = true; // sentence case: the next letter starts a sentence
+    let prevLetter = false; // title case: inside a word
+    const conv = (str: string): string => Array.from(str).map((ch) => {
+      const letter = ch.toLowerCase() !== ch.toUpperCase();
+      let out = ch;
+      if (mode === "lower") out = ch.toLowerCase();
+      else if (mode === "upper") out = ch.toUpperCase();
+      else if (mode === "toggle") out = ch === ch.toUpperCase() ? ch.toLowerCase() : ch.toUpperCase();
+      else if (mode === "title") out = letter && !prevLetter ? ch.toUpperCase() : ch.toLowerCase();
+      else if (mode === "sentence") out = letter && atStart ? ch.toUpperCase() : ch.toLowerCase();
+      if (letter) atStart = false;
+      else if (/[.!?]/.test(ch)) atStart = true;
+      prevLetter = letter || ch === "'" || ch === "\u2019";
+      return out;
+    }).join("");
+    const startNode = range.startContainer, startOff = range.startOffset, endNode = range.endContainer, endOff = range.endOffset;
+    for (const n of nodes) {
+      const a = n === startNode ? startOff : 0, b = n === endNode ? endOff : n.data.length;
+      n.data = n.data.slice(0, a) + conv(n.data.slice(a, b)) + n.data.slice(b);
+    }
+    const r = document.createRange();
+    r.setStart(startNode, startOff);
+    r.setEnd(endNode, endOff);
+    sel.removeAllRanges();
+    sel.addRange(r);
+    mark();
+  };
+  // "More text options": underline style, double strikethrough, hidden, character spacing, change case.
+  const textPop = (() => {
+    const pop = document.createElement("div");
+    pop.className = "docxedit-menu docxedit-text-pop";
+    pop.setAttribute("role", "dialog");
+    pop.setAttribute("aria-label", t("moreTextOptions"));
+    pop.hidden = true;
+    const lab = (key: string, el: HTMLElement): HTMLLabelElement => {
+      const l = document.createElement("label");
+      l.className = "docxedit-dialog-num";
+      l.append(document.createTextNode(t(key)), el);
+      return l;
+    };
+    const uSel = document.createElement("select");
+    for (const [v, k] of [["", "unchanged"], ["none", "underlineNone"], ["single", "underlineSingle"], ["double", "underlineDouble"], ["thick", "underlineThick"], ["dotted", "underlineDotted"], ["dashed", "underlineDashed"], ["wavy", "underlineWavy"]]) uSel.add(new Option(t(k), v));
+    const spacing = document.createElement("input");
+    spacing.type = "number";
+    spacing.step = "0.5";
+    spacing.min = "-20";
+    spacing.max = "100";
+    const chk = (key: string): [HTMLLabelElement, HTMLInputElement] => {
+      const l = document.createElement("label");
+      l.className = "docxedit-pagesetup-check";
+      const i = document.createElement("input");
+      i.type = "checkbox";
+      l.append(i, document.createTextNode(t(key)));
+      return [l, i];
+    };
+    const [dsLab, ds] = chk("doubleStrikethrough");
+    const [hidLab, hid] = chk("hiddenText");
+    const row = (...els: HTMLElement[]): HTMLElement => { const r = document.createElement("div"); r.className = "docxedit-dialog-row"; r.append(...els); return r; };
+    const head = document.createElement("div");
+    head.className = "docxedit-list-head";
+    head.textContent = t("changeCase");
+    const caseRow = row();
+    caseRow.setAttribute("role", "group");
+    caseRow.setAttribute("aria-label", t("changeCase"));
+    for (const [mode, k] of [["sentence", "caseSentence"], ["lower", "caseLower"], ["upper", "caseUpper"], ["title", "caseTitle"], ["toggle", "caseToggle"]] as const) {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "docxedit-menu-item";
+      b.textContent = t(k);
+      b.addEventListener("mousedown", (e) => e.preventDefault());
+      b.addEventListener("click", (e) => { e.stopPropagation(); restore(); changeCase(mode); close(); });
+      caseRow.appendChild(b);
+    }
+    const cancel = document.createElement("button");
+    cancel.type = "button";
+    cancel.className = "docxedit-menu-item";
+    cancel.textContent = t("cancel");
+    const ok = document.createElement("button");
+    ok.type = "button";
+    ok.className = "docxedit-menu-item docxedit-dialog-primary";
+    ok.textContent = t("apply");
+    const actions = row(cancel, ok);
+    actions.classList.add("docxedit-dialog-actions");
+    pop.append(row(lab("underlineStyle", uSel), lab("charSpacingPt", spacing)), dsLab, hidLab, head, caseRow, actions);
+    wrap.appendChild(pop);
+    let saved: Range | null = null;
+    let init = { ds: false, hid: false, sp: "" };
+    const restore = (): void => {
+      getActiveEl().focus({ preventScroll: true });
+      if (saved) { const sel = window.getSelection(); sel?.removeAllRanges(); sel?.addRange(saved); }
+    };
+    const close = (): void => {
+      pop.hidden = true;
+      textBtn.setAttribute("aria-expanded", "false");
+    };
+    const intersecting = (sel: string): HTMLElement[] => {
+      const r = window.getSelection()?.getRangeAt(0);
+      return r ? Array.from(getActiveEl().querySelectorAll<HTMLElement>(sel)).filter((el) => r.intersectsNode(el)) : [];
+    };
+    const apply = (): void => {
+      restore();
+      beginFormatChange();
+      const u = uSel.value;
+      if (u === "none") {
+        for (const el of intersecting("[data-rdoc-u]")) { el.removeAttribute("data-rdoc-u"); el.style.removeProperty("text-decoration"); el.style.removeProperty("text-decoration-style"); el.style.removeProperty("text-decoration-thickness"); }
+        if (queryState("underline")) document.execCommand("underline");
+      } else if (u) {
+        wrapSel((sp) => {
+          sp.setAttribute("data-rdoc-u", u);
+          sp.style.textDecoration = "underline";
+          if (u === "thick") sp.style.setProperty("text-decoration-thickness", "2px");
+          else if (u !== "single") sp.style.setProperty("text-decoration-style", u === "dashed" ? "dashed" : u);
+        });
+      }
+      if (ds.checked !== init.ds) {
+        if (ds.checked) wrapSel((sp) => sp.classList.add("docx-dstrike"));
+        else for (const el of intersecting(".docx-dstrike")) el.classList.remove("docx-dstrike");
+      }
+      if (hid.checked !== init.hid) {
+        if (hid.checked) wrapSel((sp) => sp.classList.add("docx-hidden"));
+        else for (const el of intersecting(".docx-hidden")) el.classList.remove("docx-hidden");
+      }
+      if (spacing.value !== init.sp) {
+        const v = parseFloat(spacing.value);
+        wrapSel((sp) => { sp.style.letterSpacing = Number.isFinite(v) && v !== 0 ? `${v}pt` : "0pt"; });
+      }
+      close();
+      mark();
+      syncToolbarState();
+    };
+    ok.addEventListener("click", (e) => { e.stopPropagation(); apply(); });
+    cancel.addEventListener("click", (e) => { e.stopPropagation(); close(); restore(); });
+    pop.addEventListener("click", (e) => e.stopPropagation());
+    pop.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); close(); restore(); }
+      else if (e.key === "Enter" && (e.target as HTMLElement).tagName === "INPUT") { e.preventDefault(); apply(); }
+    });
+    const open = (anchor: HTMLElement): void => {
+      const sel = window.getSelection();
+      saved = sel && sel.rangeCount ? sel.getRangeAt(0).cloneRange() : null;
+      const el = caretEl();
+      if (!saved || !el || !inEditingHost(el)) return;
+      init = {
+        ds: !!el.closest(".docx-dstrike"),
+        hid: !!el.closest(".docx-hidden"),
+        sp: (() => { const v = parseFloat(getComputedStyle(el).letterSpacing); return Number.isFinite(v) && v ? String(Math.round(v * 0.75 * 10) / 10) : ""; })(),
+      };
+      uSel.value = "";
+      ds.checked = init.ds;
+      hid.checked = init.hid;
+      spacing.value = init.sp;
+      pop.hidden = false;
+      textBtn.setAttribute("aria-expanded", "true");
+      const vis = anchor.getBoundingClientRect().width > 0 ? anchor : toolbar;
+      const r = vis.getBoundingClientRect(), wr = wrap.getBoundingClientRect();
+      pop.style.top = `${r.bottom - wr.top + 2}px`;
+      fitX(pop, wrap, r.left - wr.left);
+      uSel.focus();
+    };
+    return { el: pop, open, close };
+  })();
+  const textBtn = iconBtn(textOptionsIcon, t("moreTextOptions"), () => {});
+  textBtn.setAttribute("aria-haspopup", "dialog");
+  textBtn.setAttribute("aria-expanded", "false");
+  textBtn.addEventListener("click", (e) => {
+    e.stopPropagation();
+    if (!textPop.el.hidden) return textPop.close();
+    textPop.open(textBtn);
+    const host = textBtn.closest<HTMLElement>(".docxedit-tb-groupmenu, .docxedit-tb-overflow");
+    if (host && !textPop.el.hidden) host.hidden = true; // the group menu would cover the popover
+  });
+  // Format painter: copy the caret's character formatting, then paint it on the next selection.
+  // A double click keeps it on until Escape or another click on the button.
+  let painter: { css: Record<string, string>; cstyle: string | null; sticky: boolean } | null = null;
+  const painterBtn = iconBtn(formatPainterIcon, t("formatPainter"), () => {});
+  painterBtn.setAttribute("aria-pressed", "false");
+  const setPainter = (p: typeof painter): void => {
+    painter = p;
+    painterBtn.classList.toggle("is-on", !!p);
+    painterBtn.setAttribute("aria-pressed", String(!!p));
+    wrap.classList.toggle("rdoc-painting", !!p);
+  };
+  const capturePainter = (): typeof painter => {
+    const el = caretEl();
+    if (!el || !inEditingHost(el)) return null;
+    const cs = getComputedStyle(el);
+    const css: Record<string, string> = {
+      "font-weight": parseInt(cs.fontWeight, 10) >= 600 || cs.fontWeight === "bold" ? "bold" : "normal",
+      "font-style": cs.fontStyle === "italic" ? "italic" : "normal",
+    };
+    const deco = [queryState("underline") && "underline", queryState("strikeThrough") && "line-through"].filter(Boolean).join(" ");
+    if (deco) css["text-decoration"] = deco;
+    if (cs.color) css["color"] = cs.color;
+    const fam = firstFontFamily(cs.fontFamily);
+    if (fam && caps.fontControls) css["font-family"] = `'${fam}'`;
+    const hp = fontSizeToHalfPt(cs.fontSize);
+    if (hp && caps.fontControls) css["font-size"] = `${hp / 2}pt`;
+    for (let a: HTMLElement | null = el; a && inEditingHost(a); a = a.parentElement) {
+      if (a.style.backgroundColor) { css["background-color"] = a.style.backgroundColor; break; }
+      if (/^(P|LI|H[1-6]|TD)$/.test(a.tagName)) break;
+    }
+    return { css, cstyle: el.closest("[data-rdoc-cstyle]")?.getAttribute("data-rdoc-cstyle") ?? null, sticky: false };
+  };
+  painterBtn.addEventListener("click", (e) => {
+    if (e.detail >= 2) { if (painter) painter.sticky = true; return; } // double click: keep painting
+    setPainter(painter ? null : capturePainter());
+  });
+  const paint = (): void => {
+    if (!painter) return;
+    const sel = window.getSelection();
+    if (!sel || !sel.rangeCount || sel.isCollapsed || !inEditingHost(caretEl())) return;
+    const p = painter;
+    beginFormatChange();
+    document.execCommand("removeFormat");
+    wrapSel((sp) => {
+      for (const [k, v] of Object.entries(p.css)) sp.style.setProperty(k, v);
+      if (p.cstyle) sp.setAttribute("data-rdoc-cstyle", p.cstyle);
+    });
+    mark();
+    syncToolbarState();
+    if (!p.sticky) setPainter(null);
+  };
+  const onPaintUp = (): void => { if (painter) setTimeout(paint, 0); };
+  const onPaintKey = (e: KeyboardEvent): void => { if (painter && e.key === "Escape") setPainter(null); };
+  for (const r of regions) r.addEventListener("pointerup", onPaintUp);
+  wrap.addEventListener("keydown", onPaintKey);
+
+  // Cut, copy, paste and paste as plain text, for when the keys are not known (no context menu here).
+  const clipMenu = document.createElement("div");
+  clipMenu.className = "docxedit-menu";
+  clipMenu.setAttribute("role", "menu");
+  clipMenu.setAttribute("aria-label", t("clipboard"));
+  clipMenu.hidden = true;
+  const pasteFrom = async (plain: boolean): Promise<void> => {
+    const host = getActiveEl();
+    let html = "", text = "";
+    try {
+      if (!plain && navigator.clipboard?.read) {
+        for (const item of await navigator.clipboard.read()) {
+          if (item.types.includes("text/html")) html = await (await item.getType("text/html")).text();
+          if (item.types.includes("text/plain")) text = await (await item.getType("text/plain")).text();
+        }
+      } else text = (await navigator.clipboard?.readText?.()) ?? "";
+    } catch {
+      return; // no clipboard access: the keys still work
+    }
+    host.focus({ preventScroll: true });
+    restoreSel();
+    if (html) {
+      const dt = new DataTransfer();
+      dt.setData("text/html", html);
+      dt.setData("text/plain", text);
+      const ev = new ClipboardEvent("paste", { clipboardData: dt, bubbles: true, cancelable: true });
+      host.dispatchEvent(ev);
+      if (ev.defaultPrevented) return;
+      document.execCommand("insertHTML", false, html);
+    } else if (text) document.execCommand("insertText", false, text);
+    mark();
+  };
+  for (const [key, run] of [
+    ["cut", () => { restoreSel(); document.execCommand("cut"); mark(); }],
+    ["copy", () => { restoreSel(); document.execCommand("copy"); }],
+    ["paste", () => void pasteFrom(false)],
+    ["pastePlain", () => void pasteFrom(true)],
+  ] as const) {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "docxedit-menu-item";
+    b.setAttribute("role", "menuitem");
+    b.textContent = t(key);
+    b.addEventListener("mousedown", (e) => e.preventDefault());
+    b.addEventListener("click", (e) => { e.stopPropagation(); clipMenu.hidden = true; clipBtn.setAttribute("aria-expanded", "false"); run(); });
+    clipMenu.appendChild(b);
+  }
+  const clipBtn = iconBtn(clipboardIcon, t("clipboard"), () => {});
+  clipBtn.setAttribute("aria-haspopup", "menu");
+  clipBtn.setAttribute("aria-expanded", "false");
+  clipBtn.addEventListener("mousedown", captureSel);
+  clipBtn.addEventListener("click", (e) => {
+    e.stopPropagation();
+    captureSel();
+    const r = clipBtn.getBoundingClientRect(), wr = wrap.getBoundingClientRect();
+    clipMenu.hidden = !clipMenu.hidden;
+    clipBtn.setAttribute("aria-expanded", String(!clipMenu.hidden));
+    clipMenu.style.top = `${r.bottom - wr.top + 2}px`;
+    fitX(clipMenu, wrap, r.left - wr.left);
+    if (!clipMenu.hidden && e.detail === 0) clipMenu.querySelector<HTMLElement>("button")?.focus();
+  });
+  clipMenu.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); clipMenu.hidden = true; clipBtn.setAttribute("aria-expanded", "false"); clipBtn.focus(); }
+  });
+  // Clear formatting keeps links. Character only (Ctrl+Space), or all: the paragraphs go back to Normal too.
+  const clearCharFormatting = () => {
+    beginFormatChange();
+    exec("removeFormat");
+    const sel = window.getSelection();
+    const range = sel && sel.rangeCount ? sel.getRangeAt(0) : null;
+    if (!range) return;
+    for (const s of Array.from(getActiveEl().querySelectorAll<HTMLElement>("[data-rdoc-cstyle]"))) if (range.intersectsNode(s)) s.removeAttribute("data-rdoc-cstyle");
+    mark();
+  };
+  const clearAllFormatting = () => {
+    clearCharFormatting();
+    const blocks = selectedBlocks();
+    if (blocks.some((b) => /^(H[1-6]|BLOCKQUOTE|PRE)$/.test(b.tagName))) document.execCommand("formatBlock", false, "P");
+    for (const b of selectedBlocks()) {
+      b.removeAttribute("data-rdoc-style");
+      for (const p of ["text-align", "margin-left", "margin-right", "margin-top", "margin-bottom", "text-indent", "line-height", "background-color", "border-top", "border-right", "border-bottom", "border-left", "padding"]) b.style.removeProperty(p);
+      if (!b.getAttribute("style")) b.removeAttribute("style");
+    }
+    mark();
+    syncToolbarState();
+  };
+  const clearBtn = iconBtn(clearFormatIcon, t("clearFormatting"), clearAllFormatting);
   const alignLeftBtn = caps.alignment ? iconBtn(alignIcon([[2, 12], [2, 8], [2, 11]]), withSc(t("alignLeft"), "L"), () => exec("justifyLeft")) : null;
   const alignCenterBtn = caps.alignment ? iconBtn(alignIcon([[2, 12], [4, 8], [3, 10]]), withSc(t("alignCenter"), "E"), () => exec("justifyCenter")) : null;
   const alignRightBtn = caps.alignment ? iconBtn(alignIcon([[2, 12], [6, 8], [3, 11]]), withSc(t("alignRight"), "R"), () => exec("justifyRight")) : null;
@@ -483,6 +846,7 @@ export function setupToolbar(deps: ToolbarDeps) {
     }
     sub.appendChild(li);
     shiftItemLevel(li, 1);
+    matchLevelIndent(li);
   };
   const outdentLi = (li: HTMLElement) => {
     const parentList = li.parentElement as HTMLElement | null;
@@ -503,6 +867,7 @@ export function setupToolbar(deps: ToolbarDeps) {
     outerList.insertBefore(li, grandLi.nextElementSibling);
     if (!parentList.children.length) parentList.remove();
     shiftItemLevel(li, -1);
+    matchLevelIndent(li);
   };
   const adjustIndent = (dir: 1 | -1) => {
     getActiveEl().focus();
@@ -536,7 +901,7 @@ export function setupToolbar(deps: ToolbarDeps) {
     input.className = "docxedit-color";
     input.addEventListener("mousedown", () => getActiveEl().focus());
     input.addEventListener("input", () => paraShade(input.value));
-    const clear = btn("⌫", t("none"), () => paraShade(null), "docxedit-bg-clear");
+    const clear = btn("⌫", t("removeParaShading"), () => paraShade(null), "docxedit-bg-clear");
     paraShadeWrap.append(input, clear);
   }
 
@@ -610,6 +975,7 @@ export function setupToolbar(deps: ToolbarDeps) {
   lineSpacingMenu.className = "docxedit-menu";
   lineSpacingMenu.hidden = true;
   const setLineHeight = (v: string): void => {
+    lastAction = () => setLineHeight(v);
     getActiveEl().focus();
     for (const b of selectedBlocks()) b.style.lineHeight = v;
     mark();
@@ -654,6 +1020,215 @@ export function setupToolbar(deps: ToolbarDeps) {
   const spaceBeforeItem = spaceItem("marginTop");
   const spaceAfterItem = spaceItem("marginBottom");
   lineSpacingMenu.append(divider, spaceBeforeItem, spaceAfterItem);
+  // "Paragraph...": every paragraph property in one popover (indents, spacing, line rule, flow).
+  const paraPop = buildParagraphPopover();
+  const paraItem = document.createElement("button");
+  paraItem.type = "button";
+  paraItem.className = "docxedit-menu-item";
+  paraItem.textContent = t("paragraphDialog");
+  paraItem.addEventListener("mousedown", (e) => e.preventDefault());
+  paraItem.addEventListener("click", (e) => {
+    e.stopPropagation();
+    lineSpacingMenu.hidden = true;
+    paraPop.open(lineSpacingBtn);
+  });
+  const divider2 = document.createElement("div");
+  divider2.className = "docxedit-menu-sep";
+  lineSpacingMenu.append(divider2, paraItem);
+  function buildParagraphPopover() {
+    const full = !!caps.paragraphProps;
+    const pop = document.createElement("div");
+    pop.className = "docxedit-menu docxedit-para-pop";
+    pop.setAttribute("role", "dialog");
+    pop.setAttribute("aria-label", t("paragraphDialog"));
+    pop.hidden = true;
+    const field = (key: string, el: HTMLInputElement | HTMLSelectElement): HTMLLabelElement => {
+      const lab = document.createElement("label");
+      lab.className = "docxedit-dialog-num";
+      lab.append(document.createTextNode(t(key)), el);
+      return lab;
+    };
+    const num = (step: string, min = "0"): HTMLInputElement => {
+      const i = document.createElement("input");
+      i.type = "number";
+      i.step = step;
+      i.min = min;
+      return i;
+    };
+    const select = (opts: [string, string][]): HTMLSelectElement => {
+      const sel = document.createElement("select");
+      for (const [v, k] of opts) sel.add(new Option(t(k), v));
+      return sel;
+    };
+    const check = (key: string): [HTMLLabelElement, HTMLInputElement] => {
+      const lab = document.createElement("label");
+      lab.className = "docxedit-pagesetup-check";
+      const i = document.createElement("input");
+      i.type = "checkbox";
+      lab.append(i, document.createTextNode(t(key)));
+      return [lab, i];
+    };
+    const head = (key: string): HTMLElement => {
+      const h = document.createElement("div");
+      h.className = "docxedit-list-head";
+      h.textContent = t(key);
+      return h;
+    };
+    const row = (...els: HTMLElement[]): HTMLElement => {
+      const r = document.createElement("div");
+      r.className = "docxedit-dialog-row";
+      r.append(...els);
+      return r;
+    };
+    const left = num("0.1", "-20"), right = num("0.1"), by = num("0.1");
+    const special = select([["", "indentSpecialNone"], ["first", "indentFirstLine"], ["hanging", "indentHanging"]]);
+    const before = num("1"), after = num("1"), at = num("0.25");
+    const rule = select([["1", "lineSingle"], ["1.15", "line115"], ["1.5", "line15"], ["2", "lineDouble"], ["multiple", "lineMultiple"], ...(full ? [["exact", "lineExact"], ["atLeast", "lineAtLeast"]] as [string, string][] : [])]);
+    const [keepNextLab, keepNext] = check("keepWithNext");
+    const [keepLinesLab, keepLines] = check("keepLinesTogether");
+    const [widowLab, widow] = check("widowControl");
+    const [pbbLab, pbb] = check("pageBreakBefore");
+    const atLab = field("lineAt", at);
+    const syncAt = (): void => {
+      atLab.hidden = !["multiple", "exact", "atLeast"].includes(rule.value);
+      at.step = rule.value === "multiple" ? "0.05" : "0.5";
+    };
+    rule.addEventListener("change", () => {
+      if (rule.value === "multiple" && !(parseFloat(at.value) > 0)) at.value = "1";
+      if ((rule.value === "exact" || rule.value === "atLeast") && !(parseFloat(at.value) > 3)) at.value = "12";
+      syncAt();
+    });
+    const cancel = document.createElement("button");
+    cancel.type = "button";
+    cancel.className = "docxedit-menu-item";
+    cancel.textContent = t("cancel");
+    const ok = document.createElement("button");
+    ok.type = "button";
+    ok.className = "docxedit-menu-item docxedit-dialog-primary";
+    ok.textContent = t("apply");
+    pop.append(
+      head("indentation"), row(field("indentLeftSideCm", left), ...(full ? [field("indentRightCm", right)] : [])),
+      ...(full ? [row(field("indentSpecial", special), field("indentByCm", by))] : []),
+      head("spacing"), row(field("spaceBeforePt", before), field("spaceAfterPt", after)),
+      row(field("lineSpacing", rule), atLab),
+      ...(full ? [head("textFlow"), keepNextLab, keepLinesLab, widowLab] : []),
+      ...(full && caps.pageBreak ? [pbbLab] : []),
+      row(cancel, ok),
+    );
+    (ok.parentElement as HTMLElement).classList.add("docxedit-dialog-actions");
+    wrap.appendChild(pop);
+    let targets: HTMLElement[] = [];
+    let saved: Range | null = null;
+    let opener: HTMLElement | null = null;
+    const CM = 96 / 2.54, PT = 4 / 3;
+    const round = (n: number): string => String(Math.round(n * 100) / 100);
+    const pageBreakBefore = (b: HTMLElement): boolean => {
+      const prev = b.previousElementSibling;
+      return b.getAttribute("data-rdoc-pbb") === "1" || (b.getAttribute("data-odt-break-before") === "page" && !b.hasAttribute("data-odt-masterpage")) || (!!prev && prev.getAttribute("data-docx-pagebreak") === "manual");
+    };
+    const fill = (b: HTMLElement): void => {
+      const ml = parseFloat(b.style.marginLeft) || 0, ti = parseFloat(b.style.textIndent) || 0;
+      left.value = round(ml / CM);
+      right.value = round((parseFloat(b.style.marginRight) || 0) / CM);
+      special.value = ti > 0 ? "first" : ti < 0 ? "hanging" : "";
+      by.value = ti ? round(Math.abs(ti) / CM) : "";
+      before.value = b.style.marginTop !== "" ? round((parseFloat(b.style.marginTop) || 0) / PT) : "";
+      after.value = b.style.marginBottom !== "" ? round((parseFloat(b.style.marginBottom) || 0) / PT) : "";
+      const lh = b.style.lineHeight;
+      if (/(pt|px)$/.test(lh)) {
+        rule.value = b.getAttribute("data-rdoc-line-rule") === "atLeast" ? "atLeast" : "exact";
+        at.value = round(parseFloat(lh) * (lh.endsWith("px") ? 0.75 : 1));
+      } else if (!lh || ["1", "1.15", "1.5", "2"].includes(lh)) {
+        rule.value = lh || "1";
+        at.value = "";
+      } else {
+        rule.value = "multiple";
+        at.value = lh;
+      }
+      if (!rule.value) rule.value = "1"; // an exact rule on a format without it
+      keepNext.checked = b.getAttribute("data-rdoc-keepnext") === "1";
+      keepLines.checked = b.getAttribute("data-rdoc-keeplines") === "1";
+      widow.checked = b.getAttribute("data-rdoc-widow") !== "0";
+      pbb.checked = pageBreakBefore(b);
+      syncAt();
+    };
+    const setFlag = (b: HTMLElement, attr: string, on: boolean, offValue: string | null = null): void => {
+      if (on) b.setAttribute(attr, "1");
+      else if (offValue) b.setAttribute(attr, offValue);
+      else b.removeAttribute(attr);
+    };
+    const apply = (): void => {
+      const len = (v: string, per: number): string => (v.trim() !== "" && Number.isFinite(parseFloat(v)) && parseFloat(v) !== 0 ? `${Math.round(parseFloat(v) * per * 100) / 100}px` : "");
+      for (const b of targets) {
+        b.style.marginLeft = len(left.value, CM);
+        if (full) {
+          b.style.marginRight = len(right.value, CM);
+          const ti = special.value ? len(by.value, CM) : "";
+          b.style.textIndent = ti && special.value === "hanging" ? `-${ti}` : ti;
+        }
+        // Spacing: an empty field leaves the style's value; 0 is an explicit "none".
+        for (const [inp, prop] of [[before, "marginTop"], [after, "marginBottom"]] as const) {
+          b.style[prop] = inp.value.trim() === "" ? "" : `${Math.max(0, Math.round((parseFloat(inp.value) || 0) * PT * 100) / 100)}px`;
+        }
+        b.removeAttribute("data-rdoc-line-rule");
+        const a = parseFloat(at.value);
+        if (rule.value === "multiple") b.style.lineHeight = a > 0 ? String(a) : "";
+        else if (rule.value === "exact" || rule.value === "atLeast") {
+          b.style.lineHeight = a > 0 ? `${a}pt` : "";
+          if (a > 0 && rule.value === "atLeast") b.setAttribute("data-rdoc-line-rule", "atLeast");
+        } else b.style.lineHeight = rule.value === "1" && !b.style.lineHeight ? "" : rule.value;
+        if (full) {
+          setFlag(b, "data-rdoc-keepnext", keepNext.checked);
+          setFlag(b, "data-rdoc-keeplines", keepLines.checked);
+          setFlag(b, "data-rdoc-widow", false, widow.checked ? null : "0");
+          if (caps.pageBreak && pbb.checked !== pageBreakBefore(b)) {
+            if (pbb.checked) b.setAttribute("data-rdoc-pbb", "1");
+            else {
+              b.removeAttribute("data-rdoc-pbb");
+              if (!b.hasAttribute("data-odt-masterpage")) b.removeAttribute("data-odt-break-before");
+              const prev = b.previousElementSibling;
+              if (prev?.getAttribute("data-docx-pagebreak") === "manual") prev.remove();
+            }
+          }
+          b.setAttribute("data-rdoc-pedit", "1");
+        }
+        if (!b.getAttribute("style")) b.removeAttribute("style");
+      }
+      close();
+      mark();
+      getActiveEl().dispatchEvent(new Event("input", { bubbles: true })); // reflow / repaginate
+      syncToolbarState();
+    };
+    const close = (): void => {
+      if (pop.hidden) return;
+      pop.hidden = true;
+      getActiveEl().focus({ preventScroll: true });
+      if (saved) { const sel = window.getSelection(); sel?.removeAllRanges(); sel?.addRange(saved); }
+      opener?.setAttribute("aria-expanded", "false");
+    };
+    ok.addEventListener("click", (e) => { e.stopPropagation(); apply(); });
+    cancel.addEventListener("click", (e) => { e.stopPropagation(); close(); });
+    pop.addEventListener("click", (e) => e.stopPropagation());
+    pop.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); close(); opener?.focus(); }
+      else if (e.key === "Enter" && (e.target as HTMLElement).tagName === "INPUT") { e.preventDefault(); apply(); }
+    });
+    const open = (anchor: HTMLElement): void => {
+      targets = selectedBlocks();
+      if (!targets.length) return;
+      const sel = window.getSelection();
+      saved = sel && sel.rangeCount ? sel.getRangeAt(0).cloneRange() : null;
+      opener = anchor;
+      fill(targets[0]!);
+      pop.hidden = false;
+      const vis = anchor.getBoundingClientRect().width > 0 ? anchor : toolbar;
+      const r = vis.getBoundingClientRect(), wr = wrap.getBoundingClientRect();
+      pop.style.top = `${r.bottom - wr.top + 2}px`;
+      fitX(pop, wrap, r.left - wr.left);
+      left.focus();
+    };
+    return { el: pop, open, close };
+  }
   // Reflect the current block's state on the two toggle items (add vs remove).
   const refreshSpaceItems = (): void => {
     const b = selectedBlocks()[0];
@@ -708,19 +1283,34 @@ export function setupToolbar(deps: ToolbarDeps) {
     const sel = window.getSelection();
     const trailing = document.createElement("p");
     trailing.innerHTML = "<br>";
+    // The caret in a table cell: the new table nests there, after the caret's paragraph.
+    const startEl = sel && sel.rangeCount ? ((n) => (n.nodeType === 3 ? n.parentElement : (n as Element)))(sel.getRangeAt(0).startContainer) : null;
+    const cell = startEl?.closest<HTMLElement>(".docx-cell");
+    if (cell && doc.contains(cell)) {
+      let at: Node | null = startEl;
+      while (at && at.parentNode !== cell) at = at.parentNode;
+      const w = Math.max(60, cell.clientWidth - 8);
+      for (const col of Array.from(table.querySelectorAll("col"))) col.style.width = `${Math.floor(w / cols)}px`;
+      cell.insertBefore(table, at ? at.nextSibling : null);
+      if (!table.nextElementSibling) cell.insertBefore(trailing, table.nextSibling); // a cell ends with a paragraph
+      for (let t2 = table.parentElement?.closest("table"); t2; t2 = t2.parentElement?.closest("table")) { t2.removeAttribute("data-docx-xml"); t2.removeAttribute("data-odt-xml"); }
+      table.style.width = "";
+    }
     let anchor: HTMLElement | null = null;
     if (sel && sel.rangeCount) {
       let el: Element | null = ((n) => (n.nodeType === 3 ? n.parentElement : (n as Element)))(sel.getRangeAt(0).startContainer);
       while (el && el.parentElement !== doc) el = el.parentElement;
       anchor = el as HTMLElement | null;
     }
-    if (anchor && anchor.parentElement === doc) {
+    if (table.isConnected) { /* nested above */ }
+    else if (anchor && anchor.parentElement === doc) {
       doc.insertBefore(table, anchor.nextSibling);
       doc.insertBefore(trailing, table.nextSibling);
     } else {
       doc.append(table, trailing);
     }
     mark();
+    doc.dispatchEvent(new Event("input", { bubbles: true })); // reflow
     const firstCell = table.querySelector(".docx-cell") as HTMLElement | null;
     if (firstCell) {
       const r = document.createRange();
@@ -742,25 +1332,77 @@ export function setupToolbar(deps: ToolbarDeps) {
   tableLabel.className = "docxedit-table-label";
   tableLabel.textContent = t("insertTable");
   const squares: HTMLElement[] = [];
+  let pickR = -1, pickC = -1;
   const highlight = (rr: number, cc: number) => {
+    pickR = rr;
+    pickC = cc;
     for (let r = 0; r < GRID_ROWS; r++) for (let c = 0; c < GRID_COLS; c++) squares[r * GRID_COLS + c].classList.toggle("on", r <= rr && c <= cc);
-    tableLabel.textContent = `${cc + 1} × ${rr + 1}`;
+    tableLabel.textContent = rr >= 0 ? `${cc + 1} × ${rr + 1}` : t("insertTable");
+    if (rr >= 0) { rowsIn.value = String(rr + 1); colsIn.value = String(cc + 1); }
+  };
+  // The grid: hover and click with a mouse, arrows and Enter from the keyboard; a touch only sizes it.
+  tablePicker.setAttribute("role", "dialog");
+  tablePicker.setAttribute("aria-label", t("insertTable"));
+  tableGrid.tabIndex = 0;
+  tableGrid.setAttribute("aria-label", t("tableGridHint"));
+  let touchPick = false;
+  const pickAndInsert = (rows: number, cols: number) => {
+    tablePicker.hidden = true;
+    restoreSel();
+    insertTable(Math.max(1, Math.min(63, rows)), Math.max(1, Math.min(63, cols)));
   };
   for (let r = 0; r < GRID_ROWS; r++) {
     for (let c = 0; c < GRID_COLS; c++) {
       const sq = document.createElement("div");
       sq.className = "docxedit-table-sq";
-      sq.addEventListener("mouseenter", () => highlight(r, c));
+      sq.addEventListener("mouseenter", () => { if (!touchPick) highlight(r, c); });
+      sq.addEventListener("pointerdown", (e) => { touchPick = e.pointerType === "touch" || e.pointerType === "pen"; if (touchPick) { e.preventDefault(); highlight(r, c); } });
       sq.addEventListener("mousedown", (e) => {
         e.preventDefault();
-        insertTable(r + 1, c + 1);
-        tablePicker.hidden = true;
+        if (!touchPick) pickAndInsert(r + 1, c + 1);
       });
       tableGrid.appendChild(sq);
       squares.push(sq);
     }
   }
-  tablePicker.append(tableGrid, tableLabel);
+  tableGrid.addEventListener("keydown", (e) => {
+    const mv: Record<string, [number, number]> = { ArrowRight: [0, 1], ArrowLeft: [0, -1], ArrowDown: [1, 0], ArrowUp: [-1, 0] };
+    if (mv[e.key]) {
+      e.preventDefault();
+      highlight(Math.max(0, Math.min(GRID_ROWS - 1, Math.max(0, pickR) + mv[e.key]![0])), Math.max(0, Math.min(GRID_COLS - 1, Math.max(0, pickC) + mv[e.key]![1])));
+    } else if (e.key === "Enter" || e.key === " ") {
+      e.preventDefault();
+      if (pickR >= 0) pickAndInsert(pickR + 1, pickC + 1);
+    }
+  });
+  tablePicker.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); tablePicker.hidden = true; restoreSel(); getActiveEl().focus(); }
+  });
+  // Any size: rows and columns fields, then Insert.
+  const sizeRow = document.createElement("div");
+  sizeRow.className = "docxedit-table-size";
+  const numIn = (key: string): [HTMLLabelElement, HTMLInputElement] => {
+    const lab = document.createElement("label");
+    lab.className = "docxedit-dialog-num";
+    const i = document.createElement("input");
+    i.type = "number";
+    i.min = "1";
+    i.max = "63";
+    i.value = "2";
+    lab.append(document.createTextNode(t(key)), i);
+    return [lab, i];
+  };
+  const [colsLab, colsIn] = numIn("tableColumns");
+  const [rowsLab, rowsIn] = numIn("tableRows");
+  const tableInsertBtn = document.createElement("button");
+  tableInsertBtn.type = "button";
+  tableInsertBtn.className = "docxedit-menu-item docxedit-dialog-primary";
+  tableInsertBtn.textContent = t("insert");
+  tableInsertBtn.addEventListener("mousedown", (e) => e.preventDefault());
+  tableInsertBtn.addEventListener("click", (e) => { e.stopPropagation(); pickAndInsert(parseInt(rowsIn.value, 10) || 1, parseInt(colsIn.value, 10) || 1); });
+  for (const i of [rowsIn, colsIn]) i.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); tableInsertBtn.click(); } });
+  sizeRow.append(colsLab, rowsLab, tableInsertBtn);
+  tablePicker.append(tableGrid, tableLabel, sizeRow);
   const tableBtn = iconBtn(tableIcon, t("insertTable"), () => {});
   tableBtn.addEventListener("click", (e) => {
     e.stopPropagation();
@@ -769,7 +1411,7 @@ export function setupToolbar(deps: ToolbarDeps) {
     tablePicker.style.left = `${r.left - wr.left}px`;
     tablePicker.style.top = `${r.bottom - wr.top + 2}px`;
     tablePicker.hidden = !tablePicker.hidden;
-    if (!tablePicker.hidden) highlight(-1, -1);
+    if (!tablePicker.hidden) { captureSel(); highlight(-1, -1); if (e.detail === 0) tableGrid.focus(); }
   });
 
   // --- Insert field: page number / count / table of contents (docx fields) ---------------
@@ -1053,6 +1695,26 @@ export function setupToolbar(deps: ToolbarDeps) {
   });
   startRow.append(startLabel, startIn);
   listMenu.appendChild(startRow);
+  // Define a new bullet (any symbol) or number format (its label, %1 = the number).
+  const defHead = document.createElement("div");
+  defHead.className = "docxedit-list-head";
+  defHead.textContent = t("listDefine");
+  const defRow = document.createElement("div");
+  defRow.className = "docxedit-list-start";
+  const defFmt = document.createElement("select");
+  defFmt.setAttribute("aria-label", t("listDefineFormat"));
+  for (const [v, label] of [["bullet", t("listBullets")], ["decimal", "1, 2, 3"], ["lowerLetter", "a, b, c"], ["upperLetter", "A, B, C"], ["lowerRoman", "i, ii, iii"], ["upperRoman", "I, II, III"]]) defFmt.add(new Option(label, v));
+  const defText = document.createElement("input");
+  defText.type = "text";
+  defText.size = 5;
+  defText.value = "★";
+  defText.setAttribute("aria-label", t("listDefineText"));
+  defFmt.addEventListener("change", () => { defText.value = defFmt.value === "bullet" ? "★" : "%1)"; });
+  const applyDef = () => { pickStyle(customPreset(defFmt.value as LvlFmt, defText.value)); closeListMenu(true); };
+  defText.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); applyDef(); } });
+  const defOk = menuItem(t("apply"), applyDef);
+  defRow.append(defFmt, defText, defOk);
+  listMenu.append(defHead, defRow);
   listMenu.addEventListener("keydown", (e) => {
     if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); closeListMenu(true); }
   });
@@ -1092,8 +1754,7 @@ export function setupToolbar(deps: ToolbarDeps) {
       const fam = firstFontFamily(cs.fontFamily);
       fontPicker.set(fam && fontPicker.has(fam) ? fam : "");
       const hp = fontSizeToHalfPt(cs.fontSize);
-      const pt = hp ? String(Math.round(hp / 2)) : "";
-      sizeSel.value = SIZES.includes(pt) ? pt : "";
+      if (document.activeElement !== sizeSel) sizeSel.value = hp ? String(hp / 2) : "";
     }
     styles?.syncStyleState(el); // paragraph + character style dropdowns
     const lh = (el.closest(BLOCK_SEL) as HTMLElement | null)?.style.lineHeight ?? "";
@@ -1101,7 +1762,7 @@ export function setupToolbar(deps: ToolbarDeps) {
     const setOn = (b: HTMLElement | null, on: boolean) => b?.classList.toggle("is-on", on);
     setOn(boldBtn, queryState("bold"));
     setOn(italicBtn, queryState("italic"));
-    setOn(underlineBtn, queryState("underline"));
+    setOn(underlineBtn, queryState("underline") && !insUnderlineOnly(el));
     setOn(strikeBtn, queryState("strikeThrough"));
     setOn(supBtn, queryState("superscript"));
     setOn(subBtn, queryState("subscript"));
@@ -1111,6 +1772,15 @@ export function setupToolbar(deps: ToolbarDeps) {
     setOn(alignCenterBtn, queryState("justifyCenter"));
     setOn(alignRightBtn, queryState("justifyRight"));
     setOn(alignJustifyBtn, queryState("justifyFull"));
+  };
+  // A tracked insertion is drawn underlined: that alone is not underline formatting.
+  const insUnderlineOnly = (el: HTMLElement): boolean => {
+    if (!el.closest(".docx-ins")) return false;
+    for (let a: HTMLElement | null = el; a && inEditingHost(a); a = a.parentElement) {
+      if (a.classList.contains("docx-ins")) continue;
+      if (a.tagName === "U" || a.hasAttribute("data-rdoc-u") || /underline/.test(a.style.textDecoration || a.style.textDecorationLine || "")) return false;
+    }
+    return true;
   };
   // Coalesce bursts of selectionchange (e.g. during a drag-select) with a short timer.
   // setTimeout (not rAF) so it still fires when the tab is in the background.
@@ -1254,7 +1924,7 @@ export function setupToolbar(deps: ToolbarDeps) {
       ]],
       [t("insMedia"), [
         caps.images && [imgIcon, t("insPicture"), insertImage],
-        caps.tables && [tableIcon, t("insTable"), () => { openBelow(tablePicker); highlight(-1, -1); }],
+        caps.tables && [tableIcon, t("insTable"), () => { openBelow(tablePicker); highlight(-1, -1); tableGrid.focus({ preventScroll: true }); }],
         insertChart && [I.chart, t("insChart"), () => { restoreSel(); insertChart(); }],
         equation && [equationIcon, t("insEquation"), () => equation.openDialog()],
         insertShape && shapeTextBox && [I.textbox, t("insTextBox"), () => insertShape("textbox")],
@@ -1345,7 +2015,7 @@ export function setupToolbar(deps: ToolbarDeps) {
 
   // Two clusters collapse into a single dropdown button when the toolbar runs out of room:
   // the character-formatting controls ("style"), and the insert controls.
-  const styleSrc: (HTMLElement | null)[] = [boldBtn, italicBtn, underlineBtn, strikeBtn, supBtn, subBtn, smallCapsBtn, allCapsBtn, clearBtn, caps.textColor ? colorInput : null, caps.textColor ? bgWrap : null, caps.fontControls ? fontSel : null, caps.fontControls ? sizeSel : null];
+  const styleSrc: (HTMLElement | null)[] = [boldBtn, italicBtn, underlineBtn, strikeBtn, supBtn, subBtn, smallCapsBtn, allCapsBtn, textBtn, painterBtn, clearBtn, caps.textColor ? colorInput : null, caps.textColor ? bgWrap : null, caps.fontControls ? fontSel : null, caps.fontControls ? sizeSel : null];
   const styleControls = styleSrc.filter((n): n is HTMLElement => n != null);
   // A collapsible cluster: a slot that holds the controls inline or a group button + a popover.
   const makeGroup = (controls: HTMLElement[], svg: string, title: string) => {
@@ -1388,6 +2058,7 @@ export function setupToolbar(deps: ToolbarDeps) {
   const items: (Node | null)[] = [
     iconBtn(undoIcon, withSc(t("undo"), "Z"), undo),
     iconBtn(redoIcon, withSc(t("redo"), "Y"), redo),
+    clipBtn,
     sep(),
     styleGroup.has ? styleGroup.slot : null,
     styleGroup.has ? sep() : null,
@@ -1408,8 +2079,7 @@ export function setupToolbar(deps: ToolbarDeps) {
     insert.btn,
     caps.trackChanges ? sep() : null,
     caps.trackChanges ? suggestBtn : null,
-    caps.trackChanges ? acceptAllBtn : null,
-    caps.trackChanges ? rejectAllBtn : null,
+    reviewBtn,
   ];
   // Overflow menu: anything that still does not fit after the groups collapse moves into a "…"
   // popover so nothing is lost on very narrow widths.
@@ -1439,10 +2109,18 @@ export function setupToolbar(deps: ToolbarDeps) {
     if (!shapesMenu.hidden && !shapesMenu.contains(e.target as Node) && !shapesBtn?.contains(e.target as Node)) shapesMenu.hidden = true;
     if (!listMenu.hidden && !listMenu.contains(e.target as Node) && !listNumBtn.contains(e.target as Node)) closeListMenu();
     if (!borderMenu.hidden && !borderMenu.contains(e.target as Node) && !borderBtn.contains(e.target as Node)) borderMenu.hidden = true;
+    if (!paraPop.el.hidden && !paraPop.el.contains(e.target as Node)) paraPop.close();
+    if (!textPop.el.hidden && !textPop.el.contains(e.target as Node) && !textBtn.contains(e.target as Node)) textPop.close();
+    if (!clipMenu.hidden && !clipMenu.contains(e.target as Node) && !clipBtn.contains(e.target as Node)) { clipMenu.hidden = true; clipBtn.setAttribute("aria-expanded", "false"); }
   };
   document.addEventListener("click", closeOverflow);
   toolbar.append(...toolbarItems, moreBtn);
-  wrap.append(overflow, styleGroup.menu, insert.menu, tablePicker, lineSpacingMenu, fieldsMenu, shapesMenu, listMenu, borderMenu);
+  wrap.append(sizeList, clipMenu, overflow, styleGroup.menu, insert.menu, tablePicker, lineSpacingMenu, fieldsMenu, shapesMenu, listMenu, borderMenu);
+  // Any toolbar menu open: the contextual bars (table, picture, header/footer...) step aside (CSS).
+  const tbMenus = [clipMenu, overflow, styleGroup.menu, insert.menu, tablePicker, lineSpacingMenu, fieldsMenu, shapesMenu, listMenu, borderMenu, paraPop.el, textPop.el];
+  const syncMenuOpen = (): void => { wrap.classList.toggle("rdoc-tbmenu-open", tbMenus.some((m) => !m.hidden)); };
+  const menuObserver = new MutationObserver(syncMenuOpen);
+  for (const m of tbMenus) menuObserver.observe(m, { attributes: true, attributeFilter: ["hidden"] });
 
   const fits = () => toolbar.scrollWidth <= toolbar.clientWidth + 1;
   // The editor's own print button. A host usually has one of its own, and on a phone the second
@@ -1457,8 +2135,10 @@ export function setupToolbar(deps: ToolbarDeps) {
     for (const it of toolbarItems) toolbar.insertBefore(it, moreBtn); // pull everything back in
     moreBtn.style.display = "none";
     styleGroup.expand();
-    if (print && narrow?.matches) {
-      overflow.appendChild(print);
+    if (narrow?.matches) {
+      // A phone has its own print and clipboard: these two wait in "⋯".
+      if (print) overflow.appendChild(print);
+      overflow.appendChild(clipBtn);
       moreBtn.style.display = "";
     }
     if (fits()) return;
@@ -1482,23 +2162,118 @@ export function setupToolbar(deps: ToolbarDeps) {
   // The floating formatting bar and the keyboard shortcuts each live in a sibling module.
   const floatBar = setupFloatBar({ wrap, regions, inEditingHost, getActiveEl, beginFormatChange, exec, queryState, withSc, vertical });
   // On touch, the selection gets its own bar; "more" opens the formatting controls.
-  const touchBar = setupTouchBar({ wrap, inEditingHost, getActiveEl, beginFormatChange, exec, queryState, insertLink, openMore: () => {
+  // Deferred: the tap that asked for it still has to reach the document click handler, which would close it.
+  const touchBar = setupTouchBar({ wrap, inEditingHost, getActiveEl, beginFormatChange, exec, queryState, insertLink, clearFormatting: clearAllFormatting, openMore: () => setTimeout(() => {
+    if (overflow.contains(styleGroup.slot) || overflow.contains(boldBtn)) { overflow.style.top = `${toolbar.offsetHeight}px`; overflow.hidden = false; }
     if (styleGroup.slot.contains(styleGroup.btn)) { if (styleGroup.menu.hidden) styleGroup.btn.click(); styleGroup.menu.querySelector<HTMLElement>("button")?.focus(); }
-    else if (overflow.contains(boldBtn)) { overflow.hidden = false; boldBtn.focus(); }
     else boldBtn.focus();
-  } });
+  }, 0) });
   const shortcuts = setupShortcuts({ wrap, inEditingHost, caps, getActiveEl, exec, beginFormatChange, styleSel, selectedBlocks, mark, syncToolbarState, insertLink, insertFurigana, insertSectionBreak, listIndent: (li, dir) => {
     const sel = window.getSelection();
     const r = sel && sel.rangeCount ? sel.getRangeAt(0).cloneRange() : null;
     if (dir === 1) indentLi(li); else outdentLi(li);
     if (r && sel) { sel.removeAllRanges(); sel.addRange(r); } // moving the item drops the caret
     labelStyledLists(getActiveEl());
+  }, more: {
+    clearChar: clearCharFormatting,
+    lineHeight: setLineHeight,
+    pageBreak: caps.pageBreak ? insertPageBreak : null,
+    paragraphStyle: (v) => styles?.applyParagraphStyle(v),
+    textOptions: () => textPop.open(textBtn),
+    changeCase: () => changeCase("cycle"),
+    repeat: () => lastAction?.(),
+    toggleTrack: caps.trackChanges ? () => suggestBtn.click() : null,
+    save: options.onSave,
   } });
 
+  // Keyboard: the main toolbar is one Tab stop (arrows move along it, Home / End jump), Alt+F10
+  // from the document reaches it when no contextual bar claims the key, Escape goes back.
+  const rovingCands = (): HTMLElement[] =>
+    Array.from(toolbar.querySelectorAll<HTMLElement>("button, select, input")).filter((el) => !(el as HTMLButtonElement).disabled && !el.closest("[hidden]") && el.style.display !== "none");
+  // Computed style only when the keyboard moves: it is costly on every toolbar change.
+  const rovingItems = (): HTMLElement[] => rovingCands().filter((el) => getComputedStyle(el).display !== "none");
+  let rovingCur: HTMLElement | null = null;
+  const applyRoving = (): void => {
+    const items = rovingCands();
+    if (!rovingCur || !items.includes(rovingCur)) rovingCur = items[0] ?? null;
+    for (const el of Array.from(toolbar.querySelectorAll<HTMLElement>("button, select, input"))) el.tabIndex = el === rovingCur ? 0 : -1;
+    // Controls pocketed in "⋯" or the Formatting group are ordinary Tab stops there.
+    for (const m of [overflow, styleGroup.menu]) for (const el of Array.from(m.querySelectorAll<HTMLElement>("button, select, input"))) el.removeAttribute("tabindex");
+  };
+  toolbar.addEventListener("focusin", (e) => {
+    const el = e.target as HTMLElement;
+    if (toolbar.contains(el) && el !== rovingCur) { rovingCur = el; applyRoving(); }
+  });
+  let backToDoc: Range | null = null;
+  toolbar.addEventListener("keydown", (e) => {
+    const el = e.target as HTMLElement;
+    const textual = el.tagName === "SELECT" || (el.tagName === "INPUT" && (el as HTMLInputElement).type !== "color");
+    if (e.key === "Escape" && backToDoc) {
+      e.preventDefault();
+      getActiveEl().focus({ preventScroll: true });
+      const sel = window.getSelection();
+      sel?.removeAllRanges();
+      sel?.addRange(backToDoc);
+      backToDoc = null;
+      return;
+    }
+    if (textual || !["ArrowRight", "ArrowLeft", "Home", "End"].includes(e.key)) return;
+    const items = rovingItems();
+    const i = items.indexOf(el);
+    if (i < 0) return;
+    e.preventDefault();
+    const n = e.key === "Home" ? 0 : e.key === "End" ? items.length - 1 : (i + (e.key === "ArrowRight" ? 1 : items.length - 1)) % items.length;
+    items[n]?.focus();
+  });
+  const onAltF10 = (e: KeyboardEvent): void => {
+    if (e.key !== "F10" || !e.altKey || e.ctrlKey || e.metaKey || e.defaultPrevented) return;
+    if (!wrap.contains(e.target as Node) || !inEditingHost(e.target as HTMLElement)) return;
+    const act = document.activeElement as HTMLElement | null;
+    if (act && act !== document.body && !inEditingHost(act)) return; // another bar already took focus
+    e.preventDefault();
+    const sel = window.getSelection();
+    backToDoc = sel && sel.rangeCount ? sel.getRangeAt(0).cloneRange() : null;
+    const items = rovingItems();
+    if (!rovingCur || !items.includes(rovingCur)) rovingCur = items[0] ?? null;
+    applyRoving();
+    rovingCur?.focus();
+  };
+  document.addEventListener("keydown", onAltF10); // after the table / header bars had their turn
+  // The small menus: opened from the keyboard, focus goes in; arrows move, Escape closes.
+  const menuKeys = (menu: HTMLElement, opener: HTMLElement): void => {
+    opener.setAttribute("aria-haspopup", "true");
+    opener.addEventListener("click", (e) => {
+      opener.setAttribute("aria-expanded", String(!menu.hidden));
+      if (!menu.hidden && e.detail === 0) setTimeout(() => menu.querySelector<HTMLElement>("button, input, select, [tabindex]")?.focus(), 0);
+    });
+    menu.addEventListener("keydown", (e) => {
+      const items = Array.from(menu.querySelectorAll<HTMLElement>("button, input, select")).filter((x) => !x.closest("[hidden]"));
+      const i = items.indexOf(document.activeElement as HTMLElement);
+      if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); menu.hidden = true; opener.setAttribute("aria-expanded", "false"); opener.focus(); }
+      else if ((e.key === "ArrowDown" || e.key === "ArrowUp") && (document.activeElement as HTMLElement)?.tagName === "BUTTON") {
+        e.preventDefault();
+        items[(i + (e.key === "ArrowDown" ? 1 : items.length - 1)) % items.length]?.focus();
+      }
+    });
+  };
+  menuKeys(lineSpacingMenu, lineSpacingBtn);
+  menuKeys(borderMenu, borderBtn);
+  menuKeys(fieldsMenu, fieldsBtn);
+  if (shapesBtn) menuKeys(shapesMenu, shapesBtn);
+  const rovingObserver = new MutationObserver(() => applyRoving());
+  rovingObserver.observe(toolbar, { childList: true, subtree: true });
+  applyRoving();
+
   const teardown = () => {
+    rovingObserver.disconnect();
+    document.removeEventListener("keydown", onAltF10);
     toolbarObserver.disconnect();
+    menuObserver.disconnect();
+    styles?.teardown();
     narrow?.removeEventListener("change", layoutToolbar);
     document.removeEventListener("click", closeOverflow);
+    for (const r of regions) r.removeEventListener("pointerup", onPaintUp);
+    wrap.removeEventListener("keydown", onPaintKey);
     document.removeEventListener("selectionchange", scheduleSync);
     floatBar.teardown();
     touchBar.teardown();
