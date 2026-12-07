@@ -193,7 +193,7 @@ export function setupComments(deps: CommentsDeps) {
   const setActiveComment = (threadId: string | null) => {
     for (const c of Array.from(cmtPanel.children)) c.classList.toggle("active", (c as HTMLElement).dataset.commentId === threadId);
     const members = threadId ? threadMembers.get(threadId) ?? [threadId] : [];
-    for (const r of Array.from(wrap.querySelectorAll(".docx-comment"))) {
+    for (const r of Array.from(wrap.querySelectorAll(".docx-comment, .docx-comment-ref"))) {
       const el = r as HTMLElement;
       el.classList.toggle("active", members.includes(el.getAttribute("data-comment-id") ?? ""));
     }
@@ -214,6 +214,19 @@ export function setupComments(deps: CommentsDeps) {
         marks[0]!.scrollIntoView({ block: "center", behavior: "smooth" });
       }
     }
+  };
+
+  // The resolve button reads "Reopen" on a resolved thread; one observer keeps it in step with
+  // the class, whoever sets it (the button, a peer, an undo).
+  const labelResolve = (card: HTMLElement, b: HTMLElement) => {
+    const sync = () => {
+      const done = card.classList.contains("resolved");
+      b.textContent = done ? "↺" : "✓";
+      b.title = t(done ? "reopenComment" : "resolve");
+      b.setAttribute("aria-label", b.title);
+    };
+    sync();
+    new MutationObserver(sync).observe(card, { attributes: true, attributeFilter: ["class"] });
   };
 
   const actionBtn = (label: string, title: string, fn: (e: Event) => void): HTMLElement => {
@@ -295,16 +308,18 @@ export function setupComments(deps: CommentsDeps) {
 
     const actions = document.createElement("div");
     actions.className = "docxedit-cmt-actions";
+    const resolveBtn = actionBtn("✓", t("resolve"), (e) => {
+      e.stopPropagation();
+      const resolved = !card.classList.contains("resolved");
+      card.classList.toggle("resolved", resolved);
+      pendingDone.set(card.dataset.paraId || "", resolved);
+      if (resolved) setActiveComment(null);
+      mark();
+      positionCards();
+    });
+    labelResolve(card, resolveBtn);
     actions.append(
-      actionBtn("✓", t("resolve"), (e) => {
-        e.stopPropagation();
-        const resolved = !card.classList.contains("resolved");
-        card.classList.toggle("resolved", resolved);
-        pendingDone.set(card.dataset.paraId || "", resolved);
-        if (resolved) setActiveComment(null);
-        mark();
-        positionCards();
-      }),
+      resolveBtn,
       actionBtn("✕", t("deleteComment"), (e) => {
         e.stopPropagation();
         const members = threadMembers.get(thread.id) ?? [thread.id];
@@ -326,6 +341,9 @@ export function setupComments(deps: CommentsDeps) {
       }),
     );
     card.appendChild(actions);
+    // A comment on a point has no highlight: show its reference as a marker instead.
+    if (!wrap.querySelector(`.docx-comment[data-comment-id="${CSS.escape(thread.id)}"]`))
+      wrap.querySelectorAll(`.docx-comment-ref[data-comment-id="${CSS.escape(thread.id)}"]`).forEach((r) => r.classList.add("docx-comment-point"));
 
     card.appendChild(buildItem(thread, false));
     for (const reply of thread.replies) card.appendChild(buildItem(reply, true));
@@ -525,5 +543,28 @@ export function setupComments(deps: CommentsDeps) {
     return touched;
   };
 
-  return { addThreadCard, positionCards, setActiveComment, allocId, freshParaId, getEdits, editEntries, mergeEdits };
+  /**
+   * The panel's undoable state (which threads exist, which are resolved, what is pending for
+   * the save), with a closure that puts it back. Removed cards are kept alive by the closure.
+   */
+  const snapshot = (): { sig: string; restore: () => void } => {
+    const cards = Array.from(cmtPanel.children) as HTMLElement[];
+    const resolved = cards.map((c) => c.classList.contains("resolved"));
+    const done = [...pendingDone];
+    const deleted = [...deletedComments];
+    return {
+      sig: JSON.stringify([cards.map((c, i) => `${c.dataset.commentId}${resolved[i] ? "+" : ""}`), done, deleted]),
+      restore: () => {
+        cmtPanel.replaceChildren(...cards);
+        cards.forEach((c, i) => c.classList.toggle("resolved", resolved[i]));
+        pendingDone.clear();
+        for (const [k, v] of done) pendingDone.set(k, v);
+        deletedComments.length = 0;
+        deletedComments.push(...deleted);
+        positionCards();
+      },
+    };
+  };
+
+  return { addThreadCard, positionCards, setActiveComment, allocId, freshParaId, getEdits, editEntries, mergeEdits, snapshot };
 }

@@ -1,10 +1,11 @@
 // Track-changes (suggestion mode): intercepts editing so typing/deleting in suggest mode
 // produces ins/del marks and paragraph-mark and rPr-change records, plus accept/reject
-// (per change via a click popover, or all at once) and the toolbar buttons. Extracted from
+// (per change via a popover, or from the Review menu) and the toolbar buttons. Extracted from
 // the engine; the toolbar button factories and the active-region getter come in as deps.
 import { t } from "../i18n";
 import { toHex6, fontSizeToHalfPt, firstFontFamily } from "../util";
-import type { EditorOptions } from "../types";
+import type { Capabilities, EditorOptions } from "../types";
+import { setupReview } from "./review";
 
 export interface TrackChangesDeps {
   doc: HTMLElement;
@@ -16,10 +17,12 @@ export interface TrackChangesDeps {
   getActiveEl: () => HTMLElement;
   iconBtn: (svg: string, title: string, fn: () => void) => HTMLElement;
   btn: (label: string, title: string, fn: () => void, cls?: string) => HTMLElement;
+  caps: Capabilities;
+  setActiveComment: (threadId: string | null) => void;
 }
 
 export function setupTrackChanges(deps: TrackChangesDeps) {
-  const { doc, wrap, regions, options, mark, positionCards, getActiveEl, iconBtn, btn } = deps;
+  const { doc, wrap, regions, options, mark, positionCards, getActiveEl, iconBtn, btn, caps, setActiveComment } = deps;
 
   // --- Suggestion mode (track changes) ---------------------------------------
   let suggesting = false;
@@ -214,20 +217,33 @@ export function setupTrackChanges(deps: TrackChangesDeps) {
     el.removeAttribute("data-rev-date");
     el.classList.remove("docx-para-ins", "docx-para-del");
   };
-  const resolveChange = (el: Element, accept: boolean) => {
+  // The other half of a tracked move (a moveFrom deletion and its moveTo insertion), so both
+  // sides resolve together; paired by author, date and text since the HTML keeps no move name.
+  const partnerOf = (el: Element): Element | null => {
+    const kind = el.getAttribute("data-docx-move");
+    if (!kind) return null;
+    const want = kind === "moveFrom" ? "moveTo" : "moveFrom";
+    const au = el.getAttribute("data-author") ?? "", dt = el.getAttribute("data-date") ?? "", tx = el.textContent ?? "";
+    const cands = Array.from(wrap.querySelectorAll(`[data-docx-move="${want}"]`)).filter(
+      (c) => (c.getAttribute("data-author") ?? "") === au && (c.getAttribute("data-date") ?? "") === dt,
+    );
+    return cands.find((c) => c.textContent === tx) ?? (cands.length === 1 ? cands[0]! : null);
+  };
+  const resolveOne = (el: Element, accept: boolean) => {
     if (el.classList.contains("docx-rpr-change")) {
       // formatting change: accept keeps the new look; reject restores the old props
-      if (accept) unwrap(el);
+      let old: Record<string, unknown> = {};
+      try {
+        old = JSON.parse(el.getAttribute("data-old") || "{}");
+      } catch {
+        /* keep default */
+      }
+      const style = fmtToStyle(old);
+      // No recorded old formatting (odt keeps none): rejecting can only drop the mark.
+      if (accept || !style) unwrap(el);
       else {
-        let old: Record<string, unknown> = {};
-        try {
-          old = JSON.parse(el.getAttribute("data-old") || "{}");
-        } catch {
-          /* keep default */
-        }
         const span = document.createElement("span");
-        const style = fmtToStyle(old);
-        if (style) span.setAttribute("style", style);
+        span.setAttribute("style", style);
         span.textContent = el.textContent;
         el.replaceWith(span);
       }
@@ -241,40 +257,145 @@ export function setupTrackChanges(deps: TrackChangesDeps) {
       if (accept ? isDel : !isDel) el.remove();
       else unwrap(el);
     }
+  };
+  const resolveChange = (el: Element, accept: boolean) => {
+    const partner = partnerOf(el);
+    resolveOne(el, accept);
+    if (partner?.isConnected) resolveOne(partner, accept);
     mark();
     positionCards();
   };
-  const resolveAll = (accept: boolean) => {
-    for (const el of Array.from(wrap.querySelectorAll(".docx-ins, .docx-del, .docx-rpr-change, [data-rev-para]"))) resolveChange(el, accept);
+  const CHANGE_SEL = ".docx-ins, .docx-del, .docx-rpr-change, [data-rev-para]";
+  const resolveAll = (accept: boolean, author?: string) => {
+    for (const el of Array.from(wrap.querySelectorAll(CHANGE_SEL))) {
+      if (!el.isConnected) continue; // a move partner already resolved
+      if (author != null && changeAuthor(el) !== author) continue;
+      const partner = partnerOf(el);
+      resolveOne(el, accept);
+      if (partner?.isConnected) resolveOne(partner, accept);
+    }
+    mark();
+    positionCards();
+  };
+  const changeAuthor = (el: Element): string => el.getAttribute("data-author") ?? el.getAttribute("data-rev-author") ?? "";
+  const changeDate = (el: Element): string => el.getAttribute("data-date") ?? el.getAttribute("data-rev-date") ?? "";
+  const changeKind = (el: Element): string => {
+    if (el.hasAttribute("data-docx-move")) return t("changeMoved");
+    if (el.classList.contains("docx-rpr-change")) return t("changeFormat");
+    if (el.hasAttribute("data-rev-para")) return t("changePara");
+    return t(el.classList.contains("docx-del") ? "changeDeleted" : "changeInserted");
+  };
+  // The changes a reader steps through: the body and the notes, in document order (bands are
+  // shown as per-page copies, so they are left to the click popover).
+  const changeList = (): HTMLElement[] => {
+    const roots = [doc, ...Array.from(wrap.querySelectorAll<HTMLElement>(".docxedit-note"))];
+    const out: HTMLElement[] = [];
+    for (const r of roots) for (const el of Array.from(r.querySelectorAll<HTMLElement>(CHANGE_SEL))) {
+      // the inner half of a nested pair is reached through its outer change
+      if (el.parentElement?.closest(CHANGE_SEL) && r.contains(el.parentElement.closest(CHANGE_SEL))) continue;
+      out.push(el);
+    }
+    return out;
   };
 
-  // Accept/reject popover when a tracked change is clicked.
-  wrap.addEventListener("click", (e) => {
-    if ((e.target as HTMLElement).closest?.(".docxedit-change-pop")) return;
-    document.querySelector(".docxedit-change-pop")?.remove();
-    const ch = (e.target as HTMLElement).closest?.(".docx-ins, .docx-del, .docx-rpr-change") as HTMLElement | null;
-    if (!ch) return;
+  // Accept/reject popover on a tracked change: who and when, then the two actions. Opened by a
+  // click or by stepping to a change from the Review menu (which also focuses Accept).
+  let current: HTMLElement | null = null;
+  const closePop = () => document.querySelector(".docxedit-change-pop")?.remove();
+  const openPop = (ch: HTMLElement, focus: boolean) => {
+    closePop();
+    current = ch;
     const pop = document.createElement("div");
     pop.className = "docxedit-change-pop";
+    pop.setAttribute("role", "dialog");
+    pop.setAttribute("aria-label", changeKind(ch));
+    const info = document.createElement("div");
+    info.className = "docxedit-change-info";
+    const who = changeAuthor(ch), when = changeDate(ch);
+    info.textContent = [changeKind(ch), who, when ? when.slice(0, 10) : ""].filter(Boolean).join(" · ");
+    const row = document.createElement("div");
+    row.className = "docxedit-change-row";
     const mk = (label: string, title: string, accept: boolean) => {
       const b = document.createElement("button");
       b.type = "button";
       b.textContent = label;
       b.title = title;
+      b.setAttribute("aria-label", title);
       b.addEventListener("click", (ev) => {
         ev.stopPropagation();
         resolveChange(ch, accept);
         pop.remove();
+        current = null;
+        getActiveEl().focus();
       });
       return b;
     };
-    pop.append(mk("✓", t("accept"), true), mk("✕", t("reject"), false));
+    const acc = mk("✓", t("accept"), true);
+    row.append(acc, mk("✕", t("reject"), false));
+    pop.append(info, row);
+    pop.addEventListener("keydown", (ev) => {
+      if (ev.key === "Escape") {
+        ev.preventDefault();
+        pop.remove();
+        getActiveEl().focus();
+      }
+    });
     wrap.appendChild(pop);
     const cr = ch.getBoundingClientRect();
     const wr = wrap.getBoundingClientRect();
-    pop.style.left = `${Math.min(cr.left - wr.left, wrap.clientWidth - 80)}px`;
+    pop.style.left = `${Math.max(4, Math.min(cr.left - wr.left, wrap.clientWidth - pop.offsetWidth - 4))}px`;
     pop.style.top = `${cr.bottom - wr.top + 3}px`;
+    if (focus) acc.focus();
+  };
+  wrap.addEventListener("click", (e) => {
+    if ((e.target as HTMLElement).closest?.(".docxedit-change-pop")) return;
+    closePop();
+    const ch = (e.target as HTMLElement).closest?.(".docx-ins, .docx-del, .docx-rpr-change") as HTMLElement | null;
+    if (ch) openPop(ch, false);
   });
+  // The change under the caret, else the one last stepped to.
+  const changeAtCaret = (): HTMLElement | null => {
+    const sel = window.getSelection();
+    const n = sel && sel.rangeCount ? sel.getRangeAt(0).startContainer : null;
+    const el = n ? (n.nodeType === 3 ? n.parentElement : (n as Element)) : null;
+    const hit = el?.closest?.(CHANGE_SEL) as HTMLElement | null;
+    if (hit && wrap.contains(hit)) return hit;
+    return current?.isConnected ? current : null;
+  };
+  // Step to the previous/next change from the caret (wrapping), select it and open its popover.
+  const stepChange = (dir: 1 | -1): boolean => {
+    const list = changeList();
+    if (!list.length) return false;
+    const at = changeAtCaret();
+    let idx: number;
+    if (at && list.includes(at)) idx = (list.indexOf(at) + dir + list.length) % list.length;
+    else {
+      const sel = window.getSelection();
+      const r = sel && sel.rangeCount ? sel.getRangeAt(0) : null;
+      const after = r ? list.findIndex((el) => r.comparePoint(el, 0) > 0) : -1;
+      idx = dir === 1 ? (after < 0 ? 0 : after) : (after < 0 ? list.length - 1 : (after - 1 + list.length) % list.length);
+    }
+    const ch = list[idx]!;
+    ch.scrollIntoView?.({ block: "center", behavior: "smooth" });
+    const sel = window.getSelection();
+    const range = document.createRange();
+    range.selectNodeContents(ch);
+    // On touch a selection raises the touch bar over the popover: a caret at the change instead.
+    if (typeof window.matchMedia === "function" && window.matchMedia("(pointer: coarse)").matches) range.collapse(true);
+    sel?.removeAllRanges();
+    sel?.addRange(range);
+    openPop(ch, true);
+    return true;
+  };
+  const resolveCurrent = (accept: boolean): boolean => {
+    const ch = changeAtCaret();
+    if (!ch) return false;
+    closePop();
+    current = null;
+    resolveChange(ch, accept);
+    return true;
+  };
+  const authors = (): string[] => [...new Set(Array.from(wrap.querySelectorAll(CHANGE_SEL)).map(changeAuthor))].sort();
 
   const suggestIcon =
     '<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" aria-hidden="true">' +
@@ -282,19 +403,26 @@ export function setupTrackChanges(deps: TrackChangesDeps) {
   const suggestBtn = iconBtn(suggestIcon, t("suggesting"), () => {
     suggesting = !suggesting;
     suggestBtn.classList.toggle("is-on", suggesting);
+    suggestBtn.setAttribute("aria-pressed", String(suggesting));
     // Advertised on the wrap so other features (the paste pipeline) can stand down.
     if (suggesting) wrap.dataset.rdocSuggesting = "1";
     else delete wrap.dataset.rdocSuggesting;
     getActiveEl().focus();
   });
+  suggestBtn.setAttribute("aria-pressed", "false");
 
   const acceptAllBtn = btn("✓", t("acceptAll"), () => resolveAll(true));
   const rejectAllBtn = btn("✕", t("rejectAll"), () => resolveAll(false));
+  const review = setupReview({
+    wrap, doc, options, caps, iconBtn, positionCards, setActiveComment,
+    changes: caps.trackChanges ? { count: () => changeList().length, step: stepChange, resolveCurrent, resolveAll, authors } : null,
+  });
   const updateChangeButtons = () => {
     const has = !!doc.querySelector(".docx-ins, .docx-del");
     acceptAllBtn.style.display = has ? "" : "none";
     rejectAllBtn.style.display = has ? "" : "none";
+    review.update();
   };
 
-  return { beginFormatChange, suggestBtn, acceptAllBtn, rejectAllBtn, updateChangeButtons };
+  return { beginFormatChange, suggestBtn, acceptAllBtn, rejectAllBtn, reviewBtn: review.btn, updateChangeButtons };
 }

@@ -496,11 +496,42 @@ function makeRun(ctx: DocxCtx, text: string, f: Fmt, del = false, change?: RprCh
   const r = ctx.doc.createElementNS(W, "w:r");
   const rPr = buildRPr(ctx, f, change, rprStash);
   if (rPr) r.appendChild(rPr);
-  const t = ctx.doc.createElementNS(W, del ? "w:delText" : "w:t");
-  t.setAttribute("xml:space", "preserve");
-  t.textContent = text;
-  r.appendChild(t);
+  // Non-breaking and optional hyphens are run elements of their own, not characters.
+  for (const part of text.split(/([\u2011\u00AD])/)) {
+    if (!part) continue;
+    if (part === "\u2011" || part === "\u00AD") { r.appendChild(ctx.doc.createElementNS(W, part === "\u2011" ? "w:noBreakHyphen" : "w:softHyphen")); continue; }
+    const t = ctx.doc.createElementNS(W, del ? "w:delText" : "w:t");
+    t.setAttribute("xml:space", "preserve");
+    t.textContent = part;
+    r.appendChild(t);
+  }
   return r;
+}
+
+const REV_PARENTS = new Set(["w:ins", "w:del", "w:moveFrom", "w:moveTo"]);
+/** A field holding `result`: a w:fldSimple, or inside a tracked change (where fldSimple is not
+    allowed) the complex begin / instruction / separate / result / end runs. */
+function appendField(ctx: DocxCtx, parent: Element, instr: string, result: Element): void {
+  if (!REV_PARENTS.has(parent.tagName)) {
+    const fld = ctx.doc.createElementNS(W, "w:fldSimple");
+    fld.setAttributeNS(W, "w:instr", instr);
+    fld.appendChild(result);
+    parent.appendChild(fld);
+    return;
+  }
+  const del = parent.tagName === "w:del" || parent.tagName === "w:moveFrom";
+  const rPr = Array.from(result.children).find((c) => c.tagName === "w:rPr");
+  const run = (child: Element): Element => {
+    const r = ctx.doc.createElementNS(W, "w:r");
+    if (rPr) r.appendChild(rPr.cloneNode(true));
+    r.appendChild(child);
+    return r;
+  };
+  const fc = (type: string) => { const e = ctx.doc.createElementNS(W, "w:fldChar"); e.setAttributeNS(W, "w:fldCharType", type); return run(e); };
+  const it = ctx.doc.createElementNS(W, del ? "w:delInstrText" : "w:instrText");
+  it.setAttribute("xml:space", "preserve");
+  it.textContent = instr;
+  parent.append(fc("begin"), run(it), fc("separate"), result, fc("end"));
 }
 
 /** A run holding a manual page break (w:br w:type="page"). */
@@ -1012,11 +1043,9 @@ function appendInline(ctx: DocxCtx, node: Node, parent: Element, f: Fmt, del = f
     if (el.classList.contains("docx-field")) {
       const k = el.getAttribute("data-field") || "PAGE";
       const fmt = el.getAttribute("data-field-fmt");
-      const instr = k === "seq" ? ` SEQ ${el.getAttribute("data-seq") || "Figure"} \\* ARABIC ` : ` ${k} ${fmt ? `${fmt} ` : ""}`;
-      const fld = ctx.doc.createElementNS(W, "w:fldSimple");
-      fld.setAttributeNS(W, "w:instr", instr);
-      fld.appendChild(makeRun(ctx, el.textContent || "", f, del, change, stash4));
-      parent.appendChild(fld);
+      const asRead = el.getAttribute("data-field-instr"); // a legacy field keeps its instruction
+      const instr = asRead ? ` ${asRead} ` : k === "seq" ? ` SEQ ${el.getAttribute("data-seq") || "Figure"} \\* ARABIC ` : ` ${k} ${fmt ? `${fmt} ` : ""}`;
+      appendField(ctx, parent, instr, makeRun(ctx, el.textContent || "", f, del, change, stash4));
       continue;
     }
     // A chart: its run as read (its part rewritten when edited), or a new chart part.
@@ -1044,7 +1073,8 @@ function appendInline(ctx: DocxCtx, node: Node, parent: Element, f: Fmt, del = f
     }
     // Tracked changes: <ins>/<del> -> w:ins/w:del (del runs use w:delText).
     if ((tag === "ins" || tag === "del") && el.classList.contains(`docx-${tag}`)) {
-      const w = ctx.doc.createElementNS(W, tag === "del" ? "w:del" : "w:ins");
+      const move = el.getAttribute("data-docx-move"); // a moved range keeps its move markup
+      const w = ctx.doc.createElementNS(W, move === "moveFrom" || move === "moveTo" ? `w:${move}` : tag === "del" ? "w:del" : "w:ins");
       w.setAttributeNS(W, "w:id", String(ctx.nextRevId++));
       w.setAttributeNS(W, "w:author", el.getAttribute("data-author") || "Author");
       const d = el.getAttribute("data-date");
@@ -1086,9 +1116,20 @@ function appendInline(ctx: DocxCtx, node: Node, parent: Element, f: Fmt, del = f
       if (pb !== "auto") parent.appendChild(pageBreakRun(ctx));
       continue; // auto markers are display-only; Word recreates them
     }
+    // A wrapper (smart tag, custom XML, content control) refilled with its edited content.
+    const wrap = tag === "span" ? el.getAttribute("data-docx-wrap") : null;
+    const shell = wrap ? importPassthrough(ctx, wrap) : null;
+    if (shell) {
+      let target = shell;
+      if (shell.tagName === "w:sdt") { target = ctx.doc.createElementNS(W, "w:sdtContent"); shell.appendChild(target); }
+      appendInline(ctx, el, target, f, del, change, stash4);
+      parent.appendChild(shell);
+      continue;
+    }
     if (el.getAttribute("data-docx-tab")) {
       const r = ctx.doc.createElementNS(W, "w:r");
-      r.appendChild(ctx.doc.createElementNS(W, "w:tab"));
+      const ptab = el.getAttribute("data-docx-ptab"); // an alignment tab (header/footer) as read
+      r.appendChild((ptab && importPassthrough(ctx, ptab)) || ctx.doc.createElementNS(W, "w:tab"));
       parent.appendChild(r);
       continue;
     }
@@ -1146,20 +1187,12 @@ function appendInline(ctx: DocxCtx, node: Node, parent: Element, f: Fmt, del = f
       parent.appendChild(end);
       continue;
     }
-    if (tag === "a" && el.classList.contains("docx-xref")) {
+    if (el.classList.contains("docx-xref")) {
       // Cross-reference -> a REF / PAGEREF simple field; \p adds the above/below relative position.
       const xfmt = el.getAttribute("data-rdoc-xref-fmt");
       const kind = xfmt === "page" ? "PAGEREF" : "REF";
       const sw = xfmt === "direction" ? "\\p " : "";
-      const fld = ctx.doc.createElementNS(W, "w:fldSimple");
-      fld.setAttributeNS(W, "w:instr", ` ${kind} ${el.getAttribute("data-rdoc-xref") || ""} ${sw}\\h `);
-      const run = ctx.doc.createElementNS(W, "w:r");
-      const t = ctx.doc.createElementNS(W, "w:t");
-      t.setAttribute("xml:space", "preserve");
-      t.textContent = el.textContent ?? "";
-      run.appendChild(t);
-      fld.appendChild(run);
-      parent.appendChild(fld);
+      appendField(ctx, parent, ` ${kind} ${el.getAttribute("data-rdoc-xref") || ""} ${sw}\\h `, makeRun(ctx, el.textContent ?? "", FMT0, del));
       continue;
     }
     if (tag === "a") {
@@ -1254,7 +1287,8 @@ function makeParagraph(ctx: DocxCtx, src: HTMLElement, opts: { heading?: number;
   const shadeHex = toHex6(src.style.backgroundColor); // paragraph shading -> w:shd
   const borders = blockBorders(src); // paragraph borders -> w:pBdr
   const pprStash = src.getAttribute("data-docx-ppr"); // unmodeled original pPr content to merge back
-  if (opts.heading || namedStyle || opts.listNumId || jc || revPara || sectXml || regenSect || tabStops || shadeHex || borders.length || indentPx > 0 || lineHeight > 0 || hasBefore || hasAfter || pprStash) {
+  const pbb = keepsPageBreakBefore(src);
+  if (pbb || opts.heading || namedStyle || opts.listNumId || jc || revPara || sectXml || regenSect || tabStops || shadeHex || borders.length || indentPx > 0 || lineHeight > 0 || hasBefore || hasAfter || pprStash) {
     const pPr = ctx.doc.createElementNS(W, "w:pPr");
     if (opts.heading || namedStyle) {
       const st = ctx.doc.createElementNS(W, "w:pStyle");
@@ -1337,6 +1371,7 @@ function makeParagraph(ctx: DocxCtx, src: HTMLElement, opts: { heading?: number;
       if (sect) pPr.appendChild(sect);
     }
     if (pprStash) mergePPr(ctx, pPr, pprStash);
+    if (pbb) insertInOrder(pPr, ctx.doc.createElementNS(W, "w:pageBreakBefore"), PPR_ORDER);
     p.appendChild(pPr);
   }
   dropPlaceholderBr(src);
@@ -1374,10 +1409,41 @@ function mergePPr(ctx: DocxCtx, pPr: Element, stashXml: string): void {
   if (!base || base.tagName !== "w:pPr") return;
   for (const c of Array.from(base.children)) {
     const tag = c.tagName;
+    if (tag === "w:rPr") {
+      // The paragraph mark's look (hidden style separators, spacer sizes), beside a revision mark.
+      const marks = Array.from(c.children).filter((k) => k.tagName !== "w:ins" && k.tagName !== "w:del");
+      if (!marks.length) continue;
+      let rPr = Array.from(pPr.children).find((x) => x.tagName === "w:rPr");
+      if (!rPr) { rPr = ctx.doc.createElementNS(W, "w:rPr"); insertInOrder(pPr, rPr, PPR_ORDER); }
+      for (const k of marks) insertInOrder(rPr, k, RPR_ORDER);
+      continue;
+    }
+    // An explicit left alignment the editor shows as the default: kept unless the DOM sets one.
+    if (tag === "w:jc" && /^(left|start)$/.test(c.getAttribute("w:val") ?? "") && !Array.from(pPr.children).some((x) => x.tagName === "w:jc")) { insertInOrder(pPr, c, PPR_ORDER); continue; }
+    if (tag === "w:tabs") {
+      // Cleared and zero-position stops beside the DOM's own, in position order.
+      const keep = Array.from(c.children).filter((t) => t.getAttribute("w:val") === "clear" || !(Number(t.getAttribute("w:pos")) > 0));
+      if (!keep.length) continue;
+      let tabs = Array.from(pPr.children).find((x) => x.tagName === "w:tabs");
+      if (!tabs) { tabs = ctx.doc.createElementNS(W, "w:tabs"); insertInOrder(pPr, tabs, PPR_ORDER); }
+      const all = [...Array.from(tabs.children), ...keep].sort((a, b) => Number(a.getAttribute("w:pos")) - Number(b.getAttribute("w:pos")));
+      for (const t of all) tabs.appendChild(t);
+      continue;
+    }
     if (MODELED_PPR_W.has(tag)) continue;
     if (tag === "w:spacing" || tag === "w:ind") {
-      c.removeAttribute(tag === "w:spacing" ? "w:before" : "w:left");
-      c.removeAttribute(tag === "w:spacing" ? "w:after" : "w:start");
+      const built = Array.from(pPr.children).find((x) => x.tagName === tag);
+      // A modeled value the DOM still shows as read keeps its exact twips (px rounding drift);
+      // a zero or negative indent the DOM cannot show is kept while the DOM sets none.
+      for (const a of tag === "w:spacing" ? ["w:before", "w:after"] : ["w:left", "w:start"]) {
+        const orig = c.getAttribute(a);
+        if (orig === null) continue;
+        const name = a === "w:start" ? "w:left" : a;
+        const now = built?.getAttribute(name);
+        if (now != null && now === String(Math.round(Math.round(Number(orig) / 15) * 15))) built!.setAttributeNS(W, name, orig);
+        else if (now == null && tag === "w:ind" && Number(orig) <= 0 && !built?.getAttribute("w:left")) continue; // keep it
+        c.removeAttribute(a);
+      }
       if (tag === "w:spacing" && (c.getAttribute("w:lineRule") ?? "auto") === "auto") {
         c.removeAttribute("w:line");
         c.removeAttribute("w:lineRule");
@@ -1714,7 +1780,10 @@ function appendList(ctx: DocxCtx, body: Element, listEl: Element, depth: number,
       numId = defaultId;
     }
     lastId = numId;
-    body.appendChild(makeParagraph(ctx, li as HTMLElement, { listLevel: Math.min(8, depth), listNumId: numId }));
+    const para = makeParagraph(ctx, li as HTMLElement, { listLevel: Math.min(8, depth), listNumId: numId });
+    const wrap = li.getAttribute("data-docx-bsdt"); // an item inside a content control
+    if (wrap) para.setAttribute(BSDT, wrap);
+    body.appendChild(para);
     for (const child of Array.from(li.children)) {
       const ct = child.tagName.toLowerCase();
       if (ct === "ul" || ct === "ol") appendList(ctx, body, child, depth + 1, ordered ? lastId : null, forced);
@@ -1722,7 +1791,59 @@ function appendList(ctx: DocxCtx, body: Element, listEl: Element, depth: number,
   }
 }
 
+// The block before / after, past the editor's page spacers.
+const isSpacer = (e: Element) => e.classList.contains("docxedit-pagespacer");
+function nextBlock(el: Element): Element | null { let n = el.nextElementSibling; while (n && isSpacer(n)) n = n.nextElementSibling; return n; }
+function prevBlock(el: Element): Element | null { let n = el.previousElementSibling; while (n && isSpacer(n)) n = n.previousElementSibling; return n; }
+/** A paragraph read with w:pageBreakBefore that still follows its marker (or is a list item). */
+function keepsPageBreakBefore(src: HTMLElement): boolean {
+  if (!src.hasAttribute("data-rdoc-pbb")) return false;
+  const prev = prevBlock(src);
+  return src.tagName === "LI" || (!!prev && prev.hasAttribute("data-rdoc-pbb") && prev.hasAttribute("data-docx-pagebreak"));
+}
+
+const BSDT = "rdoc-bsdt"; // a temporary mark on written blocks that sat in a content control
+
 function appendBlock(ctx: DocxCtx, body: Element, node: Node): void {
+  const wrap = node.nodeType === 1 ? (node as Element).getAttribute("data-docx-bsdt") : null;
+  const before = body.lastChild;
+  appendBlockInner(ctx, body, node);
+  if (!wrap) return;
+  for (let n = before ? before.nextSibling : body.firstChild; n; n = n.nextSibling) if (n.nodeType === 1 && !(n as Element).hasAttribute(BSDT)) (n as Element).setAttribute(BSDT, wrap);
+}
+
+/** Put the blocks marked by appendBlock back in their content controls (or custom XML): each run
+    of adjacent siblings sharing a shell goes into one copy of it, nested shells inside. */
+function wrapContentControls(ctx: DocxCtx, root: Element): void {
+  const marked = Array.from(root.getElementsByTagName("*")).filter((e) => e.hasAttribute(BSDT));
+  const stacks = new Map<Element, string[]>();
+  for (const e of marked) {
+    try { stacks.set(e, JSON.parse(e.getAttribute(BSDT)!) as string[]); } catch { /* malformed: left unwrapped */ }
+    e.removeAttribute(BSDT);
+  }
+  const wrapRun = (els: Element[], level: number): void => {
+    let i = 0;
+    while (i < els.length) {
+      const key = stacks.get(els[i]!)?.[level];
+      let j = i + 1;
+      if (key !== undefined) while (j < els.length && stacks.get(els[j]!)?.[level] === key && els[j - 1]!.nextElementSibling === els[j]) j++;
+      const shell = key !== undefined ? importPassthrough(ctx, key) : null;
+      if (shell) {
+        const group = els.slice(i, j);
+        let target = shell;
+        if (shell.tagName === "w:sdt") { target = ctx.doc.createElementNS(W, "w:sdtContent"); shell.appendChild(target); }
+        group[0]!.parentNode!.insertBefore(shell, group[0]!);
+        for (const g of group) target.appendChild(g);
+        wrapRun(group, level + 1);
+      }
+      i = j;
+    }
+  };
+  const parents = new Set(Array.from(stacks.keys()).map((e) => e.parentNode));
+  for (const parent of parents) wrapRun(Array.from((parent as Element).children).filter((c) => stacks.has(c)), 0);
+}
+
+function appendBlockInner(ctx: DocxCtx, body: Element, node: Node): void {
   if (node.nodeType === 3) {
     if (!(node.textContent ?? "").trim()) return;
     const p = ctx.doc.createElementNS(W, "w:p");
@@ -1754,6 +1875,7 @@ function appendBlock(ctx: DocxCtx, body: Element, node: Node): void {
   }
   const pb = el.getAttribute("data-docx-pagebreak");
   if (pb) {
+    if (el.hasAttribute("data-rdoc-pbb") && nextBlock(el)?.hasAttribute("data-rdoc-pbb")) return; // the paragraph's own pageBreakBefore
     if (pb !== "auto") {
       const p = ctx.doc.createElementNS(W, "w:p");
       p.appendChild(pageBreakRun(ctx));
@@ -1991,6 +2113,7 @@ function rebuildNotes(files: Record<string, Uint8Array>, part: "footnotes" | "en
     const ctx: DocxCtx = { doc, rels, relsAdded: false, nextRid: 1, nextRevId: 1, listIds: null, files };
     const htmlDoc = new DOMParser().parseFromString(n.html || "<p><br></p>", "text/html");
     for (const node of Array.from(htmlDoc.body.childNodes)) appendBlock(ctx, note, node);
+    wrapContentControls(ctx, note);
     if (!note.firstChild) note.appendChild(doc.createElementNS(W, "w:p"));
     root.appendChild(note);
   }
@@ -2059,6 +2182,7 @@ function rebuildPart(files: Record<string, Uint8Array>, partPath: string, html: 
 
   const htmlDoc = new DOMParser().parseFromString(html || "<p><br></p>", "text/html");
   for (const node of Array.from(htmlDoc.body.childNodes)) appendBlock(ctx, container, node);
+  wrapContentControls(ctx, container);
   if (!container.firstChild) container.appendChild(doc.createElementNS(W, "w:p"));
   if (sectPr) container.appendChild(sectPr);
   dedupeRevisionIds(doc);
@@ -2103,6 +2227,7 @@ function mintPartFile(files: Record<string, Uint8Array>, kind: "header" | "foote
   const ctx: DocxCtx = { doc: partDoc, rels: relsDoc, relsAdded: false, nextRid: 1, nextRevId: 1, listIds: null, files };
   const htmlDoc = new DOMParser().parseFromString(html || "<p><br></p>", "text/html");
   for (const node of Array.from(htmlDoc.body.childNodes)) appendBlock(ctx, container, node);
+  wrapContentControls(ctx, container);
   if (!container.firstChild) container.appendChild(partDoc.createElementNS(W, "w:p"));
   files[partPath] = strToU8(serializeXml(partDoc));
   if (ctx.relsAdded) files[`word/_rels/${kind}${n}.xml.rels`] = strToU8(serializeXml(relsDoc));
@@ -2596,6 +2721,7 @@ function mintHFPart(ctx: DocxCtx, kind: "header" | "footer", html: string): stri
   const pctx: DocxCtx = { doc: partDoc, rels: relsDoc, relsAdded: false, nextRid: 1, nextRevId: 1, listIds: null, files: ctx.files };
   const htmlDoc = new DOMParser().parseFromString(html || "<p><br></p>", "text/html");
   for (const node of Array.from(htmlDoc.body.childNodes)) appendBlock(pctx, container, node);
+  wrapContentControls(pctx, container);
   if (!container.firstChild) container.appendChild(partDoc.createElementNS(W, "w:p"));
   ctx.files[partPath] = strToU8(serializeXml(partDoc));
   if (pctx.relsAdded) ctx.files[`word/_rels/${kind}${n}.xml.rels`] = strToU8(serializeXml(relsDoc));

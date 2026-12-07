@@ -863,6 +863,9 @@ const MODELED_PPR = new Set(["w:pStyle", "w:numPr", "w:pBdr", "w:shd", "w:tabs",
 function pPrHasUnmodeled(pPr: Element): boolean {
   for (const c of Array.from(pPr.children)) {
     const tag = c.tagName;
+    // The paragraph mark's run properties: only its revision mark is modeled.
+    if (tag === "w:rPr" && Array.from(c.children).some((k) => k.tagName !== "w:ins" && k.tagName !== "w:del")) return true;
+    if (tag === "w:jc" && /^(left|start)$/.test(c.getAttribute("w:val") ?? "")) return true; // explicit left over a style's alignment
     if (MODELED_PPR.has(tag)) continue;
     if (tag === "w:spacing") {
       const auto = (c.getAttribute("w:lineRule") ?? "auto") === "auto";
@@ -874,9 +877,11 @@ function pPrHasUnmodeled(pPr: Element): boolean {
       continue;
     }
     if (tag === "w:ind") {
-      for (const a of Array.from(c.attributes)) if (a.name !== "w:left" && a.name !== "w:start") return true;
+      for (const a of Array.from(c.attributes)) if ((a.name !== "w:left" && a.name !== "w:start") || Number(a.value) <= 0) return true;
       continue;
     }
+    // Stops the editor cannot show (a style stop cleared, a stop at 0) ride in the stash.
+    if (tag === "w:tabs" && Array.from(c.children).some((t) => t.getAttribute("w:val") === "clear" || !(Number(t.getAttribute("w:pos")) > 0))) return true;
     return true; // keepNext, keepLines, widowControl, outlineLvl, bidi, contextualSpacing, ...
   }
   return false;
@@ -930,6 +935,10 @@ function runToHtml(run: Element): string {
     const el = node as Element;
     if (el.tagName === "w:t" || el.tagName === "w:delText") text += escapeHtml(el.textContent ?? "");
     else if (el.tagName === "w:tab") text += '<span class="docx-tab" data-docx-tab="1" contenteditable="false">\t</span>';
+    else if (el.tagName === "w:ptab") text += `<span class="docx-tab" data-docx-tab="1" data-docx-ptab="${escapeAttr(serializePassthrough(el))}" contenteditable="false">\t</span>`;
+    else if (el.tagName === "w:noBreakHyphen") text += "\u2011";
+    else if (el.tagName === "w:softHyphen") text += "\u00AD";
+    else if (el.tagName === "w:cr") text += "<br>";
     else if (el.tagName === "w:br") {
       if (el.getAttribute("w:type") === "page") {
         flush();
@@ -1011,29 +1020,48 @@ function commentRefHtml(run: Element, ctx: RenderCtx): string {
 // A tracked change (w:ins / w:del) -> an <ins>/<del> carrying author/date, so it renders
 // as a suggestion and round-trips (or can be accepted/rejected) later.
 function revisionHtml(el: Element, ctx: RenderCtx): string {
-  const tag = el.tagName === "w:del" ? "del" : "ins";
+  const tag = el.tagName === "w:del" || el.tagName === "w:moveFrom" ? "del" : "ins";
   const author = el.getAttribute("w:author") ?? "";
   const date = el.getAttribute("w:date") ?? "";
-  let inner = "";
-  const run = (r: Element) => (inner += hasDrawing(r) ? imageHtml(r, ctx) : runToHtml(r));
-  for (const ch of Array.from(el.children)) {
-    if (ch.tagName === "w:r") run(ch);
-    // A deletion inside an insertion (someone removed part of another's insert) stays a deletion.
-    else if (ch.tagName === "w:ins" || ch.tagName === "w:del") inner += revisionHtml(ch, ctx);
-    else for (const r of Array.from(ch.getElementsByTagName("w:r"))) run(r);
-  }
+  // The whole inline pipeline: fields, links and nested revisions (a deletion inside an insertion stays one).
+  const { html: body, lead } = inlineChildren(el, ctx);
+  const inner = lead + body;
   if (!inner) return "";
   const title = author ? `${author}${date ? " – " + date.slice(0, 10) : ""}` : "";
-  return `<${tag} class="docx-${tag}" data-author="${escapeAttr(author)}" data-date="${escapeAttr(date)}" title="${escapeAttr(title)}">${inner}</${tag}>`;
+  const move = el.tagName === "w:moveFrom" || el.tagName === "w:moveTo" ? ` data-docx-move="${el.tagName.slice(2)}"` : "";
+  return `<${tag} class="docx-${tag}"${move} data-author="${escapeAttr(author)}" data-date="${escapeAttr(date)}" title="${escapeAttr(title)}">${inner}</${tag}>`;
 }
 
 // Runs we can model fully; anything else in a run (w:sym, w:fldChar, w:footnoteReference,
 // w:object, ...) means we must preserve the whole run verbatim rather than drop it.
-const MODELED_RUN_CHILDREN = new Set(["w:rPr", "w:t", "w:delText", "w:tab", "w:br", "w:lastRenderedPageBreak", "w:ruby"]);
+const MODELED_RUN_CHILDREN = new Set(["w:rPr", "w:t", "w:delText", "w:tab", "w:ptab", "w:noBreakHyphen", "w:softHyphen", "w:cr", "w:br", "w:lastRenderedPageBreak", "w:ruby"]);
 const runIsModeled = (run: Element): boolean => Array.from(run.children).every((c) => MODELED_RUN_CHILDREN.has(c.tagName));
 // Preserve an unmodelled element (bookmark, field, content control, math, ...) verbatim:
 // show its text read-only and carry the original XML so it round-trips on save.
-const inlinePassthrough = (el: Element): string => `<span class="docx-pass" contenteditable="false"${passthroughAttr(el)}>${escapeHtml(el.textContent ?? "")}</span>`;
+const inlinePassthrough = (el: Element, hide = false): string => `<span class="docx-pass" contenteditable="false"${passthroughAttr(el)}>${hide ? "" : escapeHtml(visibleText(el))}</span>`;
+// The text a reader sees in an element: w:t / w:delText only, skipping the instruction part of
+// complex fields (w:instrText, and nested field results that sit inside an instruction).
+function visibleText(root: Element): string {
+  let out = "";
+  const phases: boolean[] = []; // per open field: true once past its separator
+  const walk = (el: Element): void => {
+    for (const c of Array.from(el.children)) {
+      const tag = c.tagName;
+      if (tag === "w:fldChar") {
+        const t = c.getAttribute("w:fldCharType");
+        if (t === "begin") phases.push(false);
+        else if (t === "separate") { if (phases.length) phases[phases.length - 1] = true; }
+        else if (t === "end") phases.pop();
+      } else if (tag === "w:t" || tag === "w:delText") {
+        if (phases.every(Boolean)) out += c.textContent ?? "";
+      } else if (tag === "w:instrText" || tag === "w:delInstrText" || tag === "mc:Fallback") {
+        /* instructions, and the fallback copy of a drawing, are never shown */
+      } else walk(c);
+    }
+  };
+  walk(root);
+  return out;
+}
 // An equation (m:oMath): rendered as MathML, with the original OMML kept in data-docx-xml so an
 // un-edited equation rewrites verbatim. If conversion fails, fall back to opaque passthrough.
 function eqHtml(oMath: Element, display = false): string {
@@ -1074,8 +1102,31 @@ function symHtml(run: Element, sym: Element): string {
 }
 
 function inlineToHtml(p: Element, ctx: RenderCtx): string {
+  let open = "";
+  for (const id of ctx.openComments) open += `<span class="docx-comment" data-comment-id="${escapeAttr(id)}">`;
+  const { html, lead } = inlineChildren(p, ctx);
+  let close = "";
+  for (let i = 0; i < ctx.openComments.size; i++) close += "</span>"; // closed here, reopened next paragraph
+  return lead + open + html + close;
+}
+// Containers whose children are ordinary paragraph content (smart tags, custom XML, content
+// controls, bidi overrides): read through, their own properties kept on a wrapper span.
+const INLINE_WRAPPERS = new Set(["w:smartTag", "w:customXml", "w:sdt", "w:dir", "w:bdo"]);
+// The container without its content (only its *Pr children), for the writer to refill.
+function shellXml(el: Element): string {
+  const shell = el.cloneNode(true) as Element;
+  for (const c of Array.from(shell.children)) if (!/Pr$/.test(c.localName)) shell.removeChild(c);
+  return serializePassthrough(shell);
+}
+function wrapperHtml(el: Element, ctx: RenderCtx): string {
+  const content = el.tagName === "w:sdt" ? lkid(el, "sdtContent") : el;
+  const inner = content ? inlineChildren(content, ctx) : { html: "", lead: "" };
+  return `<span class="docx-iwrap" data-docx-wrap="${escapeAttr(shellXml(el))}">${inner.lead}${inner.html}</span>`;
+}
+
+/** A paragraph's (or inline container's) children as HTML; `lead` holds wrapped floats. */
+function inlineChildren(p: Element, ctx: RenderCtx): { html: string; lead: string } {
   let html = "", lead = "";
-  for (const id of ctx.openComments) html += `<span class="docx-comment" data-comment-id="${escapeAttr(id)}">`;
   let field: FieldState | null = null;
   for (const node of Array.from(p.childNodes)) {
     if (node.nodeType !== 1) continue;
@@ -1083,18 +1134,18 @@ function inlineToHtml(p: Element, ctx: RenderCtx): string {
     // A complex field in progress: consume every node up to its matching end, then emit the field.
     if (field) {
       const fc = el.tagName === "w:r" ? fldCharType(el) : null;
-      field.raw += inlinePassthrough(el);
-      if (fc === "begin") field.depth++;
-      else if (fc === "end") { if (--field.depth === 0) { html += finishField(field); field = null; } }
-      else if (fc === "separate" && field.depth === 1) field.phase = "result";
+      field.raw += inlinePassthrough(el, !field.phases.every(Boolean)); // instruction runs show nothing
+      if (fc === "begin") { field.depth++; field.phases.push(false); field.nested = true; }
+      else if (fc === "end") { field.phases.pop(); if (--field.depth === 0) { html += finishField(field); field = null; } }
+      else if (fc === "separate") { field.phases[field.phases.length - 1] = true; if (field.depth === 1) field.phase = "result"; }
       else if (field.depth === 1) {
         if (field.phase === "instr") field.instr += instrTextOf(el);
-        else field.result += el.textContent ?? "";
-      }
+        else { field.result += visibleText(el); field.resultEls.push(el); }
+      } else if (field.phases.every(Boolean)) field.result += visibleText(el);
       continue;
     }
     if (el.tagName === "w:r" && fldCharType(el) === "begin") {
-      field = { depth: 1, phase: "instr", instr: "", result: "", raw: inlinePassthrough(el), begin: el };
+      field = { depth: 1, phase: "instr", instr: "", result: "", raw: inlinePassthrough(el, true), begin: el, phases: [false], resultEls: [] };
       continue;
     }
     if (el.tagName === "w:commentRangeStart") {
@@ -1106,12 +1157,13 @@ function inlineToHtml(p: Element, ctx: RenderCtx): string {
       const id = el.getAttribute("w:id") ?? "";
       if (ctx.openComments.delete(id)) html += "</span>";
       html += commentMark(el);
-    } else if (el.tagName === "w:ins" || el.tagName === "w:del") {
+    } else if (el.tagName === "w:ins" || el.tagName === "w:del" || el.tagName === "w:moveFrom" || el.tagName === "w:moveTo") {
       html += revisionHtml(el, ctx);
     } else if (el.tagName === "w:r") {
-      const noteRef = el.getElementsByTagName("w:footnoteReference")[0] ?? el.getElementsByTagName("w:endnoteReference")[0];
-      const sym = el.getElementsByTagName("w:sym")[0];
-      if (el.getElementsByTagName("w:commentReference").length) html += commentRefHtml(el, ctx);
+      // The run's own children only: a text box inside the run has notes and symbols of its own.
+      const noteRef = kid(el, "w:footnoteReference") ?? kid(el, "w:endnoteReference");
+      const sym = kid(el, "w:sym");
+      if (kid(el, "w:commentReference")) html += commentRefHtml(el, ctx);
       else if (noteRef) html += noteRefHtml(noteRef.getAttribute("w:id") ?? "", noteRef.tagName === "w:endnoteReference" ? "endnote" : "footnote");
       else if (hasDrawing(el)) {
         const pic = imageHtml(el, ctx);
@@ -1119,7 +1171,7 @@ function inlineToHtml(p: Element, ctx: RenderCtx): string {
         // falls in it: it leads the paragraph, where its float begins.
         if (p.tagName === "w:p" && /^<span class="docx-shape[^"]*"[^>]*? data-shape-wrap="(square|tight|topbottom)"/.test(pic)) lead += pic;
         else html += pic;
-      } else if (sym && !el.getElementsByTagName("w:t").length) html += symHtml(el, sym); // a symbol-font glyph
+      } else if (sym && !kid(el, "w:t")) html += symHtml(el, sym); // a symbol-font glyph
       else if (!runIsModeled(el)) html += inlinePassthrough(el); // run holds a field char, symbol, footnote ref, ...
       else html += runToHtml(el);
     } else if (el.tagName === "w:ruby") {
@@ -1137,31 +1189,39 @@ function inlineToHtml(p: Element, ctx: RenderCtx): string {
       const ref = parseRefInstr(instr);
       const seq = parseSeqInstr(instr);
       const info = infoFieldKind(instr);
-      if (ref) html += xrefHtml(ref.name, ref.fmt, el.textContent ?? "");
-      else if (seq) html += seqFieldHtml(seq, el.textContent ?? "");
-      else if (info) html += infoFieldHtml(info, el.textContent ?? "", instr);
-      else html += inlinePassthrough(el); // an unmodeled simple field stays as-is
+      if (ref) html += xrefHtml(ref.name, ref.fmt, visibleText(el));
+      else if (seq) html += seqFieldHtml(seq, visibleText(el));
+      else if (info) html += infoFieldHtml(info, visibleText(el), instr);
+      else {
+        const runs = kids(el, "w:r");
+        const legacy = runs.length && runs.every((r) => runIsModeled(r)) ? legacyFieldHtml(instr, runs) : null;
+        html += legacy ?? inlinePassthrough(el); // an unmodeled simple field stays as-is
+      }
     } else if (el.tagName === "w:sdt" && sdtFieldHtml(el)) {
       html += sdtFieldHtml(el);
     } else if (el.tagName === "w:hyperlink") {
       const id = el.getAttributeNS(R, "id") ?? el.getAttribute("r:id") ?? "";
       const anchor = el.getAttribute("w:anchor"); // an internal link to a bookmark
       const href = id ? (ctx.rels.get(id) ?? "") : anchor ? "#" + anchor : "";
-      let inner = "";
-      for (const r of Array.from(el.getElementsByTagName("w:r"))) inner += hasDrawing(r) ? imageHtml(r, ctx) : runToHtml(r);
-      html += `<a href="${escapeHtml(href)}">${inner}</a>`;
+      // Its content goes through the whole pipeline, so fields inside a link (TOC page numbers) stay fields.
+      const was = IN_LINK;
+      IN_LINK = true;
+      const inner = inlineChildren(el, ctx);
+      IN_LINK = was;
+      html += `<a href="${escapeHtml(href)}">${inner.lead}${inner.html}</a>`;
+    } else if (INLINE_WRAPPERS.has(el.tagName) && (el.tagName !== "w:sdt" || lkid(el, "sdtContent"))) {
+      html += wrapperHtml(el, ctx);
     } else if (el.localName === "oMath") {
       html += eqHtml(el);
     } else if (el.localName === "oMathPara") {
       for (const om of Array.from(el.children)) if (om.localName === "oMath") html += eqHtml(om, true);
-    } else if (el.tagName !== "w:pPr") {
-      // Anything else (content controls, moves, unknown fields, ...) -> preserve.
+    } else if (!/Pr$/.test(el.localName)) {
+      // A container's own properties (pPr, smartTagPr, ...) are not content. Anything else (content controls, moves, unknown fields, ...) -> preserve.
       html += inlinePassthrough(el);
     }
   }
   if (field) html += field.raw; // a malformed field with no end: keep its runs verbatim
-  for (let i = 0; i < ctx.openComments.size; i++) html += "</span>"; // closed here, reopened next paragraph
-  return lead + html;
+  return { html, lead };
 }
 
 interface PInfo {
@@ -1182,6 +1242,7 @@ interface PInfo {
   styleId?: string; // a named paragraph style (w:pStyle val) that is not a heading
   pageBreakBefore: boolean;
   keepNext?: boolean; // w:keepNext: paginate with the next paragraph
+  keepLines?: boolean; // w:keepLines: never break the paragraph across pages
   styleNum?: string; // "numId:level" when the numbering comes from the paragraph style
   dropCap?: string; // w:framePr/@w:dropCap: "drop" (in the text) or "margin"
   frame?: { side: "left" | "right" | "center"; widthPx?: number }; // a w:framePr text frame (not a drop cap)
@@ -1213,17 +1274,19 @@ function parseWTabs(pPr: Element | undefined): { pos: number; val: string; leade
     .filter((s) => s.pos > 0);
 }
 function paragraphInfo(p: Element, numbering: Map<string, boolean>, numLevels?: Map<string, LvlFmt[]>): PInfo {
-  const pPr = p.getElementsByTagName("w:pPr")[0];
+  const pPr = kid(p, "w:pPr"); // not a text box paragraph's inside a run
   let heading = 0;
-  const rawStyle = pPr?.getElementsByTagName("w:pStyle")[0]?.getAttribute("w:val") ?? "";
+  // Own children only: a w:pPrChange inside holds the old style and numbering.
+  const rawStyle = kid(pPr, "w:pStyle")?.getAttribute("w:val") ?? "";
   const styleVal = rawStyle.replace(/\s+/g, "");
   const hm = /^heading([1-9])$/i.exec(styleVal);
   if (hm) heading = Number(hm[1]);
-  const directNumPr = pPr?.getElementsByTagName("w:numPr")[0];
+  const directNumPr = kid(pPr, "w:numPr");
   // Numbering from the paragraph style (not for headings, which stay headings).
   const styleNum = !directNumPr && !heading ? STYLE_NUM.get(rawStyle) : undefined;
   const numPr = directNumPr ?? (styleNum ? pPr : undefined);
-  const numId = directNumPr?.getElementsByTagName("w:numId")[0]?.getAttribute("w:val") ?? styleNum?.numId ?? "";
+  // A direct w:numPr with only a level keeps the style's list (it overrides the level alone).
+  const numId = directNumPr?.getElementsByTagName("w:numId")[0]?.getAttribute("w:val") ?? styleNum?.numId ?? (directNumPr && !heading ? STYLE_NUM.get(rawStyle)?.numId : undefined) ?? "";
   const level = styleNum ? styleNum.level : Math.max(0, Math.min(8, Number(numPr?.getElementsByTagName("w:ilvl")[0]?.getAttribute("w:val")) || 0));
   const jc = pPr?.getElementsByTagName("w:jc")[0]?.getAttribute("w:val") ?? "";
   const ind = pPr?.getElementsByTagName("w:ind")[0];
@@ -1245,6 +1308,8 @@ function paragraphInfo(p: Element, numbering: Map<string, boolean>, numLevels?: 
   const stops = parseWTabs(pPr);
   const kn = pPr ? Array.from(pPr.children).find((c) => c.tagName === "w:keepNext") : undefined;
   const keepNext = !!kn && !/^(0|false|off)$/.test(kn.getAttribute("w:val") ?? "");
+  const kl = pPr ? Array.from(pPr.children).find((c) => c.tagName === "w:keepLines") : undefined;
+  const keepLines = !!kl && !/^(0|false|off)$/.test(kl.getAttribute("w:val") ?? "");
   const fp = pPr ? Array.from(pPr.children).find((c) => c.tagName === "w:framePr") : undefined;
   const dc = fp?.getAttribute("w:dropCap");
   const xAlign = fp?.getAttribute("w:xAlign");
@@ -1254,6 +1319,7 @@ function paragraphInfo(p: Element, numbering: Map<string, boolean>, numLevels?: 
     frame,
     dropCap: dc === "drop" || dc === "margin" ? dc : undefined,
     keepNext,
+    keepLines,
     styleNum: styleNum ? `${styleNum.numId}:${styleNum.level}` : undefined,
     heading,
     isList: !!numPr,
@@ -1305,7 +1371,7 @@ function blockStyleAttr(info: PInfo): string {
   const secGeomAttr = info.secGeom ? ` data-rdoc-secbreak="${escapeAttr(info.secGeom)}"` : "";
   const secHKey = info.secHeaderRid ? ` data-rdoc-secheaderkey="${escapeAttr(info.secHeaderRid)}"` : "";
   const secFKey = info.secFooterRid ? ` data-rdoc-secfooterkey="${escapeAttr(info.secFooterRid)}"` : "";
-  const tabAttr = (info.tabStops ? ` data-rdoc-tabstops="${escapeAttr(info.tabStops)}"` : "") + (info.keepNext ? " data-rdoc-keepnext" : "") + (info.dropCap ? ` data-rdoc-dropcap="${info.dropCap}"` : "") + (info.frame ? ` data-rdoc-frame="${info.frame.side}"` : "");
+  const tabAttr = (info.tabStops ? ` data-rdoc-tabstops="${escapeAttr(info.tabStops)}"` : "") + (info.keepNext ? " data-rdoc-keepnext" : "") + (info.keepLines ? " data-rdoc-keeplines" : "") + (info.dropCap ? ` data-rdoc-dropcap="${info.dropCap}"` : "") + (info.frame ? ` data-rdoc-frame="${info.frame.side}"` : "");
   // Unmodeled paragraph properties + the list's original numbering id, for merge-back on save.
   const pprAttr = info.pPrXml ? ` data-docx-ppr="${escapeAttr(info.pPrXml)}"` : "";
   const numAttr = (info.isList && info.numId ? ` data-docx-numid="${escapeAttr(info.numId)}"` : "") + (info.styleNum ? ` data-docx-stylenum="${info.styleNum}"` : "");
@@ -1337,6 +1403,84 @@ function buildNestedList(items: { level: number; ordered: boolean; li: string; l
   return html;
 }
 
+// --- tables of contents ------------------------------------------------------------------
+// A complex TOC field that starts a paragraph (nothing shown before it) and ends a later one
+// (nothing shown after it), all plain paragraphs in the same container: the items it spans.
+function tocRange(items: { node: Element; wrap?: string }[], start: number): { end: number; instr: string } | null {
+  const p = items[start]!.node;
+  const kidsOf = Array.from(p.children);
+  const at = kidsOf.findIndex((c) => c.tagName === "w:r" && fldCharType(c) === "begin");
+  if (at < 0 || kidsOf.slice(0, at).some((c) => c.tagName === "w:r" ? visibleText(c) || kid(c, "w:tab") : c.tagName === "w:hyperlink" || c.tagName === "w:fldSimple")) return null;
+  let instr = "";
+  for (const c of kidsOf.slice(at + 1)) {
+    if (c.tagName !== "w:r") continue;
+    if (fldCharType(c)) break;
+    instr += instrTextOf(c);
+  }
+  if (!/^\s*TOC\b/i.test(instr)) return null;
+  let depth = 0;
+  for (let k = start; k < items.length; k++) {
+    const { node, wrap } = items[k]!;
+    if (node.tagName !== "w:p" || wrap !== items[start]!.wrap) return null;
+    const chars = Array.from(node.getElementsByTagName("w:fldChar"));
+    for (let i = k === start ? chars.indexOf(kid(kidsOf[at]!, "w:fldChar")!) : 0; i < chars.length; i++) {
+      const t = chars[i]!.getAttribute("w:fldCharType");
+      if (t === "begin") depth++;
+      else if (t === "end" && --depth === 0) {
+        // Only field ends and empty runs may follow the end in its paragraph.
+        let run: Element | null = chars[i]!.parentElement;
+        while (run && run.parentElement !== node) run = run.parentElement;
+        for (let n = run?.nextElementSibling; n; n = n.nextElementSibling) if (visibleText(n)) return null;
+        return { end: k, instr: instr.trim() };
+      }
+    }
+  }
+  return null;
+}
+// The TOC as the editor's live block: one row per entry paragraph (text, then the page after the
+// last tab), its level from the TOC1..TOC9 style. The engine rebuilds the rows from the headings.
+function tocHtml(paras: Element[], instr: string, extra: string): string {
+  let rows = "";
+  for (const p of paras) {
+    let text = "";
+    const phases: boolean[] = [];
+    const walk = (el: Element): void => {
+      for (const c of Array.from(el.children)) {
+        if (c.tagName === "w:fldChar") {
+          const t = c.getAttribute("w:fldCharType");
+          if (t === "begin") phases.push(false);
+          else if (t === "separate") { if (phases.length) phases[phases.length - 1] = true; }
+          else if (t === "end") phases.pop();
+        } else if (c.tagName === "w:instrText" || c.tagName === "w:pPr" || c.tagName === "mc:Fallback") continue;
+        else if (c.tagName === "w:t") { if (phases.every(Boolean)) text += c.textContent ?? ""; }
+        else if (c.tagName === "w:tab" || c.tagName === "w:ptab") { if (phases.every(Boolean)) text += "\t"; }
+        else walk(c);
+      }
+    };
+    walk(p);
+    if (!text.trim()) continue;
+    const cut = text.lastIndexOf("\t");
+    const page = cut >= 0 ? text.slice(cut + 1).trim() : "";
+    const label = (cut >= 0 ? text.slice(0, cut) : text).replace(/\t/g, " ").trim();
+    const style = kid(kid(p, "w:pPr"), "w:pStyle")?.getAttribute("w:val") ?? "";
+    const lvl = Math.min(6, Math.max(1, Number(/(\d)\s*$/.exec(style)?.[1] ?? 1)));
+    rows += `<div class="docx-field-toc-row toc-h${lvl}"><span class="docx-field-toc-text">${escapeHtml(label)}</span><span class="docx-field-toc-page">${escapeHtml(page)}</span></div>`;
+  }
+  return `<div class="docx-field-toc" contenteditable="false" data-field="TOC" data-field-instr="${escapeAttr(instr)}" data-rdoc-toc-notitle${extra}>${rows}</div>`;
+}
+
+/** A container's blocks, with block-level content controls and custom XML opened: each block
+    comes with the JSON list (outer first) of the shells it sits in, if any. */
+function flatBlocks(container: Element, stack: string[] = [], out: { node: Element; wrap?: string }[] = []): { node: Element; wrap?: string }[] {
+  for (const node of Array.from(container.children)) {
+    const content = node.tagName === "w:sdt" ? lkid(node, "sdtContent") : node.tagName === "w:customXml" ? node : undefined;
+    const blocks = content ? Array.from(content.children).filter((c) => !/Pr$/.test(c.localName)) : [];
+    if (content && blocks.length) flatBlocks(content, [...stack, shellXml(node)], out);
+    else if (!/Pr$/.test(node.localName) || node.tagName === "w:sectPr" || node.tagName === "w:tcPr") out.push({ node, wrap: stack.length ? JSON.stringify(stack) : undefined });
+  }
+  return out;
+}
+
 /** Render a block container (w:body or a header/footer root) to HTML. */
 function renderBlocks(container: Element, ctx: RenderCtx): string {
   let html = "";
@@ -1358,23 +1502,35 @@ function renderBlocks(container: Element, ctx: RenderCtx): string {
     html += buildNestedList(listBuf, rootStart);
     listBuf = [];
   };
-  for (const node of Array.from(container.children)) {
+  const items = flatBlocks(container);
+  for (let k = 0; k < items.length; k++) {
+    const { node, wrap } = items[k]!;
+    // Blocks inside a content control carry its shell, so the writer can wrap them again.
+    const sdtAttr = wrap ? ` data-docx-bsdt="${escapeAttr(wrap)}"` : "";
+    const toc = node.tagName === "w:p" ? tocRange(items, k) : null;
+    if (toc) {
+      flushList();
+      html += tocHtml(items.slice(k, toc.end + 1).map((i) => i.node), toc.instr, sdtAttr);
+      k = toc.end;
+      continue;
+    }
     if (node.tagName === "w:tbl") {
       flushList();
-      html += tableHtml(node, ctx);
+      html += tableHtml(node, ctx).replace(/^<table/, `<table${sdtAttr}`);
       continue;
     }
     if (node.tagName !== "w:p") {
       flushList();
       // w:sectPr is re-appended separately on save and w:tcPr is preserved by the table
-      // rebuild; any other block (block-level content control, etc.) is preserved
-      // verbatim so an edit doesn't drop it.
+      // rebuild; any other block is preserved verbatim so an edit doesn't drop it.
       if (node.tagName !== "w:sectPr" && node.tagName !== "w:tcPr") {
-        html += `<div class="docx-pass-block" contenteditable="false"${passthroughAttr(node)}>${escapeHtml(node.textContent ?? "")}</div>`;
+        html += `<div class="docx-pass-block" contenteditable="false"${sdtAttr}${passthroughAttr(node)}>${escapeHtml(visibleText(node))}</div>`;
       }
       continue;
     }
     const info = paragraphInfo(node, ctx.numbering, ctx.numLevels);
+    // w:pageBreakBefore stays a paragraph property (the marker before it is display only).
+    const pbbAttr = info.pageBreakBefore ? " data-rdoc-pbb" : "";
     // A real trailing line break needs a second <br> to show (and to survive the writer's
     // placeholder-<br> drop); an empty paragraph gets the placeholder.
     const raw = inlineToHtml(node, ctx);
@@ -1383,19 +1539,19 @@ function renderBlocks(container: Element, ctx: RenderCtx): string {
       // A top-level item of another list (another numId) starts a new list rather than joining.
       const top = listBuf.find((i) => i.level === 0);
       if (info.level === 0 && top && info.numId && top.numId && info.numId !== top.numId) flushList();
-      listBuf.push({ level: info.level, ordered: info.ordered, listStyle: info.listStyle, listCls: info.listCls, numId: info.numId, li: `${blockStyleAttr(info)}>${inner || "<br>"}` });
+      listBuf.push({ level: info.level, ordered: info.ordered, listStyle: info.listStyle, listCls: info.listCls, numId: info.numId, li: `${sdtAttr}${pbbAttr}${blockStyleAttr(info)}>${inner || "<br>"}` });
       continue;
     }
     flushList();
-    if (info.pageBreakBefore) html += pageBreakHtml("manual");
+    if (info.pageBreakBefore) html += pageBreakHtml("manual").replace("<span ", "<span data-rdoc-pbb ");
     if (info.heading) {
       const lvl = Math.min(6, info.heading);
-      html += `<h${lvl}${blockStyleAttr(info)}>${inner || "<br>"}</h${lvl}>`;
+      html += `<h${lvl}${sdtAttr}${pbbAttr}${blockStyleAttr(info)}>${inner || "<br>"}</h${lvl}>`;
     } else {
       // A paragraph carrying a caption sequence field is a figure/table/equation caption (type from the seq id).
       const capKind = /data-seq="Table"/i.test(inner) ? "table" : /data-seq="Equation"/i.test(inner) ? "equation" : "figure";
       const capAttr = inner.includes('data-field="seq"') ? ` data-rdoc-caption="${capKind}"` : "";
-      html += `<p${blockStyleAttr(info)}${capAttr}>${inner || "<br>"}</p>`;
+      html += `<p${sdtAttr}${pbbAttr}${blockStyleAttr(info)}${capAttr}>${inner || "<br>"}</p>`;
     }
     // A next-page section break ends the page after its paragraph; show it (display only, the
     // real break rides the preserved w:sectPr re-injected on save).
@@ -1450,8 +1606,11 @@ function parseRefInstr(instr: string): { name: string; fmt: "text" | "page" | "d
 }
 // A cross-reference: a clickable span whose text the engine recomputes; the cached text is the
 // fallback shown before the first reflow.
+// Inside a hyperlink it is a span: a link inside a link would be split out by the HTML parser.
+let IN_LINK = false;
 function xrefHtml(name: string, fmt: "text" | "page" | "direction", cached: string): string {
-  return `<a class="docx-xref" data-rdoc-xref="${escapeAttr(name)}" data-rdoc-xref-fmt="${fmt}" contenteditable="false">${escapeHtml(cached)}</a>`;
+  const tag = IN_LINK ? "span" : "a";
+  return `<${tag} class="docx-xref" data-rdoc-xref="${escapeAttr(name)}" data-rdoc-xref-fmt="${fmt}" contenteditable="false">${escapeHtml(cached)}</${tag}>`;
 }
 // A " SEQ Figure \* ARABIC " field instruction -> the sequence id, or null for any other field.
 function parseSeqInstr(instr: string): string | null {
@@ -1459,18 +1618,19 @@ function parseSeqInstr(instr: string): string | null {
   return m ? m[1]! : null;
 }
 // The w:fldChar type ("begin" | "separate" | "end") carried by a run, or null if it has none.
+// Only the run's own children count: a text box inside the run has fields of its own.
 function fldCharType(run: Element): string | null {
-  return run.getElementsByTagName("w:fldChar")[0]?.getAttribute("w:fldCharType") ?? null;
+  return kid(run, "w:fldChar")?.getAttribute("w:fldCharType") ?? null;
 }
 // The instruction text held by a run's w:instrText children (a complex field's instr is split across runs).
 function instrTextOf(run: Element): string {
   let s = "";
-  for (const it of Array.from(run.getElementsByTagName("w:instrText"))) s += it.textContent ?? "";
+  for (const it of kids(run, "w:instrText")) s += it.textContent ?? "";
   return s;
 }
 // State for a complex field (fldChar begin ... instr ... separate ... result ... end). `raw` is the
 // per-run passthrough used verbatim when the field is not one we model; `result` is the cached text.
-interface FieldState { depth: number; phase: "instr" | "result"; instr: string; result: string; raw: string; begin?: Element }
+interface FieldState { depth: number; phase: "instr" | "result"; instr: string; result: string; raw: string; begin?: Element; phases: boolean[]; nested?: boolean; resultEls: Element[] }
 // Turn a finished complex field into a cross-ref / caption seq element, or its verbatim passthrough.
 function finishField(field: FieldState): string {
   const form = legacyFormField(field);
@@ -1481,7 +1641,40 @@ function finishField(field: FieldState): string {
   if (seq) return seqFieldHtml(seq, field.result);
   const info = infoFieldKind(field.instr);
   if (info) return infoFieldHtml(info, field.result, field.instr);
+  // A link or a known legacy field whose cached result is plain runs; else the original runs.
+  const plain = !field.nested && field.resultEls.length > 0 && field.resultEls.every((e) => e.tagName === "w:r" && runIsModeled(e));
+  if (plain) return legacyFieldHtml(field.instr, field.resultEls) ?? field.raw;
   return field.raw; // TOC / unknown: keep the original runs
+}
+// HYPERLINK "url" \l "anchor" (a complex or simple field) -> the href, or null for any other field.
+function hyperlinkTarget(instr: string): string | null {
+  const m = /^\s*HYPERLINK\b(.*)$/i.exec(instr);
+  if (!m) return null;
+  const args = Array.from(m[1]!.matchAll(/\\(\w)\s+("[^"]*"|\S+)|("[^"]*"|[^\s\\]\S*)/g));
+  const unq = (v: string | undefined) => (v ?? "").replace(/^"|"$/g, "");
+  const url = unq(args.find((a) => a[3])?.[3]);
+  const anchor = unq(args.find((a) => a[1]?.toLowerCase() === "l")?.[2]);
+  if (!url && !anchor) return null;
+  return url + (anchor ? "#" + anchor : "");
+}
+// Fields shown with their cached result and saved with their instruction as read.
+const LEGACY_FIELDS = new Set(["STYLEREF", "MERGEFIELD", "IF", "DOCPROPERTY", "DOCVARIABLE", "NUMWORDS", "NUMCHARS", "TITLE", "SUBJECT", "KEYWORDS", "COMMENTS", "LASTSAVEDBY", "CREATEDATE", "SAVEDATE", "PRINTDATE", "EDITTIME", "REVNUM", "SECTION", "SECTIONPAGES", "USERNAME", "USERINITIALS", "USERADDRESS", "FILESIZE", "TEMPLATE", "QUOTE"]);
+/** A HYPERLINK field as a link holding its result runs, or a legacy field as a docx-field
+    showing the result in the first result run's look; null for any other field. */
+function legacyFieldHtml(instr: string, runs: Element[]): string | null {
+  const href = hyperlinkTarget(instr);
+  if (href !== null) return IN_LINK ? null : `<a href="${escapeHtml(href)}">${runs.map((r) => runToHtml(r)).join("")}</a>`;
+  const key = /^\s*(\w+)/.exec(instr)?.[1]?.toUpperCase() ?? "";
+  if (!LEGACY_FIELDS.has(key)) return null;
+  const text = runs.map((r) => visibleText(r)).join("");
+  if (!text) return null;
+  const span = `<span class="docx-field" data-field="${key}" data-field-instr="${escapeAttr(instr.trim())}" contenteditable="false">${escapeHtml(text)}</span>`;
+  // Dress the field like its first result run (formatting, unmodeled properties, character style).
+  const rPr = kid(runs[0], "w:rPr");
+  let out = wrapFmt(span, readFmt(rPr));
+  if (rPr && rPrHasUnmodeled(rPr)) out = `<span data-docx-rpr="${escapeAttr(serializePassthrough(rPr))}"${rPrDisplayAttrs(rPr)}>${out}</span>`;
+  const rStyle = attrVal(rPr, "w:rStyle");
+  return rStyle ? `<span data-rdoc-cstyle="${escapeAttr(rStyle)}">${out}</span>` : out;
 }
 // --- form fields ---------------------------------------------------------------------------
 // A legacy form field (FORMTEXT / FORMCHECKBOX / FORMDROPDOWN with its w:ffData) and an inline
@@ -1678,7 +1871,12 @@ function parsePageGeometry(sectPr: Element | undefined, evenOdd = false): PageGe
   const va = sectPr.getElementsByTagName("w:vAlign")[0];
   const vaVal = va?.getAttributeNS(W, "val") ?? va?.getAttribute("w:val") ?? "";
   const pageVAlign = /^(center|both|bottom)$/.test(vaVal) ? (vaVal as "center" | "both" | "bottom") : undefined;
-  return { widthPx: Math.round(w), heightPx: Math.round(h), margin: { top: m("top"), right: m("right"), bottom: m("bottom"), left: m("left") }, vertical, rtl, columns, columnGapPx: columns ? Math.round(colGap ?? 36) : undefined, titlePage: titlePage || undefined, evenOdd: evenOdd || undefined, pageBorder, pageNumStart, pageNumFormat, lineNumbers, lineNumberInterval, lineNumberRestart, lineNumberStart, pageVAlign };
+  // Document grid (East Asian layout): with a line grid, lines advance by w:linePitch.
+  const dg = sectPr.getElementsByTagName("w:docGrid")[0];
+  const dgType = dg?.getAttributeNS(W, "type") ?? dg?.getAttribute("w:type") ?? "";
+  const pitch = /^(lines|linesAndChars|snapToChars)$/.test(dgType) ? twipToPx(dg?.getAttributeNS(W, "linePitch") ?? dg?.getAttribute("w:linePitch")) : undefined;
+  const linePitchPx = pitch && pitch > 4 && pitch < 200 ? Math.round(pitch * 100) / 100 : undefined;
+  return { widthPx: Math.round(w), heightPx: Math.round(h), margin: { top: m("top"), right: m("right"), bottom: m("bottom"), left: m("left") }, vertical, rtl, columns, columnGapPx: columns ? Math.round(colGap ?? 36) : undefined, titlePage: titlePage || undefined, evenOdd: evenOdd || undefined, pageBorder, pageNumStart, pageNumFormat, lineNumbers, lineNumberInterval, lineNumberRestart, lineNumberStart, pageVAlign, linePitchPx };
 }
 
 /** The archive key for a relationship target relative to word/ (e.g. "header1.xml"). */
