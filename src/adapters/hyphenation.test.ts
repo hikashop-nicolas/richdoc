@@ -12,6 +12,7 @@ describe("automatic hyphenation", () => {
     expect(readAutoHyphenation({})).toBe(false);
     const styles = `<w:styles ${W}><w:docDefaults><w:rPrDefault><w:rPr><w:lang w:val="de-DE"/></w:rPr></w:rPrDefault></w:docDefaults></w:styles>`;
     expect(readDocDefaults({ "word/styles.xml": strToU8(styles) }).lang).toBe("de-DE");
+    expect(readDocDefaults({ "word/styles.xml": strToU8(styles) }).sizeHalfPt).toBe(20); // no w:sz: 10 pt
   });
 
   it("reads fo:hyphenate and fo:language from the odt default style", () => {
