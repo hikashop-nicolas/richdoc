@@ -487,7 +487,8 @@ function buildImageFrame(img: HTMLElement, ctx: OdfCtx): Element | null {
   const stash = img.getAttribute("data-odt-xml");
   if (stash) {
     const frame = importPassthrough(ctx.doc, stash);
-    if (frame && frame.getElementsByTagName("draw:image")[0]) {
+    const image = frame?.getElementsByTagName("draw:image")[0];
+    if (frame && (image || frame.getElementsByTagName("draw:object")[0] || frame.getElementsByTagName("draw:object-ole")[0])) {
       if (wPx) frame.setAttributeNS(NS.svg, "svg:width", pxToCm(wPx));
       if (hPx) frame.setAttributeNS(NS.svg, "svg:height", pxToCm(hPx));
       setFrameAlt(ctx.doc, frame, alt);

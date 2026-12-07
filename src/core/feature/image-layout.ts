@@ -7,6 +7,7 @@ import { makeDialogAccessible } from "./dialog-a11y";
 import type { ImageWrap } from "../types";
 import { applyCaption, captionAfter, captionText, topBlock } from "./caption";
 import { behindAt, dropWrapped, ghostOf, placeImg, restack, setZ, stack, topZ } from "./stacking";
+import { setupPopovers } from "./popover";
 
 /** Bring forward / send back: the same pictures as the shape bar's. */
 export const ORDER_ICONS = {
@@ -23,6 +24,7 @@ export interface ImageLayoutDeps {
   reposition: () => void; // re-place the resize handle after a layout change moves the image
   replace?: (img: HTMLImageElement) => void; // pick another picture for this one
   resetSize?: (img: HTMLImageElement) => void; // back to the picture's own size
+  setSize?: (img: HTMLImageElement, w: number, h: number) => void; // a size typed in the size panel
 }
 
 export const WRAP_ICONS: Record<"inline" | "square" | "tight" | "topbottom" | "behind" | "front", string> = {
@@ -62,7 +64,7 @@ export const ALIGN_ICONS: Record<"left" | "center" | "right", string> = {
 };
 
 export function setupImageLayout(deps: ImageLayoutDeps) {
-  const { wrap, doc, scroll, mark, getZoom, reposition, replace, resetSize } = deps;
+  const { wrap, doc, scroll, mark, getZoom, reposition, replace, resetSize, setSize } = deps;
   let img: HTMLImageElement | null = null;
 
   const bar = document.createElement("div");
@@ -230,14 +232,81 @@ export function setupImageLayout(deps: ImageLayoutDeps) {
     editAlt();
   });
   bar.append(wrapBtns.inline!, wrapBtns.square!, wrapBtns.tight!, wrapBtns.topbottom!, wrapBtns.behind!, wrapBtns.front!, sep, alignBtns.left!, alignBtns.center!, alignBtns.right!, sepZ, frontBtn, backBtn, sep2, altBtn);
-  if (replace) bar.append(mkBtn(BAR_ICONS.replace, t("replacePicture"), () => { if (img) replace(img); }));
-  if (resetSize) bar.append(mkBtn(BAR_ICONS.reset, t("resetPictureSize"), () => { if (img) { resetSize(img); reposition(); place(); } }));
+  const replaceBtn = replace ? mkBtn(BAR_ICONS.replace, t("replacePicture"), () => { if (img) replace(img); }) : null;
+  const resetBtn = resetSize ? mkBtn(BAR_ICONS.reset, t("resetPictureSize"), () => { if (img) { resetSize(img); reposition(); place(); } }) : null;
+  // An embedded object's size: width and height in centimetres, its proportions kept unless unlocked.
+  const sizeBtn = mkBtn(BAR_ICONS.size, t("objectSize"), () => {});
+  const PX_CM = 96 / 2.54;
+  const num = (label: string) => {
+    const i = document.createElement("input");
+    i.type = "number"; i.min = "0.2"; i.step = "0.1";
+    i.className = "docxedit-shapebar-num";
+    i.title = label;
+    i.setAttribute("aria-label", label);
+    return i;
+  };
+  const wIn = num(t("shapeWidthCm")), hIn = num(t("shapeHeightCm"));
+  const lock = mkBtn(BAR_ICONS.lock, t("shapeKeepRatio"), () => lock.setAttribute("aria-pressed", String(lock.getAttribute("aria-pressed") !== "true")));
+  lock.setAttribute("aria-pressed", "true");
+  const sizeRow = (icon: string, input: HTMLInputElement) => {
+    const r = document.createElement("div");
+    r.className = "rdoc-pop-row";
+    const ic = document.createElement("span");
+    ic.className = "rdoc-pop-icon";
+    ic.setAttribute("aria-hidden", "true");
+    ic.innerHTML = icon;
+    const u = document.createElement("span");
+    u.className = "rdoc-pop-unit";
+    u.textContent = "cm";
+    r.append(ic, input, u);
+    return r;
+  };
+  const lockRow = document.createElement("div");
+  lockRow.className = "rdoc-pop-row";
+  lockRow.appendChild(lock);
+  const sizePanel = document.createElement("div");
+  sizePanel.className = "rdoc-pop-body";
+  sizePanel.append(sizeRow(BAR_ICONS.width, wIn), sizeRow(BAR_ICONS.height, hIn), lockRow);
+  const curSize = (el: HTMLImageElement): [number, number] => [Number(el.getAttribute("width")) || el.getBoundingClientRect().width || 0, Number(el.getAttribute("height")) || el.getBoundingClientRect().height || 0];
+  const showSize = () => {
+    if (!img) return;
+    const [w, h] = curSize(img);
+    wIn.value = String(Math.round((w / PX_CM) * 100) / 100);
+    hIn.value = String(Math.round((h / PX_CM) * 100) / 100);
+  };
+  const typed = (which: "w" | "h") => {
+    const v = parseFloat((which === "w" ? wIn : hIn).value);
+    if (!img || !setSize || !(v > 0)) return;
+    const [w0, h0] = curSize(img);
+    let w = which === "w" ? v * PX_CM : w0, h = which === "h" ? v * PX_CM : h0;
+    if (lock.getAttribute("aria-pressed") === "true" && w0 > 0 && h0 > 0) { if (which === "w") h = (w * h0) / w0; else w = (h * w0) / h0; }
+    setSize(img, w, h);
+    reposition();
+    showSize();
+    place();
+  };
+  wIn.addEventListener("change", () => typed("w"));
+  hIn.addEventListener("change", () => typed("h"));
+  bar.append(sizeBtn);
+  if (replaceBtn) bar.append(replaceBtn);
+  if (resetBtn) bar.append(resetBtn);
   wrap.appendChild(bar);
+  const pops = setupPopovers(wrap, bar);
+  pops.add(sizeBtn, t("objectSize"), sizePanel, showSize);
 
   // Reflect the image's current wrap/align on the buttons; hide alignment for behind/front.
   const sync = (): void => {
     const w = img?.getAttribute("data-rdoc-wrap") ?? "inline";
     for (const [k, b] of Object.entries(wrapBtns)) b.classList.toggle("is-on", k === w);
+    // What this picture offers: an embedded object has its own set.
+    const ole = !!img?.hasAttribute("data-rdoc-ole");
+    const fixed = !!img?.hasAttribute("data-rdoc-inline-only");
+    for (const b of Object.values(wrapBtns)) b.hidden = fixed;
+    sep2.hidden = fixed;
+    altBtn.hidden = ole;
+    if (replaceBtn) replaceBtn.hidden = ole;
+    if (resetBtn) resetBtn.hidden = ole;
+    sizeBtn.hidden = !ole || !setSize;
     const aligned = w === "square" || w === "topbottom" || w === "tight";
     sepZ.hidden = frontBtn.hidden = backBtn.hidden = !(w === "behind" || w === "front");
     sep.hidden = !aligned;
@@ -265,6 +334,7 @@ export function setupImageLayout(deps: ImageLayoutDeps) {
     if (top < 8) top = ir.bottom + 6;
     bar.style.left = `${left}px`;
     bar.style.top = `${top}px`;
+    pops.place();
   };
 
   // Drag a behind/front image to reposition it (offsets are in the doc's own px, so divide the
@@ -330,6 +400,7 @@ export function setupImageLayout(deps: ImageLayoutDeps) {
   });
 
   const onSelect = (next: HTMLImageElement | null): void => {
+    if (next !== img) pops.close();
     img = next;
     if (!img) {
       bar.hidden = true;
@@ -346,6 +417,7 @@ export function setupImageLayout(deps: ImageLayoutDeps) {
     scroll.removeEventListener("scroll", place);
     drag?.flow?.remove();
     drag = null;
+    pops.teardown();
     bar.remove();
     overlay.remove();
   };

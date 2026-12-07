@@ -567,6 +567,9 @@ const dict: Dict = {
   noteToEndnote: "Convert to endnote",
   noteToFootnote: "Convert to footnote",
   noteDelete: "Delete note",
+  embeddedObject: "Embedded object",
+  objectSize: "Object size",
+  deleteObject: "Delete object",
 };
 
 export default dict;

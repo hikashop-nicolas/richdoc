@@ -161,6 +161,17 @@ function buildImageDrawing(ctx: DocxCtx, src: string, widthPx: number, heightPx:
   return r;
 }
 
+/** A VML picture or embedded object resized in the editor: its v:shape's width and height in pt. */
+function resizeVml(run: Element, img: HTMLElement): void {
+  const w = Number(img.getAttribute("width")) || 0, h = Number(img.getAttribute("height")) || 0;
+  if (!w || !h || `${w},${h}` === img.getAttribute("data-rdoc-size")) return;
+  const shape = run.getElementsByTagName("v:shape")[0];
+  if (!shape) return;
+  const pt = (px: number) => `${Math.round(px * 0.75 * 100) / 100}pt`;
+  const rest = (shape.getAttribute("style") ?? "").split(";").map((d) => d.trim()).filter((d) => d && !/^(width|height)\s*:/i.test(d));
+  shape.setAttribute("style", [`width:${pt(w)}`, `height:${pt(h)}`, ...rest].join(";"));
+}
+
 /** Serialize an edited <img> back to a run. A preserved image (data-docx-xml carrying its
  *  original drawing) is rebuilt around its own a:graphic so the blip relationship survives,
  *  picking up the editor's current size + wrap; a brand-new image embeds fresh media. Returns
@@ -191,7 +202,8 @@ function buildImageRun(ctx: DocxCtx, img: HTMLElement): Element | null {
       drawing.replaceChild(makeContainer(ctx.doc, graphic, docPr, cx, cy, layout), container!);
       return run;
     }
-    return run; // non-DrawingML: re-emit verbatim
+    if (run) resizeVml(run, img);
+    return run; // non-DrawingML (VML, an embedded object): as read, sized again when resized
   }
   const src = img.getAttribute("src") ?? "";
   return src.startsWith("data:") ? buildImageDrawing(ctx, src, w, h, layout, alt) : null;

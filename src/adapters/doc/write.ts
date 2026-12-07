@@ -424,7 +424,10 @@ function collectRuns(node: Node, f: Fmt, runs: Run[]): void {
         // An embedded object: the EMBED field again around its preview, its storage copied over.
         const id = Number(el.getAttribute("data-doc-ole"));
         const instr = el.getAttribute("data-doc-ole-instr") || "";
-        const raw = rawAttr ? b64Bytes(rawAttr) : null;
+        let raw = rawAttr ? b64Bytes(rawAttr) : null;
+        // Resized: its preview's PICF scaled, the object data untouched.
+        const [ow, oh] = tag === "img" ? imgDims(el as HTMLElement) : [0, 0];
+        if (raw && ow && oh && `${Math.round(ow)},${Math.round(oh)}` !== el.getAttribute("data-doc-size")) raw = scalePicf(raw, ow, oh);
         if (el.hasAttribute("data-doc-ole-eq")) {
           // An equation re-edited in the editor (it now has LaTeX) or removed no longer matches its object.
           const eq = el.querySelector(".docx-eq");

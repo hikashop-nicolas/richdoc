@@ -437,6 +437,8 @@
 .docxedit-doc p, .docxedit-header p, .docxedit-footer p { margin: 0 0 .6em; }
 .docxedit-doc a { color: #1a56db; }
 .docxedit-doc img { max-width: 100%; height: auto; }
+/* An embedded object's preview fills the object's own box, whatever its picture's shape. */
+.docxedit-doc img[data-rdoc-ole] { max-width: none; height: revert-layer; }
 .docxedit-doc img.sel { outline: 2px solid var(--rdoc-accent, #6e7bff); outline-offset: 1px; }
 /* A selected picture that can be dragged keeps a touch drag for itself instead of scrolling. */
 .docxedit-doc img.sel:is([data-rdoc-wrap="behind"], [data-rdoc-wrap="front"], [data-rdoc-wrap="square"], [data-rdoc-wrap="tight"], [data-rdoc-wrap="topbottom"]) { touch-action: none; }
@@ -602,7 +604,7 @@
 
 .docxedit-img-handle {
   position: absolute; width: 13px; height: 13px; background: var(--rdoc-accent, #6e7bff); border: 2px solid #fff;
-  border-radius: 50%; cursor: nwse-resize; z-index: 15; box-shadow: 0 1px 3px rgba(0, 0, 0, .45);
+  border-radius: 50%; cursor: nwse-resize; z-index: 15; box-shadow: 0 1px 3px rgba(0, 0, 0, .45); touch-action: none;
 }
 .docxedit-img-handle.is-hidden { display: none; }
 .docxedit-img-del {
