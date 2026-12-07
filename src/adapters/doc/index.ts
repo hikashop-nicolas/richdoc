@@ -16,11 +16,12 @@ import type {
   PageGeometry,
   RichDoc,
   RichEditor,
+  SaveLoss,
 } from "../../core/types";
 import { docDop, docToParts } from "./read";
 import { htmlToDoc, type DocComment } from "./write";
 import { docShapeHooks } from "./shape-hooks";
-import { isCfb } from "./cfb";
+import { cfbRootEntries, isCfb } from "./cfb";
 import { isWord2 } from "./fib";
 
 export { docToHtml, docToParts } from "./read";
@@ -46,6 +47,28 @@ function rebuildComments(original: Uint8Array, bodyHtml: string, edits: CommentE
   for (const e of edits.edited) { const c = byId.get(e.id); if (c) c.text = e.text; }
   for (const id of edits.deletedComments) byId.delete(id);
   return [...byId.values()];
+}
+
+// Root entries the writer carries (or that only describe the file); anything else is dropped.
+const DOC_KEPT = new Set(["WordDocument", "1Table", "0Table", "Data", "ObjectPool", "\x05SummaryInformation", "\x05DocumentSummaryInformation", "\x01CompObj", "\x01Ole", "\x03ObjInfo"]);
+
+/** What the .doc writer drops from `bytes`: it regenerates the file from the editor's model. */
+export function docSaveLosses(bytes: Uint8Array): { code: SaveLoss["code"]; detail?: string[] }[] {
+  if (!isCfb(bytes)) return [];
+  let names: string[];
+  try { names = cfbRootEntries(bytes).map((e) => e.name).filter((n) => !DOC_KEPT.has(n)); } catch { return []; }
+  const out: { code: SaveLoss["code"]; detail?: string[] }[] = [];
+  const take = (code: SaveLoss["code"], test: (n: string) => boolean): void => {
+    const hit = names.filter(test);
+    if (hit.length) { out.push({ code, detail: hit }); names = names.filter((n) => !hit.includes(n)); }
+  };
+  take("macros", (n) => n === "Macros" || n === "_VBA_PROJECT_CUR" || n === "VBA");
+  take("signature", (n) => /^(_signatures|_xmlsignatures|\x05DigitalSignature|\x05?MsoDigitalSignature)/i.test(n));
+  take("customData", (n) => n === "MsoDataStore");
+  // Printable names only (control-prefixed property sets are metadata).
+  const rest = names.filter((n) => !/^[\x00-\x1f]/.test(n));
+  if (rest.length) out.push({ code: "storage", detail: rest });
+  return out;
 }
 
 /** Wrap a .doc byte array as an engine adapter: parse, serialize, capabilities. */
@@ -119,6 +142,8 @@ export function createDocAdapter(bytes: Uint8Array): Adapter {
       return { start: cmark(), end: cmark(), ref };
     },
     shapes: docShapeHooks,
+    format: "doc",
+    saveLosses: () => docSaveLosses(original),
     capabilities: {
       shapes: true,
       formFields: ["checkbox", "dropdown", "text", "date"],

@@ -7,7 +7,8 @@
 import { unzipSync } from "fflate";
 import { unzipAsync } from "../../core/zip";
 import { createRichEditor } from "../../core/editor";
-import type { Adapter, CommentEdits, DocDefaultsEdit, EditorOptions, NewCommentMeta, NewStyle, Note, PageGeometry, RichDoc, RichEditor } from "../../core/types";
+import type { Adapter, CommentEdits, DocDefaultsEdit, EditorOptions, NewCommentMeta, NewStyle, Note, PageGeometry, RichDoc, RichEditor, SaveLoss } from "../../core/types";
+import { zipNames } from "../../core/zip";
 import "./docxedit.css";
 import { W } from "./shared";
 import { docxToParts, loadEmbeddedFonts } from "./read";
@@ -96,6 +97,12 @@ export function createDocxAdapter(bytes: Uint8Array, preunzipped?: Record<string
       return themeColors;
     }),
     shapes: docxShapeHooks,
+    format: "docx",
+    // Every part is carried as it was, so only a signature (over the changed parts) is lost.
+    saveLosses: (): { code: SaveLoss["code"]; detail?: string[] }[] => {
+      const sigs = (preunzipped ? Object.keys(preunzipped) : zipNames(original)).filter((n) => n.startsWith("_xmlsignatures/"));
+      return sigs.length ? [{ code: "signature", detail: sigs }] : [];
+    },
     capabilities: {
       comments: true,
       commentReplies: true,

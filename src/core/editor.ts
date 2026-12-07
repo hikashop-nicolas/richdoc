@@ -7,7 +7,9 @@ import { t, getLocale } from "./i18n";
 import { numFmtOf } from "./fieldfmt";
 import { formatPageNumber, firstFontFamily, fontSizeToHalfPt } from "./util";
 import { defaultPageGeometry, paginate } from "./page";
-import type { Adapter, BlockChanges, BlockPosition, DocExtra, EditorOptions, RichEditor, RichDoc, SecGeom, Note, UndoHandler } from "./types";
+import type { Adapter, BlockChanges, BlockPosition, DocExtra, EditorOptions, ReadProblem, RichEditor, RichDoc, SecGeom, Note, UndoHandler } from "./types";
+import { classifyReadFailure } from "./inspect";
+import { closeTopmost, plainText, setupReadOnly, wordLosses } from "./feature/host-api";
 import { setupComments } from "./feature/comments";
 import { setupImages } from "./feature/images";
 import { setupImageLayout } from "./feature/image-layout";
@@ -161,6 +163,7 @@ export function createRichEditor(container: HTMLElement, adapter: Adapter, optio
 
   let parts: RichDoc = { body: "<p><br></p>", header: "", footer: "", comments: [] };
   let readFailed = false;
+  let readProblem: ReadProblem | null = null;
   try {
     parts = adapter.read();
   } catch (e) {
@@ -168,6 +171,7 @@ export function createRichEditor(container: HTMLElement, adapter: Adapter, optio
     // A failed parse must never let the (near-empty) editor overwrite the real
     // file: latch read-only and have getBytes return the original bytes.
     readFailed = true;
+    readProblem = classifyReadFailure(original, adapter.format);
   }
   doc.innerHTML = parts.body || "<p><br></p>";
   // Identity for every block, before anything can edit one. Assigned here rather than on
@@ -667,6 +671,7 @@ export function createRichEditor(container: HTMLElement, adapter: Adapter, optio
   }
   // Reading: nothing editable, so no caret, keyboard or selection handles; restored on the way out.
   let frozen: HTMLElement[] = [];
+  const readOnly = setupReadOnly(wrap);
   const setReadingMode = (on: boolean): void => {
     wrap.classList.toggle("docxedit-reading", on);
     labelFs(on);
@@ -676,7 +681,8 @@ export function createRichEditor(container: HTMLElement, adapter: Adapter, optio
       frozen = [...wrap.querySelectorAll<HTMLElement>('[contenteditable="true"]')];
       for (const f of frozen) f.setAttribute("contenteditable", "false");
     } else {
-      for (const f of frozen) f.setAttribute("contenteditable", "true");
+      if (readOnly.on()) readOnly.adopt(frozen); // still read-only: stays frozen
+      else for (const f of frozen) f.setAttribute("contenteditable", "true");
       frozen = [];
     }
   };
@@ -720,7 +726,7 @@ export function createRichEditor(container: HTMLElement, adapter: Adapter, optio
     const banner = document.createElement("div");
     banner.className = "docxedit-read-error";
     banner.setAttribute("role", "alert");
-    banner.textContent = t("readFailed");
+    banner.textContent = readProblem?.kind === "encrypted" ? t("readEncrypted") : readProblem?.kind === "unsupported" ? t("readUnsupported", { format: readProblem.format ?? "" }) : t("readFailed");
     wrap.append(toolbar, banner, main, bottomBar);
   } else {
     wrap.append(toolbar, main, bottomBar);
@@ -2267,6 +2273,8 @@ export function createRichEditor(container: HTMLElement, adapter: Adapter, optio
   // Table editing toolbar (shown while the caret is in a table cell).
   const tableEdit = caps.tables ? setupTableEdit({ wrap, scroll, mark: markInShape, scheduleReflow }) : null;
 
+  if (options.readOnly) readOnly.set(true);
+
   return {
     isDirty() {
       return !readFailed && dirty;
@@ -2334,6 +2342,27 @@ export function createRichEditor(container: HTMLElement, adapter: Adapter, optio
       printHandler = handler;
     },
     setReadingMode,
+    setReadOnly(on) {
+      readOnly.set(on);
+    },
+    isReadOnly() {
+      return readOnly.on() || readFailed;
+    },
+    closeTopmost() {
+      return closeTopmost(wrap);
+    },
+    readProblem() {
+      return readProblem;
+    },
+    getText() {
+      return plainText(doc);
+    },
+    focus() {
+      if (!readFailed) doc.focus({ preventScroll: true });
+    },
+    saveLosses() {
+      return readFailed ? [] : wordLosses(adapter);
+    },
     printClone() {
       return printClone();
     },
@@ -2424,6 +2453,7 @@ export function createRichEditor(container: HTMLElement, adapter: Adapter, optio
       noteBar.teardown();
       outline.teardown();
       findReplace.teardown();
+      readOnly.teardown();
       assist?.teardown();
       teardownPageView();
       hfBar?.teardown();
