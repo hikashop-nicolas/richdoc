@@ -3,7 +3,7 @@
 // the fields the reader needs; the writer builds a matching FIB in write.ts.
 
 import { ww2Fc } from "./word2";
-import { decode16, decode8, isWw6Fib, ww6DbcsEncoding, ww6Encoding, ww6Fc, type Ww6Info } from "./ww6";
+import { decode16, decode8, isWw6Fib, ww6DbcsEncoding, ww6Encoding, ww6Fc, ww6Olst, type Ww6Info } from "./ww6";
 
 // Indices into FibRgFcLcb97 (each entry is an fc/lcb pair of two uint32s).
 export const FC = {
@@ -107,7 +107,7 @@ export function parseFib(wd: Uint8Array): Fib {
 // Word 6 fc/lcb pairs this reader can use as they are (same layout as Word 97).
 const WW6_PAIRS = new Set([FC.stshf, FC.plcffndRef, FC.plcffndTxt, FC.plcfSed, FC.plcfHdd, FC.plcfBteChpx, FC.plcfBtePapx,
   FC.sttbfffn, FC.plcffldMom, FC.plcffldHdr, FC.plcffldFtn, FC.sttbfBkmk, FC.plcfBkf, FC.plcfBkl, FC.clx,
-  FC.plcfandRef, FC.plcfandTxt, FC.plcffldAtn, FC.plcfendRef, FC.plcfendTxt, FC.plcffldEdn]);
+  FC.plcfandRef, FC.plcfandTxt, FC.plcffldAtn, FC.plcfendRef, FC.plcfendTxt, FC.plcffldEdn, FC.dop]);
 
 /** A Word for Windows 1.x / 2.0 file (wIdent 0xA59B / 0xA5DB): no compound file, the FIB at byte 0. */
 export function isWord2(b: Uint8Array): boolean {
@@ -139,7 +139,7 @@ function parseFib6(wd: Uint8Array, word2 = false): Fib {
     cpnBteChp: word2 ? w2(0x142) : u16(0x18e),
     pnPapFirst: word2 ? w2(0x140) : u16(0x18c),
     cpnBtePap: word2 ? w2(0x144) : u16(0x190),
-    num: { keys: new Map(), entries: [] },
+    num: { keys: new Map(), entries: [], olst: word2 ? undefined : ww6Olst(wd) },
   };
   return {
     tableStream: "WordDocument",

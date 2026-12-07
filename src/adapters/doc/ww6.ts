@@ -198,13 +198,41 @@ function tdef97(v: Uint8Array): number[] {
 
 /** Word 6 autonumbering met while reading paragraphs: each distinct ANLD + level gets a
  *  provisional list id, which ww6ListTables turns into real lists once the text is read. */
-export interface Ww6Numbering { keys: Map<string, number>; entries: { anld: Uint8Array; lvl: number }[] }
+export interface Ww6Numbering { keys: Map<string, number>; entries: { anld: Uint8Array; lvl: number }[]; olst?: Uint8Array }
+
+/** The first section's outline numbering (sprmSOlstAnm): an OLST, nine ANLVs then the shared text. */
+export function ww6Olst(wd: Uint8Array): Uint8Array | undefined {
+  const sed = ww6Fc(wd, 6);
+  if (sed.lcb < 16) return undefined;
+  const n = Math.floor((sed.lcb - 4) / 16);
+  for (let k = 0; k < n; k++) {
+    const at = sed.fc + (n + 1) * 4 + k * 12 + 2;
+    const fcSepx = (wd[at]! | (wd[at + 1]! << 8) | (wd[at + 2]! << 16) | (wd[at + 3]! << 24)) >>> 0;
+    if (fcSepx === 0xffffffff || fcSepx + 2 > wd.length) continue;
+    const o = findSprm6(wd.subarray(fcSepx + 2, Math.min(wd.length, fcSepx + 2 + (wd[fcSepx]! | (wd[fcSepx + 1]! << 8)))), 133);
+    if (o && o.length >= 148) return o;
+  }
+  return undefined;
+}
+
+// Outline level `lvl` (0-based) of an OLST as a Word 6 ANLD: its ANLV, then its text. Each level's
+// text follows the previous levels' in the shared array (cxchTextAfter is a level's text length).
+function olstAnld(olst: Uint8Array, lvl: number): Uint8Array {
+  const anld = new Uint8Array(52);
+  anld.set(olst.subarray(lvl * 16, lvl * 16 + 16));
+  let off = 0;
+  for (let k = 0; k < lvl; k++) off += olst[k * 16 + 2] ?? 0;
+  const chars = olst.subarray(148);
+  if (off + (anld[2] ?? 0) > chars.length) off = 0;
+  anld.set(chars.subarray(off, off + 32), 20);
+  return anld;
+}
 
 /** Translate a Word 6 grpprl to the Word 97 sprms the reader decodes; the rest is dropped.
  *  With `num`, a paragraph's autonumber (sprmPAnld, sprmPNLvlAnm) becomes a provisional list. */
 export function grpprl6to8(g: Uint8Array, num?: Ww6Numbering): Uint8Array {
   const out: number[] = [];
-  let anld: Uint8Array | undefined, nLvl = 0;
+  let anld: Uint8Array | undefined, nLvl = -1;
   const op16 = (op: number, v: ArrayLike<number>) => { out.push(op & 0xff, op >> 8); for (let k = 0; k < v.length; k++) out.push(v[k]!); };
   for (let i = 0; i < g.length;) {
     const op = g[i++]!;
@@ -224,8 +252,11 @@ export function grpprl6to8(g: Uint8Array, num?: Ww6Numbering): Uint8Array {
     else if (op >= 38 && op <= 41) op16(0x6424 + op - 38, brc80(v[0]! | (v[1]! << 8)));
     else if (op === 190) { const t = tdef97(v); op16(0xd608, [(t.length + 1) & 0xff, (t.length + 1) >> 8, ...t]); }
     else if (op === 12) anld = v; // sprmPAnld
-    else if (op === 13) nLvl = v[0] ?? 0; // sprmPNLvlAnm: 1..9 outline level, 10 numbered, 11 bulleted
+    else if (op === 13) nLvl = v[0] ?? -1; // sprmPNLvlAnm: 1..9 outline level, 10 numbered, 11 bulleted
   }
+  // an outline level with no ANLD of its own numbers as the section's outline list says
+  if (num && !anld && nLvl >= 1 && nLvl <= 9 && num.olst) anld = olstAnld(num.olst, nLvl - 1);
+  if (num && nLvl === 0) op16(0x460b, [0, 0]); // numbering turned off over a numbered style
   if (num && anld && anld.length >= 20 && nLvl >= 1 && nLvl <= 11) {
     const key = `${nLvl}:${Array.from(anld).join(",")}`;
     let id = num.keys.get(key);

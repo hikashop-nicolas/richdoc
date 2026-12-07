@@ -751,7 +751,8 @@ function parseStyleChps(table: Uint8Array, fc: number, lcb: number, fonts: strin
     // UpxPapx = istd (2) + a PAPX grpprl; decodeParaSprms reads exactly that shape (istd, then sprms).
     const cbUpxPapx = dv.getUint16(p, true);
     const upxPapx = table.subarray(fc + p + 2, fc + p + 2 + cbUpxPapx);
-    const pap = p + 2 + cbUpxPapx <= std + cbStd && cbUpxPapx >= 2 ? decodeParaSprms(ww6 ? Uint8Array.from([...upxPapx.subarray(0, 2), ...grpprl(upxPapx.subarray(2))]) : upxPapx) : {};
+    // a Word 6 style's autonumbering (its ANLD, or an outline level of the section's OLST) is a list
+    const pap = p + 2 + cbUpxPapx <= std + cbStd && cbUpxPapx >= 2 ? decodeParaSprms(ww6 ? Uint8Array.from([...upxPapx.subarray(0, 2), ...grpprl6to8(upxPapx.subarray(2), ww6.num)]) : upxPapx) : {};
     p += 2 + cbUpxPapx;
     if (cbUpxPapx % 2) p++;
     if (p + 2 > std + cbStd) { raw.set(istd, { istdBase, chp: {}, pap, name, stk, sti }); continue; }

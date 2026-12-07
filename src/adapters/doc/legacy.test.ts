@@ -20,10 +20,11 @@ interface Ww6Opts {
   papx?: number[]; // Word 6 sprms of the one paragraph run
   fonts?: { name: string; chs: number }[];
   pieces?: { cp: number; fc: number }[]; // a complex file: piece starts, then the end CP
-  paras?: { len: number; papx: number[] }[]; // several paragraph runs instead of one
+  paras?: { len: number; papx: number[]; istd?: number }[]; // several paragraph runs instead of one
   ccps?: Record<number, number>; // more FIB counts by offset (0x44 ccpAtn, 0x48 ccpEdn, 0x4c ccpTxbx)
   extra?: [number, number[]][]; // more tables by their Word 97 FIB index
   raw?: [number, number[]][]; // bytes at fixed offsets
+  sepx?: number[]; // more Word 6 section sprms
 }
 function ww6Doc(o: Ww6Opts): Uint8Array {
   const wd = new Uint8Array(4096);
@@ -52,7 +53,7 @@ function ww6Doc(o: Ww6Opts): Uint8Array {
     const cw = Math.ceil((2 + r.papx.length) / 2);
     top -= 2 + cw * 2;
     top &= ~1;
-    wd[pap + (runs.length + 1) * 4 + k * 7] = top / 2; wd[pap + top] = cw; wd.set(r.papx, pap + top + 3);
+    wd[pap + (runs.length + 1) * 4 + k * 7] = top / 2; wd[pap + top] = cw; wd[pap + top + 1] = r.istd ?? 0; wd.set(r.papx, pap + top + 3);
   });
   dv.setUint32(pap + runs.length * 4, fc, true); wd[pap + 511] = runs.length;
   dv.setUint16(0x18a, 2, true); dv.setUint16(0x18c, 3, true); // pnChpFirst, pnPapFirst
@@ -73,7 +74,7 @@ function ww6Doc(o: Ww6Opts): Uint8Array {
     return [5 + name.length, 0, 0x90, 1, f.chs, 0, ...name, 0];
   });
   pair(FC.sttbfffn, [(ffns.length + 2) & 0xff, (ffns.length + 2) >> 8, ...ffns]);
-  const sepx = [164, 0x82, 0x2e, 165, 0xc6, 0x41, 153, o.grpfIhdt ?? 0]; // A4: 11906 x 16838 twips
+  const sepx = [164, 0x82, 0x2e, 165, 0xc6, 0x41, 153, o.grpfIhdt ?? 0, ...(o.sepx ?? [])]; // A4: 11906 x 16838 twips
   const fcSepx = 3584;
   wd.set([sepx.length, 0, ...sepx], fcSepx);
   pair(FC.plcfSed, [...u32(0), ...u32(o.ccpText), 0, 0, ...u32(fcSepx), 0, 0, 0, 0, 0, 0]);
@@ -169,6 +170,41 @@ describe("Word 6 comments, lists and revisions", () => {
     // Saved as Word 97, each run keeps its own numbering.
     const back = new DOMParser().parseFromString(docToHtml(htmlToDoc(parts.body, undefined, undefined, undefined, undefined, { source: src })), "text/html");
     expect(Array.from(back.querySelectorAll("li"), (e) => `${(e as HTMLElement).style.listStyleType.replace(/['"]/g, "")}${e.textContent}`)).toEqual(["1. One", "2. Two", "1. Three", "\u2022 Dot"]);
+  });
+
+  it("numbers headings from their style's outline level and the section's OLST", () => {
+    // Normal, then "heading 1" whose UPX says sprmPNLvlAnm 1; the section's level 1 is "1."
+    const std = (sti: number, base: number, name: string, papx: number[]) => {
+      const head = [sti, 0, 1 | (base << 4) & 0xff, base >> 4, 2, 0, 0, 0, 0, 0, name.length, ...ascii(name), 0];
+      if (head.length & 1) head.push(0);
+      const body = [...head, papx.length, 0, ...papx, ...(papx.length & 1 ? [0] : []), 0, 0];
+      return [body.length & 0xff, body.length >> 8, ...body];
+    };
+    const stsh = [4, 0, 2, 0, 10, 0, ...std(0, 0xfff, "Normal", [0, 0]), ...std(1, 0, "heading 1", [1, 0, 13, 1])];
+    const olst = new Array(212).fill(0);
+    olst[2] = 1; olst[10] = 1; olst[148] = 0x2e; // level 1: arabic, then "."
+    const text = "Intro\rBody\rNext\rOff\r";
+    const doc = ww6Doc({
+      text: ascii(text), ccpText: text.length, sepx: [133, 212, ...olst], extra: [[FC.stshf, stsh]],
+      paras: [{ len: 6, papx: [], istd: 1 }, { len: 5, papx: [] }, { len: 5, papx: [], istd: 1 }, { len: 4, papx: [13, 0], istd: 1 }],
+    });
+    const d = new DOMParser().parseFromString(docToParts(doc).body, "text/html");
+    const labels = Array.from(d.body.querySelectorAll("li, p, h1"), (e) => `${(e as HTMLElement).style.listStyleType.replace(/['"]/g, "")}${e.textContent}`);
+    expect(labels).toEqual(["1. Intro", "Body", "2. Next", "Off"]);
+    // Saved as Word 97, the headings keep their numbers.
+    const back = new DOMParser().parseFromString(docToHtml(htmlToDoc(docToParts(doc).body, undefined, undefined, undefined, undefined, { source: doc })), "text/html");
+    expect(Array.from(back.body.querySelectorAll("li, p, h1"), (e) => `${(e as HTMLElement).style.listStyleType.replace(/['"]/g, "")}${e.textContent}`)).toEqual(labels);
+  });
+
+  it("reads the note number format from the Dop", () => {
+    const main = "See\x02\r", edn = "\x02An endnote\r\r";
+    const dop = new Array(84).fill(0);
+    dop[0x36] = 0x80; dop[0x37] = 0; // nfcEdnRef 2: lower roman
+    const parts = docToParts(ww6Doc({
+      text: ascii(main + edn), ccpText: main.length, ccps: { 0x48: edn.length },
+      extra: [[FC.plcfendRef, [...u32le(3), ...u32le(5), 1, 0]], [FC.plcfendTxt, [...u32le(0), ...u32le(13), ...u32le(14)]], [FC.dop, dop]],
+    }));
+    expect(parts.noteFormats).toEqual({ footnote: "decimal", endnote: "lowerRoman" });
   });
 
   it("names the author of a tracked insertion", () => {
