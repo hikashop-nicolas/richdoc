@@ -2319,7 +2319,12 @@ function writeDoc(bodyHtml: string, page?: PageGeometry, notes?: Note[], comment
   pushBoxes(1, hddParas);
   // With any other part present, one more paragraph mark closes the document ([MS-DOC] Document Parts).
   const docEndMark = paras.length > mainParas.length;
-  if (docEndMark) paras.push({ align: 0, runs: [], istd: 0 });
+  // It carries the last main paragraph's properties, as Word writes it: Word for the web
+  // formats that paragraph from this mark and drops its bullet otherwise.
+  const lastMain = mainParas[mainParas.length - 1];
+  if (docEndMark) paras.push(lastMain && !lastMain.table
+    ? { ...lastMain, runs: [], list: lastMain.list && { ...lastMain.list }, endChar: undefined, secBreak: undefined, secBands: undefined, noteBoundary: undefined, hddStory: undefined, boxStory: undefined }
+    : { align: 0, runs: [], istd: 0 });
   // Source lists keep their 1-based index; ours come after them: the shared bulleted and
   // numbered lists, then one per tree that has its own.
   const srcLfoCount = listSrc?.lists.lfos.length ?? 0;
@@ -2436,8 +2441,13 @@ function writeDoc(bodyHtml: string, page?: PageGeometry, notes?: Note[], comment
       charRuns.push({ fcStart: fcAt(startCp), fcEnd: fcAt(chars.length), grpprl: chpxGrpprl(r, fontTable.ftc, rmIbst) });
     }
     chars.push(p.endChar ?? 0x0d); // paragraph / cell / row mark
-    // The paragraph's CHPX must also cover its mark; extend the last run to include it.
-    charRuns[charRuns.length - 1].fcEnd = fcAt(chars.length);
+    // The mark takes the last run's CHPX, but never a special char's: a list marker formats
+    // from the mark, and Word for the web drops a bullet whose mark has sprmCFSpec.
+    const last = runList[runList.length - 1]!;
+    if (last.special || last.oleId !== undefined || last.picLoc !== undefined) {
+      const plain: Run = { ...last, text: "", special: false, oleId: undefined, picLoc: undefined, formData: undefined, iss: last.fnRef ? undefined : last.iss };
+      charRuns.push({ fcStart: fcAt(chars.length - 1), fcEnd: fcAt(chars.length), grpprl: chpxGrpprl(plain, fontTable.ftc, rmIbst) });
+    } else charRuns[charRuns.length - 1].fcEnd = fcAt(chars.length);
     paraRuns.push({ fcStart: fcAt(paraStartCp), fcEnd: fcAt(chars.length), grpprl: hugePapx(papxGrpprl(p, textTw), dataBuf), istd: p.istd });
     if (p.secBreak) sectionEnds.push({ endCp: chars.length, geom: p.secBreak });
   }
