@@ -523,6 +523,9 @@ function readFkpSpans<T>(
   ww6?: Ww6Info,
 ): Span<T>[] {
   if (lcbPlc < 8 || fcPlc + lcbPlc > table.length) return [];
+  const decodeAll = decode;
+  // A run whose sprms run off their page reads as unformatted rather than failing the page.
+  decode = (g) => { try { return decodeAll(g); } catch { return decodeAll(new Uint8Array(0)); } };
   const plc = table.subarray(fcPlc, fcPlc + lcbPlc);
   const pdv = new DataView(plc.buffer, plc.byteOffset, plc.byteLength);
   const n = Math.floor((lcbPlc - 4) / 8);
@@ -533,11 +536,16 @@ function readFkpSpans<T>(
   const bx = ww6 ? 7 : 13; // a Word 6 PAPX FKP keeps a 6-byte PHE per run, Word 97 a 12-byte one
   const spans: Span<T>[] = [];
   for (const pn of pns) {
+    const before = spans.length;
+    try { readPage(pn); } catch { spans.length = before; } // a damaged page costs only its own runs
+  }
+  return spans;
+  function readPage(pn: number): void {
     const fkp = wd.subarray(pn * 512, pn * 512 + 512);
-    if (fkp.length < 512) continue;
+    if (fkp.length < 512) return;
     const fdv = new DataView(fkp.buffer, fkp.byteOffset, fkp.byteLength);
     const crun = fkp[511];
-    if ((crun + 1) * 4 + crun * (isPapx ? bx : 1) > 511) continue; // a damaged page
+    if ((crun + 1) * 4 + crun * (isPapx ? bx : 1) > 511) return; // a damaged page
     const fcs: number[] = [];
     for (let r = 0; r <= crun; r++) fcs.push(fdv.getUint32(r * 4, true));
     const wordOffBase = 4 * (crun + 1);
@@ -572,7 +580,6 @@ function readFkpSpans<T>(
       spans.push({ fcStart: fcs[r], fcEnd: fcs[r + 1], props });
     }
   }
-  return spans;
 }
 
 /** Map a logical character position to its byte offset, using the piece table. */
@@ -586,8 +593,26 @@ function makeCpToFc(pieces: Piece[]): (cp: number) => number {
   };
 }
 
+// Whether a span list is in order without overlaps (so a binary search finds the same span).
+const spanOrder = new WeakMap<Span<unknown>[], { n: number; ordered: boolean }>();
 function lookup<T>(spans: Span<T>[], fc: number): T | undefined {
-  for (const s of spans) if (fc >= s.fcStart && fc < s.fcEnd) return s.props;
+  let o = spanOrder.get(spans);
+  if (!o || o.n !== spans.length) {
+    let ordered = true;
+    for (let k = 1; k < spans.length && ordered; k++) ordered = spans[k]!.fcStart >= spans[k - 1]!.fcEnd;
+    spanOrder.set(spans, (o = { n: spans.length, ordered }));
+  }
+  if (!o.ordered) {
+    for (const s of spans) if (fc >= s.fcStart && fc < s.fcEnd) return s.props;
+    return undefined;
+  }
+  let lo = 0, hi = spans.length - 1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1, s = spans[mid]!;
+    if (fc < s.fcStart) hi = mid - 1;
+    else if (fc >= s.fcEnd) lo = mid + 1;
+    else return s.props;
+  }
   return undefined;
 }
 
