@@ -244,6 +244,21 @@ describe("doc write -> read round trip", () => {
     expect(html).toMatch(/<p>MYTITLE<\/p><div class="docx-field-toc">/);
   });
 
+  it("ends a table of contents at its own field end, past its entries' nested fields", () => {
+    const toc = '<div class="docx-field-toc"><div class="docx-field-toc-row toc-h1"><span class="docx-field-toc-text">Alpha</span><span class="docx-field-toc-page">2</span></div></div>';
+    const s = readCfb(htmlToDoc(`${toc}<p><a href="http://example.com/">Stale</a> 3</p><p>Z</p><p>After.</p><h1>Alpha</h1>`));
+    // Move the TOC's end past a hyperlink entry, as Word nests HYPERLINK/PAGEREF in each entry.
+    const wd = s.get("WordDocument")!.slice();
+    const text = new TextDecoder("utf-16le").decode(wd);
+    const tocEnd = text.indexOf("\x15", text.indexOf("\x13 TOC"));
+    expect(text.slice(tocEnd - 2, tocEnd)).toBe("\t2");
+    wd[tocEnd * 2] = 0x20;
+    wd[text.indexOf("Z\r") * 2] = 0x15;
+    const html = docToHtml(writeCfb([...s].map(([name, data]) => ({ name, data: name === "WordDocument" ? wd : data }))));
+    expect(html).not.toContain("Stale");
+    expect(html).toMatch(/<div class="docx-field-toc"><\/div><p>After\.<\/p>/);
+  });
+
   it("keeps a legacy dropdown form field and its chosen entry", () => {
     // NilPICFAndBinData { lcb, cbHeader 0x44, 62 bytes } + FFData for a dropdown on entry 1.
     const u16 = (n: number) => [n & 0xff, n >> 8];
@@ -561,6 +576,16 @@ describe("doc write -> read round trip", () => {
     const parts = docToParts(htmlToDoc(body, page as unknown as Parameters<typeof htmlToDoc>[1]));
     expect(parts.page?.widthPx).toBe(1123); // last section = landscape
     expect(parts.body).toMatch(/data-rdoc-secbreak="[^"]*&quot;w&quot;:794/); // first section = portrait
+  });
+
+  it("keeps a page-geometry section ahead of a two-column one out of its columns", () => {
+    const g = (o: object) => JSON.stringify({ w: 816, h: 1056, mt: 96, mr: 96, mb: 96, ml: 96, ...o }).replace(/"/g, "&quot;");
+    const body = `<p data-rdoc-secbreak="${g({})}">single</p><p data-rdoc-secbreak="${g({ cols: 2, colGap: 48 })}">two</p><p>single again</p>`;
+    const page = { widthPx: 816, heightPx: 1056, margin: { top: 96, right: 96, bottom: 96, left: 96 } };
+    const html = docToParts(htmlToDoc(body, page as unknown as Parameters<typeof htmlToDoc>[1])).body;
+    // The first section matches the page but still ends before the columns start.
+    expect(html).toMatch(/<p[^>]*data-rdoc-secbreak="[^"]*&quot;ml&quot;:96}"[^>]*>single<\/p>/);
+    expect(html).toMatch(/<p[^>]*data-rdoc-secbreak="[^"]*&quot;cols&quot;:2[^"]*"[^>]*>two<\/p>/);
   });
 
   it("saves a text box read with its shape as a positioned text box", () => {

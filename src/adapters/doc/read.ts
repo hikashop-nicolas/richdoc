@@ -1792,10 +1792,9 @@ function readParts(bytes: Uint8Array): DocParts {
   const sectionBreaks = new Map<number, string>();
   for (let k = 0; k < sections.length - 1; k++) {
     const g = sections[k].geom;
-    // Only mark a break when the section's page geometry actually differs from the document's: a
-    // same-geometry (typically continuous) section break needs no separate page layout, and forcing
-    // one would switch on the multi-section renderer (per-section page cards) unnecessarily.
-    if (g && secGeomJson(g) !== pageJson) sectionBreaks.set(sections[k].endCp - 1, secGeomJson(g));
+    const next = sections[k + 1].geom;
+    // Mark a break only where the geometry changes: an unmarked section joins the next one.
+    if (g && secGeomJson(g) !== (next ? secGeomJson(next) : pageJson)) sectionBreaks.set(sections[k].endCp - 1, secGeomJson(g));
   }
 
   // Footnote / endnote subdocuments follow the main text in CP order: main, footnote,
@@ -2022,6 +2021,7 @@ function buildHtml(
     return true;
   };
   let pendingToc = false; // inside a TOC field's result (emit an empty toc div; engine rebuilds it)
+  let tocNest = 0; // fields open inside a TOC's result (its entries' HYPERLINK/PAGEREF), skipped whole
   let pendingEmbed = false; // inside an EMBED field wrapping an equation OLE object
   let swallowNextPara = false; // drop the para mark that terminates the last TOC entry
   let pendingSecBreak = ""; // SecGeom JSON to attach to the next paragraph (a section boundary)
@@ -2231,6 +2231,11 @@ function buildHtml(
     const cmtOpen = cmtRanges.open.get(cp);
     if (cmtOpen) { flushRun(); runHtml += `<span class="docx-comment" data-comment-id="${esc(cmtOpen)}">`; }
     const c = text.charCodeAt(cp);
+    if (pendingToc && !inInstr && (c === FIELD_BEGIN || tocNest)) {
+      if (c === FIELD_BEGIN) tocNest++;
+      else if (c === FIELD_END) tocNest--;
+      continue;
+    }
     if (c === FIELD_BEGIN) {
       flushRun();
       inInstr = true;
