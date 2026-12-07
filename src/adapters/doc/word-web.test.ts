@@ -107,4 +107,12 @@ describe("doc structures Word for the web requires", () => {
     expect(cps[cps.length - 2]).toBe(fib.ccpHdd - 1);
     expect(cps.slice(0, -1).every((c) => c < fib.ccpHdd)).toBe(true);
   });
+
+  it("closes the document with one paragraph mark past its last part, only when it has other parts", () => {
+    const textLen = (bytes: Uint8Array) => { const { fib, at } = open(bytes); const clx = at(FC.clx); return { fib, end: new DataView(clx.buffer, clx.byteOffset).getUint32(5 + 4, true) }; };
+    const plain = textLen(htmlToDoc("<p>Body.</p>"));
+    expect(plain.end).toBe(plain.fib.ccpText);
+    const { fib, end } = textLen(htmlToDoc("<p>Body.</p>", undefined, undefined, undefined, { header: "<p>Head</p>" }));
+    expect(end).toBe(fib.ccpText + fib.ccpHdd + 1);
+  });
 });

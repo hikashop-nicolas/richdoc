@@ -2307,6 +2307,9 @@ function writeDoc(bodyHtml: string, page?: PageGeometry, notes?: Note[], comment
   };
   pushBoxes(0, mainParas);
   pushBoxes(1, hddParas);
+  // With any other part present, one more paragraph mark closes the document ([MS-DOC] Document Parts).
+  const docEndMark = paras.length > mainParas.length;
+  if (docEndMark) paras.push({ align: 0, runs: [], istd: 0 });
   // Source lists keep their 1-based index; ours come after them: the shared bulleted and
   // numbered lists, then one per tree that has its own.
   const srcLfoCount = listSrc?.lists.lfos.length ?? 0;
@@ -2442,7 +2445,7 @@ function writeDoc(bodyHtml: string, page?: PageGeometry, notes?: Note[], comment
   const ccpOf = (tag: string): number => {
     const i = present.findIndex(([t]) => t === tag);
     if (i < 0) return 0;
-    return (i + 1 < present.length ? present[i + 1][1] : total) - present[i][1];
+    return (i + 1 < present.length ? present[i + 1][1] : total - (docEndMark ? 1 : 0)) - present[i][1];
   };
   const ccpFtn = ccpOf("ftn"), ccpHdd = ccpOf("hdd"), ccpAtn = ccpOf("atn"), ccpEdn = ccpOf("edn"), ccpTxbx = ccpOf("txbx"), ccpHdrTxbx = ccpOf("hdrtxbx");
   // Each slot starts where it was written, or (empty) where the next written one starts.
