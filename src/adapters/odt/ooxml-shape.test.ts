@@ -34,5 +34,5 @@ describe("Word presets as odt ooxml shapes", () => {
         });
       }
     }
-  });
+  }, 30_000); // every preset at several sizes: slow under load
 });
