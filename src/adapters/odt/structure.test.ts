@@ -170,3 +170,29 @@ describe("odt paragraph indents, spacing and direction", () => {
     expect(p3).toContain('style:writing-mode="rl-tb"');
   });
 });
+
+describe("odt picture crop", () => {
+  const PNG = "iVBORw0KGgoAAAANSUhEUgAAAGQAAAAyCAIAAAAlV+npAAAAmElEQVR4nO3OUQkAIABEsetfWiv4Nx4IC7Cd7XvkByF+EOIHIX4Q4gchfhDiByF+EOIHIX4Q4gchfhDiByF+EOIHIX4Q4gchfhDiByF+EOIHIX4Q4gchfhDiByF+EOIHIX4Q4gchfhDiByF+EOIHIX4Q4gchfhDiByF+EOIHIX4Q4gchfhDiByF+EOIHIX4Q4gchfhDiByEXv7d1ljdSb+AAAAAASUVORK5CYII=";
+  const src = (() => {
+    const base = unzipSync(
+      odt(
+        '<text:p>A<draw:frame draw:style-name="fr1" text:anchor-type="paragraph" svg:width="2cm" svg:height="1cm"><draw:image xlink:href="Pictures/p.png"/></draw:frame></text:p>',
+        '<style:style style:name="fr1" style:family="graphic"><style:graphic-properties style:wrap="parallel" style:horizontal-pos="left" fo:clip="rect(0.13229cm, 0.26458cm, 0cm, 0.52917cm)" draw:luminance="10%"/></style:style>',
+      ),
+    );
+    base["Pictures/p.png"] = Uint8Array.from(atob(PNG), (c) => c.charCodeAt(0));
+    return zipSync(base);
+  })();
+
+  it("shows only the kept part of a cropped picture", () => {
+    expect(odtToHtml(src)).toContain("object-view-box:inset(10% 10% 0% 20%)");
+  });
+
+  it("keeps the crop and adjustments when a floating picture is saved", () => {
+    const xml = save(odtToHtml(src).replace(">A<", ">A edited<"), src);
+    const name = xml.match(/<draw:frame draw:style-name="([^"]+)"/)?.[1] ?? "";
+    const st = xml.match(new RegExp(`<style:style style:name="${name}"[^]*?</style:style>`))?.[0] ?? "";
+    expect(st).toContain('fo:clip="rect(0.13229cm, 0.26458cm, 0cm, 0.52917cm)"');
+    expect(st).toContain('draw:luminance="10%"');
+  });
+});

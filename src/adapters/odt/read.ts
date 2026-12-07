@@ -12,6 +12,7 @@ import { fieldHtml } from "../../core/feature/form-fields";
 import { ODF_ALIGN, escapeHtml, escapeAttr, inlinePass, blockPass, passthroughAttr, serializePassthrough, FMT0, IMG_MIME, odtTableRows } from "./shared";
 import type { Fmt, PFmt } from "./shared";
 import { collectGraphicStyles, readOdtLayout } from "./image-layout";
+import { clipCss } from "./crop";
 import { odtChartSvgUrl, readOdtChart } from "./chart";
 import { chartXmlIn, objectDir } from "./chart-hooks";
 import type { GraphicStyleInfo } from "./image-layout";
@@ -371,7 +372,10 @@ function imageHtml(frame: Element, ctx: RCtx): string {
   if (!bytes) return inlinePass(frame); // can't resolve (object without a size, unknown): keep verbatim
   const ext = (href.split(".").pop() ?? "png").toLowerCase();
   const mime = IMG_MIME[ext] ?? "image/png";
-  return `<img src="data:${mime};base64,${bytesToBase64(bytes)}" alt="${escapeAttr(alt)}" contenteditable="false"${passthroughAttr(frame)}${dims}${lay}>`;
+  // A cropped picture shows only its kept part, stretched to the frame as LibreOffice does.
+  const crop = clipCss(ctx.graphicStyles.get(frame.getAttribute("draw:style-name") ?? "")?.clip, bytes, lenToPx);
+  const look = crop ? (lay.includes(' style="') ? lay.replace(' style="', ` style="${crop};`) : `${lay} style="${crop}"`) : lay;
+  return `<img src="data:${mime};base64,${bytesToBase64(bytes)}" alt="${escapeAttr(alt)}" contenteditable="false"${passthroughAttr(frame)}${dims}${look}>`;
 }
 
 /** An object's replacement picture as a URL the browser can show, or null (e.g. a StarView metafile). */
