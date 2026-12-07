@@ -79,6 +79,13 @@ interface CharProps {
   rmDate?: string; // revision date (YYYY-MM-DD)
   lid?: number; // sprmCRgLid0: the language of Western text
   lid80?: number; // sprmCRgLid0_80: the same, as older writers store it
+  iss?: number; // sprmCIss: 1 superscript, 2 subscript
+  vanish?: boolean; // sprmCFVanish: hidden text
+  dstrike?: boolean; // sprmCFDStrike: double strikethrough
+  kul?: number; // sprmCKul: the underline kind (1 single, 3 double, 4 dotted, 6 thick, 7 dash, 11 wave...)
+  dxaSpace?: number; // sprmCDxaSpace: extra character spacing, in twips
+  shd?: string; // sprmCShd / sprmCShd80: run shading #rrggbb
+  istd?: number; // sprmCIstd: the run's character style
 }
 
 // Decode a Word DTTM (packed 32-bit date) to YYYY-MM-DD; empty if zero.
@@ -341,9 +348,35 @@ function decodeCharSprms(g: Uint8Array, fonts: string[] = []): CharProps {
       case 0x083a: // sprmCFSmallCaps
         if (v[0] !== 0x80) p.smallCaps = v[0] !== 0;
         break;
-      case 0x2a3e:
+      case 0x2a3e: // sprmCKul
         p.u = v[0] !== 0;
+        p.kul = v[0];
         break;
+      case 0x2a48: // sprmCIss
+        p.iss = v[0];
+        break;
+      case 0x083c: // sprmCFVanish
+        p.vanish = v[0] === 1 || v[0] === 0x81;
+        break;
+      case 0x2a53: // sprmCFDStrike
+        p.dstrike = v[0] === 1 || v[0] === 0x81;
+        break;
+      case 0x8840: // sprmCDxaSpace
+        p.dxaSpace = (v[0]! | (v[1]! << 8)) << 16 >> 16;
+        break;
+      case 0x4a30: // sprmCIstd
+        p.istd = v[0]! | (v[1]! << 8);
+        break;
+      case 0x4866: { // sprmCShd80: icoFore(5) icoBack(5) ipat(6)
+        const w = v[0]! | (v[1]! << 8), ipat = w >> 10, ico = ipat === 1 ? w & 0x1f : (w >> 5) & 0x1f;
+        if (ico && ipat <= 1) p.shd = "#" + ICO_HEX[ico]; else if (ipat === 0) p.shd = undefined;
+        break;
+      }
+      case 0xca71: { // sprmCShd: a Shd {cvFore, cvBack, ipat}
+        const ipat = v[8]! | (v[9]! << 8);
+        p.shd = (ipat === 1 ? shdCv(v, 0) : ipat === 0 ? shdCv(v, 4) : null) ?? undefined;
+        break;
+      }
       case 0x4a43:
         p.sizeHalf = v[0] | (v[1] << 8);
         break;
@@ -590,7 +623,7 @@ function parseStyleHeadings(table: Uint8Array, fc: number, lcb: number): Map<num
 // a paragraph in a named style (e.g. a bold "Title") render styled even when its runs carry no
 // direct character formatting. Each STD holds a UpxChpx (a CHPX grpprl) after its STDF + name +
 // UpxPapx; toggle sprms (bold value 0x81) read as on, which matches heading/title styles.
-interface StyleProps { chp: CharProps; pap: ParaProps }
+interface StyleProps { chp: CharProps; pap: ParaProps; name?: string; stk?: number; sti?: number; istdBase?: number }
 function parseStyleChps(table: Uint8Array, fc: number, lcb: number, fonts: string[], ww6?: Ww6Info): Map<number, StyleProps> {
   const resolved = new Map<number, StyleProps>();
   if (lcb < 6 || fc + lcb > table.length) return resolved;
@@ -600,7 +633,7 @@ function parseStyleChps(table: Uint8Array, fc: number, lcb: number, fonts: strin
   const cbStshi = dv.getUint16(0, true);
   const cstd = dv.getUint16(2, true);
   const cbBase = dv.getUint16(4, true); // cbSTDBaseInFile: the fixed STDF length
-  const raw = new Map<number, { istdBase: number; chp: CharProps; pap: ParaProps }>();
+  const raw = new Map<number, { istdBase: number; chp: CharProps; pap: ParaProps; name: string; stk: number; sti: number }>();
   let i = 2 + cbStshi;
   for (let istd = 0; istd < cstd && i + 2 <= lcb; istd++) {
     const cbStd = dv.getUint16(i, true);
@@ -608,24 +641,34 @@ function parseStyleChps(table: Uint8Array, fc: number, lcb: number, fonts: strin
     const std = i;
     i += cbStd;
     if (cbStd < cbBase + 2 || std + cbStd > lcb) continue;
+    const sti = dv.getUint16(std, true) & 0xfff;
+    const stk = dv.getUint16(std + 2, true) & 0xf; // 1 paragraph, 2 character
     const istdBase = dv.getUint16(std + 2, true) >> 4; // STDF: sgc(4) + istdBase(12) at offset 2
     let p = std + cbBase;
     if (p + 2 > std + cbStd) continue;
-    if (ww6) p += 1 + table[fc + p]! + 1;
-    else p += 2 + dv.getUint16(p, true) * 2 + 2; // style name: cch UTF-16 units + a null terminator
+    let name = "";
+    if (ww6) { const n = table[fc + p]!; for (let k = 0; k < n; k++) name += String.fromCharCode(table[fc + p + 1 + k]!); p += 1 + n + 1; }
+    else { const n = dv.getUint16(p, true); for (let k = 0; k < n && p + 4 + k * 2 <= lcb; k++) name += String.fromCharCode(dv.getUint16(p + 2 + k * 2, true)); p += 2 + n * 2 + 2; } // cch UTF-16 units + a null terminator
     if (p % 2) p++;
     if (p + 2 > std + cbStd) continue;
+    if (stk === 2) {
+      // A character style holds one UPX: its CHPX.
+      const cb = dv.getUint16(p, true);
+      const chp = p + 2 + cb <= std + cbStd ? decodeCharSprms(grpprl(table.subarray(fc + p + 2, fc + p + 2 + cb)), fonts) : {};
+      raw.set(istd, { istdBase, chp, pap: {}, name, stk, sti });
+      continue;
+    }
     // UpxPapx = istd (2) + a PAPX grpprl; decodeParaSprms reads exactly that shape (istd, then sprms).
     const cbUpxPapx = dv.getUint16(p, true);
     const upxPapx = table.subarray(fc + p + 2, fc + p + 2 + cbUpxPapx);
     const pap = p + 2 + cbUpxPapx <= std + cbStd && cbUpxPapx >= 2 ? decodeParaSprms(ww6 ? Uint8Array.from([...upxPapx.subarray(0, 2), ...grpprl(upxPapx.subarray(2))]) : upxPapx) : {};
     p += 2 + cbUpxPapx;
     if (cbUpxPapx % 2) p++;
-    if (p + 2 > std + cbStd) { raw.set(istd, { istdBase, chp: {}, pap }); continue; }
+    if (p + 2 > std + cbStd) { raw.set(istd, { istdBase, chp: {}, pap, name, stk, sti }); continue; }
     const cbUpxChpx = dv.getUint16(p, true);
     const chpxStart = p + 2;
     const chp = chpxStart + cbUpxChpx <= std + cbStd ? decodeCharSprms(grpprl(table.subarray(fc + chpxStart, fc + chpxStart + cbUpxChpx)), fonts) : {};
-    raw.set(istd, { istdBase, chp, pap });
+    raw.set(istd, { istdBase, chp, pap, name, stk, sti });
   }
   const resolve = (istd: number, seen: Set<number>): StyleProps => {
     if (resolved.has(istd)) return resolved.get(istd)!;
@@ -633,7 +676,7 @@ function parseStyleChps(table: Uint8Array, fc: number, lcb: number, fonts: strin
     if (!r || seen.has(istd)) return { chp: {}, pap: {} };
     seen.add(istd);
     const base = r.istdBase !== 0xfff && r.istdBase !== istd ? resolve(r.istdBase, seen) : { chp: {}, pap: {} };
-    const merged: StyleProps = { chp: { ...base.chp, ...r.chp }, pap: { ...base.pap, ...r.pap } };
+    const merged: StyleProps = { chp: { ...base.chp, ...r.chp }, pap: { ...base.pap, ...r.pap }, name: r.name, stk: r.stk, sti: r.sti, istdBase: r.istdBase };
     resolved.set(istd, merged);
     return merged;
   };
@@ -773,7 +816,7 @@ function renderNoteBody(
   const flushRun = () => {
     if (!curText) return;
     const body = esc(curText).replace(/\n/g, "<br>");
-    runHtml += curStyle ? `<span style="${curStyle}">${body}</span>` : body;
+    runHtml += wrapRun(curStyle, body);
     curText = "";
   };
   const flushPara = (cp = -1) => {
@@ -1787,13 +1830,19 @@ function readParts(bytes: Uint8Array): DocParts {
   // The default style (istd 0 = Normal) IS the document default, so only carry a style's DELTA
   // from it: a plain Normal paragraph then adds no formatting, while e.g. a bold Title style does.
   const defaultChp = styleChps.get(0)?.chp ?? {};
-  const CHP_KEYS = ["b", "i", "u", "strike", "sizeHalf", "color", "font", "highlight", "caps", "smallCaps"] as const;
+  const CHP_KEYS = ["b", "i", "u", "strike", "sizeHalf", "color", "font", "highlight", "caps", "smallCaps", "iss", "vanish", "dstrike", "kul", "dxaSpace", "shd"] as const;
   const deltaChp = (chp: CharProps): CharProps | undefined => {
     const d: CharProps = {};
     let has = false;
     for (const k of CHP_KEYS) if (chp[k] !== undefined && chp[k] !== defaultChp[k]) { (d as Record<string, unknown>)[k] = chp[k]; has = true; }
     return has ? d : undefined;
   };
+  // A run in a character style (Strong, Hyperlink...) takes the style's look under its own.
+  for (const sp of charSpans) {
+    const cs = sp.props.istd != null ? styleChps.get(sp.props.istd) : undefined;
+    const d = cs?.stk === 2 ? deltaChp(cs.chp) : undefined;
+    if (d) sp.props = { ...d, ...sp.props };
+  }
   for (const sp of paraSpans) {
     if (sp.props.istd != null) {
       const hSti = headings.get(sp.props.istd);
@@ -2005,20 +2054,38 @@ function isInfoField(k: string | null): k is InfoField {
   return (INFO_FIELDS as readonly string[]).includes(k ?? "");
 }
 
+// Underline kinds (sprmCKul) as a CSS decoration style; single, words and the rest stay solid.
+const KUL_CSS: Record<number, string> = { 3: "double", 4: "dotted", 7: "dashed", 9: "dashed", 10: "dashed", 11: "wavy", 20: "dotted", 23: "dashed", 25: "dashed", 26: "dashed", 27: "wavy", 39: "dashed", 43: "wavy", 55: "dashed" };
+const KUL_THICK = new Set([6, 20, 23, 25, 26, 27, 55]);
+// A run's look as a key: its CSS, its classes, and a sup/sub wrapper (see wrapRun).
 function runStyle(p: CharProps | undefined, isHeading = false): string {
   if (!p) return "";
   const s: string[] = [];
   if (p.b && !isHeading) s.push("font-weight:bold");
   if (p.i) s.push("font-style:italic");
-  const deco = [p.u ? "underline" : "", p.strike ? "line-through" : ""].filter(Boolean).join(" ");
+  const deco = [p.u ? "underline" : "", p.strike && !p.dstrike ? "line-through" : ""].filter(Boolean).join(" ");
   if (deco) s.push(`text-decoration:${deco}`);
+  if (p.u && p.kul && KUL_CSS[p.kul]) s.push(`text-decoration-style:${KUL_CSS[p.kul]}`);
+  if (p.u && KUL_THICK.has(p.kul ?? 0)) s.push("text-decoration-thickness:2px");
   if (p.sizeHalf && !isHeading) s.push(`font-size:${p.sizeHalf / 2}pt`);
   if (p.color && p.color !== "#000000") s.push(`color:${p.color}`);
   if (p.font) s.push(`font-family:${/\s/.test(p.font) ? `'${p.font}'` : p.font}`);
   if (p.highlight) s.push(`background-color:${p.highlight}`);
+  else if (p.shd) s.push(`background-color:${p.shd}`);
   if (p.caps) s.push("text-transform:uppercase");
   if (p.smallCaps) s.push("font-variant:small-caps");
-  return s.join(";");
+  if (p.dxaSpace) s.push(`letter-spacing:${p.dxaSpace / 20}pt`);
+  const cls = [p.dstrike ? "docx-dstrike" : "", p.vanish ? "docx-hidden" : ""].filter(Boolean).join(" ");
+  const tag = p.iss === 1 ? "sup" : p.iss === 2 ? "sub" : "";
+  return cls || tag ? `${s.join(";")}\u0000${cls}\u0000${tag}` : s.join(";");
+}
+
+// A run's text in its look: a styled span, inside <sup>/<sub> when raised or lowered.
+function wrapRun(key: string | null, body: string): string {
+  if (!key) return body;
+  const [css, cls, tag] = key.split("\u0000");
+  const inner = css || cls ? `<span${cls ? ` class="${cls}"` : ""}${css ? ` style="${css}"` : ""}>${body}</span>` : body;
+  return tag ? `<${tag}>${inner}</${tag}>` : inner;
 }
 
 function buildHtml(
@@ -2181,7 +2248,7 @@ function buildHtml(
   const flushRun = (): void => {
     if (!curText) return;
     const body = esc(curText).replace(/\n/g, "<br>");
-    runHtml += curStyle ? `<span style="${curStyle}">${body}</span>` : body;
+    runHtml += wrapRun(curStyle, body);
     curText = "";
   };
   const flushPara = (cp: number): void => {

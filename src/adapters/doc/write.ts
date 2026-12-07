@@ -48,6 +48,12 @@ interface Run {
   color?: number; // packed RR | GG<<8 | BB<<16
   font?: string; // font family name
   highlight?: number; // highlight palette index (1..16)
+  shd?: number; // run shading, packed like color (sprmCShd)
+  iss?: number; // 1 superscript, 2 subscript (sprmCIss)
+  vanish?: boolean; // hidden text (sprmCFVanish)
+  dstrike?: boolean; // double strikethrough (sprmCFDStrike)
+  kul?: number; // underline kind other than single (sprmCKul)
+  dxaSpace?: number; // character spacing in twips (sprmCDxaSpace)
   special?: boolean; // sprmCFSpec: a special character (footnote/endnote ref auto-number)
   fnRef?: { id: string; kind: SubKind }; // an inline reference (note or comment) in the main text
   bookmark?: { name: string; end: boolean }; // a bookmark boundary; contributes no text
@@ -125,6 +131,12 @@ interface Fmt {
   color?: number;
   font?: string;
   highlight?: number;
+  shd?: number;
+  iss?: number;
+  vanish?: boolean;
+  dstrike?: boolean;
+  kul?: number;
+  dxaSpace?: number;
   rev?: "ins" | "del"; // a tracked insertion / deletion
   rmAuthor?: string;
   rmDate?: string;
@@ -194,14 +206,31 @@ function applyInlineStyle(f: Fmt, el: Element): Fmt {
   const bg = style.match(/(?:background-color|background):\s*([^;]+)/i);
   if (bg) {
     const c = parseColor(bg[1]);
-    if (c !== undefined) out.highlight = nearestHighlight(((c & 0xff) << 16) | (c & 0xff00) | ((c >> 16) & 0xff));
+    // A highlight colour stays a highlight; any other colour is run shading, kept exactly.
+    if (c !== undefined) {
+      const rgb = ((c & 0xff) << 16) | (c & 0xff00) | ((c >> 16) & 0xff);
+      const hi = nearestHighlight(rgb);
+      if (HIGHLIGHT_PALETTE.some(([i, v]) => i === hi && v === rgb)) { out.highlight = hi; out.shd = undefined; }
+      else { out.shd = c; out.highlight = undefined; }
+    }
   }
   if (tag === "mark") out.highlight = out.highlight ?? 7;
+  if (tag === "sup") out.iss = 1;
+  if (tag === "sub") out.iss = 2;
+  const va = style.match(/vertical-align:\s*(super|sub|baseline)/i)?.[1]?.toLowerCase();
+  if (va) out.iss = va === "super" ? 1 : va === "sub" ? 2 : 0;
+  if (el.classList.contains("docx-dstrike")) out.dstrike = true;
+  if (el.classList.contains("docx-hidden")) out.vanish = true;
+  const ds = style.match(/text-decoration-style:\s*(\w+)/i)?.[1]?.toLowerCase();
+  const thick = /text-decoration-thickness:\s*[2-9]/i.test(style);
+  if (ds || thick) out.kul = ({ double: 3, dotted: thick ? 20 : 4, dashed: thick ? 23 : 7, wavy: thick ? 27 : 11 } as Record<string, number>)[ds ?? ""] ?? (thick ? 6 : 1);
+  const ls = style.match(/letter-spacing:\s*(-?[\d.]+)(pt|px)/i);
+  if (ls) out.dxaSpace = Math.round(parseFloat(ls[1]!) * (ls[2]!.toLowerCase() === "pt" ? 20 : 15));
   return out;
 }
 
 function mkRun(text: string, f: Fmt): Run {
-  return { text, b: f.b, i: f.i, u: f.u, strike: f.strike, caps: f.caps, smallCaps: f.smallCaps, sizeHalf: f.sizeHalf, color: f.color, font: f.font, highlight: f.highlight, rev: f.rev, rmAuthor: f.rmAuthor, rmDate: f.rmDate };
+  return { text, b: f.b, i: f.i, u: f.u, strike: f.strike, caps: f.caps, smallCaps: f.smallCaps, sizeHalf: f.sizeHalf, color: f.color, font: f.font, highlight: f.highlight, shd: f.shd, iss: f.iss, vanish: f.vanish, dstrike: f.dstrike, kul: f.kul, dxaSpace: f.dxaSpace, rev: f.rev, rmAuthor: f.rmAuthor, rmDate: f.rmDate };
 }
 
 // An <img> becomes a picture placeholder run (0x01, special) carrying the decoded image bytes
@@ -974,8 +1003,20 @@ function chpxGrpprl(r: Run, fontFtc: (name: string) => number, rmIbst: (author: 
     b.u8(1);
   }
   if (r.u) {
-    b.u16(0x2a3e);
-    b.u8(1); // single underline
+    b.u16(0x2a3e); // sprmCKul
+    b.u8(r.kul || 1);
+  }
+  if (r.dstrike) { b.u16(0x2a53); b.u8(1); } // sprmCFDStrike
+  if (r.vanish) { b.u16(0x083c); b.u8(1); } // sprmCFVanish
+  if (r.iss) { b.u16(0x2a48); b.u8(r.iss); } // sprmCIss
+  if (r.dxaSpace) { b.u16(0x8840); b.u16(r.dxaSpace & 0xffff); } // sprmCDxaSpace
+  if (r.shd !== undefined) {
+    const hex = [r.shd & 0xff, (r.shd >>> 8) & 0xff, (r.shd >>> 16) & 0xff].map((x) => x.toString(16).padStart(2, "0")).join("");
+    b.u16(0x4866); b.u16(nearestIco(hex) << 5); // sprmCShd80: the palette form, for older readers
+    b.u16(0xca71); b.u8(10); // sprmCShd: cvFore auto, cvBack the colour, ipat clear
+    b.u8(0); b.u8(0); b.u8(0); b.u8(0xff);
+    b.u8(r.shd & 0xff); b.u8((r.shd >>> 8) & 0xff); b.u8((r.shd >>> 16) & 0xff); b.u8(0);
+    b.u16(0);
   }
   if (r.strike) {
     b.u16(0x0837);
