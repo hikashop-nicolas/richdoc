@@ -6,16 +6,19 @@
 import { createRichEditor } from "../../core/editor";
 import { unzipAsync } from "../../core/zip";
 import { unzipSync } from "fflate";
-import type { Adapter, CommentEdits, CommentMarkers, EditorOptions, NewCommentMeta, NewStyle, Note, PageGeometry, RichDoc, RichEditor } from "../../core/types";
+import type { Adapter, CommentEdits, CommentMarkers, EditorOptions, NewCommentMeta, NewStyle, Note, PageGeometry, RichDoc, RichEditor, SaveLoss } from "../../core/types";
+import { zipNames } from "../../core/zip";
 import { odtToParts } from "./read";
 import { loadOdtEmbeddedFonts } from "./fonts";
 import { htmlToOdtAsync } from "./write";
 import { odtShapeHooks } from "./shape-hooks";
 import { odtChartHooks } from "./chart-hooks";
+import { fodtToOdt, isFlatOdtBytes, odtToFodt } from "./flat";
 
 // Public surface (also consumed by the tests).
 export { odtToHtml, odtToParts } from "./read";
 export { htmlToOdt } from "./write";
+export { fodtToOdt, odtToFodt, isFlatOdtBytes } from "./flat";
 
 
 export type OdtEditorOptions = EditorOptions;
@@ -23,6 +26,24 @@ export type OdtEditor = RichEditor;
 
 /** Wrap a .odt byte array as an engine adapter: parse, serialize, capabilities. */
 export function createOdtAdapter(bytes: Uint8Array, preunzipped?: Record<string, Uint8Array>): Adapter {
+  // A flat .fodt is edited as the equivalent .odt and saved back flat.
+  if (!preunzipped && isFlatOdtBytes(bytes)) {
+    let inner: Adapter | undefined;
+    let failure: unknown;
+    try { inner = createOdtAdapter(fodtToOdt(bytes)); } catch (e) { failure = e; }
+    const base = inner ?? createOdtAdapter(new Uint8Array());
+    return {
+      ...base,
+      original: bytes.slice(),
+      read() {
+        if (!inner) throw failure;
+        return inner.read();
+      },
+      async write(...args: Parameters<Adapter["write"]>) {
+        return odtToFodt(await inner!.write(...args));
+      },
+    };
+  }
   const original = bytes.slice();
   let unzipped: Record<string, Uint8Array> | undefined;
   return {
@@ -91,6 +112,12 @@ export function createOdtAdapter(bytes: Uint8Array, preunzipped?: Record<string,
     },
     shapes: odtShapeHooks(() => (unzipped ??= preunzipped ?? unzipSync(original))),
     charts: odtChartHooks(() => (unzipped ??= preunzipped ?? unzipSync(original))),
+    format: "odt",
+    // Parts are carried as they were; a signature over the content no longer matches it.
+    saveLosses: (): { code: SaveLoss["code"]; detail?: string[] }[] => {
+      const sigs = (preunzipped ? Object.keys(preunzipped) : zipNames(original)).filter((n) => /^META-INF\/.*signatures.*\.xml$/.test(n));
+      return sigs.length ? [{ code: "signature", detail: sigs }] : [];
+    },
     capabilities: {
       shapes: true,
       formFields: ["checkbox", "dropdown", "combo", "text", "date"],
