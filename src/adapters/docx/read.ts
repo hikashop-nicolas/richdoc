@@ -1219,6 +1219,7 @@ interface PInfo {
   styleId?: string; // a named paragraph style (w:pStyle val) that is not a heading
   pageBreakBefore: boolean;
   keepNext?: boolean; // w:keepNext: paginate with the next paragraph
+  keepLines?: boolean; // w:keepLines: never break the paragraph across pages
   styleNum?: string; // "numId:level" when the numbering comes from the paragraph style
   dropCap?: string; // w:framePr/@w:dropCap: "drop" (in the text) or "margin"
   frame?: { side: "left" | "right" | "center"; widthPx?: number }; // a w:framePr text frame (not a drop cap)
@@ -1284,6 +1285,8 @@ function paragraphInfo(p: Element, numbering: Map<string, boolean>, numLevels?: 
   const stops = parseWTabs(pPr);
   const kn = pPr ? Array.from(pPr.children).find((c) => c.tagName === "w:keepNext") : undefined;
   const keepNext = !!kn && !/^(0|false|off)$/.test(kn.getAttribute("w:val") ?? "");
+  const kl = pPr ? Array.from(pPr.children).find((c) => c.tagName === "w:keepLines") : undefined;
+  const keepLines = !!kl && !/^(0|false|off)$/.test(kl.getAttribute("w:val") ?? "");
   const fp = pPr ? Array.from(pPr.children).find((c) => c.tagName === "w:framePr") : undefined;
   const dc = fp?.getAttribute("w:dropCap");
   const xAlign = fp?.getAttribute("w:xAlign");
@@ -1293,6 +1296,7 @@ function paragraphInfo(p: Element, numbering: Map<string, boolean>, numLevels?: 
     frame,
     dropCap: dc === "drop" || dc === "margin" ? dc : undefined,
     keepNext,
+    keepLines,
     styleNum: styleNum ? `${styleNum.numId}:${styleNum.level}` : undefined,
     heading,
     isList: !!numPr,
@@ -1344,7 +1348,7 @@ function blockStyleAttr(info: PInfo): string {
   const secGeomAttr = info.secGeom ? ` data-rdoc-secbreak="${escapeAttr(info.secGeom)}"` : "";
   const secHKey = info.secHeaderRid ? ` data-rdoc-secheaderkey="${escapeAttr(info.secHeaderRid)}"` : "";
   const secFKey = info.secFooterRid ? ` data-rdoc-secfooterkey="${escapeAttr(info.secFooterRid)}"` : "";
-  const tabAttr = (info.tabStops ? ` data-rdoc-tabstops="${escapeAttr(info.tabStops)}"` : "") + (info.keepNext ? " data-rdoc-keepnext" : "") + (info.dropCap ? ` data-rdoc-dropcap="${info.dropCap}"` : "") + (info.frame ? ` data-rdoc-frame="${info.frame.side}"` : "");
+  const tabAttr = (info.tabStops ? ` data-rdoc-tabstops="${escapeAttr(info.tabStops)}"` : "") + (info.keepNext ? " data-rdoc-keepnext" : "") + (info.keepLines ? " data-rdoc-keeplines" : "") + (info.dropCap ? ` data-rdoc-dropcap="${info.dropCap}"` : "") + (info.frame ? ` data-rdoc-frame="${info.frame.side}"` : "");
   // Unmodeled paragraph properties + the list's original numbering id, for merge-back on save.
   const pprAttr = info.pPrXml ? ` data-docx-ppr="${escapeAttr(info.pPrXml)}"` : "";
   const numAttr = (info.isList && info.numId ? ` data-docx-numid="${escapeAttr(info.numId)}"` : "") + (info.styleNum ? ` data-docx-stylenum="${info.styleNum}"` : "");
@@ -1844,7 +1848,12 @@ function parsePageGeometry(sectPr: Element | undefined, evenOdd = false): PageGe
   const va = sectPr.getElementsByTagName("w:vAlign")[0];
   const vaVal = va?.getAttributeNS(W, "val") ?? va?.getAttribute("w:val") ?? "";
   const pageVAlign = /^(center|both|bottom)$/.test(vaVal) ? (vaVal as "center" | "both" | "bottom") : undefined;
-  return { widthPx: Math.round(w), heightPx: Math.round(h), margin: { top: m("top"), right: m("right"), bottom: m("bottom"), left: m("left") }, vertical, rtl, columns, columnGapPx: columns ? Math.round(colGap ?? 36) : undefined, titlePage: titlePage || undefined, evenOdd: evenOdd || undefined, pageBorder, pageNumStart, pageNumFormat, lineNumbers, lineNumberInterval, lineNumberRestart, lineNumberStart, pageVAlign };
+  // Document grid (East Asian layout): with a line grid, lines advance by w:linePitch.
+  const dg = sectPr.getElementsByTagName("w:docGrid")[0];
+  const dgType = dg?.getAttributeNS(W, "type") ?? dg?.getAttribute("w:type") ?? "";
+  const pitch = /^(lines|linesAndChars|snapToChars)$/.test(dgType) ? twipToPx(dg?.getAttributeNS(W, "linePitch") ?? dg?.getAttribute("w:linePitch")) : undefined;
+  const linePitchPx = pitch && pitch > 4 && pitch < 200 ? Math.round(pitch * 100) / 100 : undefined;
+  return { widthPx: Math.round(w), heightPx: Math.round(h), margin: { top: m("top"), right: m("right"), bottom: m("bottom"), left: m("left") }, vertical, rtl, columns, columnGapPx: columns ? Math.round(colGap ?? 36) : undefined, titlePage: titlePage || undefined, evenOdd: evenOdd || undefined, pageBorder, pageNumStart, pageNumFormat, lineNumbers, lineNumberInterval, lineNumberRestart, lineNumberStart, pageVAlign, linePitchPx };
 }
 
 /** The archive key for a relationship target relative to word/ (e.g. "header1.xml"). */

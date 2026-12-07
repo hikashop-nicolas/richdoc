@@ -379,7 +379,10 @@
 .docxedit-linenumber { position: absolute; width: 28px; text-align: right; font-size: 9px; line-height: 1; color: #666; font-family: -apple-system, system-ui, sans-serif; }
 .docxedit-page.is-paginated .docxedit-doc { position: relative; z-index: 1; min-height: 0; }
 .docxedit-pagespacer { width: 100%; flex: none; user-select: none; }
-.docxedit-pagetop { margin-block-start: 0 !important; } /* logical: margin-top, or margin-right in vertical-rl */
+.docxedit-pagetop { margin-block-start: 0 !important; }
+/* East Asian layout: kinsoku line breaking, and a docx line grid for paragraphs without their own spacing. */
+.docxedit-doc { line-break: strict; }
+:where(.docxedit-page.has-line-grid .docxedit-doc) :where(p, li, h1, h2, h3, h4, h5, h6) { line-height: max(var(--rdoc-line-pitch), 1.15em); } /* logical: margin-top, or margin-right in vertical-rl */
 /* The page gap is the break, so hide the inline marker in the paginated view. */
 .docxedit-page.is-paginated .docx-pagebreak { display: none; }
 .docxedit-measure { position: absolute; left: -99999px; top: 0; visibility: hidden; }
