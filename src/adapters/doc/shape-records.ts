@@ -3,6 +3,7 @@
 // tables + client records). Properties the editor does not model are kept from the source shape.
 import { SPT, readShape } from "./shapes";
 import { SPT_TEXTBOX, splitRaw } from "./shape-html";
+import { SPT_TRAPEZOID, msoAdjust } from "./shape-adjust";
 
 /** DrawingML preset -> MSOSPT: the first type that draws it, plus the gallery's connectors. */
 export const PRESET_SPT: Record<string, number> = (() => {
@@ -176,6 +177,13 @@ export function buildShapeRaw(el: HTMLElement, ctx: ShapeWriteCtx, hasText: bool
     setP(id, (cur & ~(use | v)) | use | (on ? v : 0));
   };
   if (retyped) for (let id = 0x140; id <= 0x17f; id++) drop(id); // the old outline's geometry and adjustments
+  // Adjust values: the handles' guides (data-shape-adj) as the type's own; unchanged ones stay as stored.
+  if (prst) {
+    let adj: Record<string, string> | undefined;
+    try { adj = JSON.parse(el.getAttribute("data-shape-adj") || "null") ?? undefined; } catch { /* none */ }
+    const cur = new Map<number, number>([...primary, ...tertiary].map(([id, p]) => [id, p.val]));
+    for (const [id, v] of msoAdjust(spt, prst, adj, cur, w, h)) if (v !== undefined) setP(id, v);
+  }
 
   if (rot) setP(0x0004, Math.round(rot * 65536)); else drop(0x0004);
   // Fill and outline, from the box's CSS (what the shape bar edits).
@@ -211,7 +219,8 @@ export function buildShapeRaw(el: HTMLElement, ctx: ShapeWriteCtx, hasText: bool
   // FSP: the type, flips and that it has an anchor.
   const flip = el.getAttribute("data-shape-flip") ?? "";
   const oldFlags = fspOld && fspOld.body.length >= 8 ? new DataView(fspOld.body.buffer, fspOld.body.byteOffset).getUint32(4, true) : 0xa00;
-  const flags = ((oldFlags & ~0xc0) | 0xa00 | (flip.includes("h") ? 0x40 : 0) | (flip.includes("v") ? 0x80 : 0)) >>> 0;
+  const flipV = flip.includes("v") !== (spt === SPT_TRAPEZOID); // Word's trapezoid is DrawingML's upside down
+  const flags = ((oldFlags & ~0xc0) | 0xa00 | (flip.includes("h") ? 0x40 : 0) | (flipV ? 0x80 : 0)) >>> 0;
   const fsp = rec(2, spt, 0xf00a, cat([u32(0), u32(flags)]));
   const kept = old.filter((q) => ![0xf00a, 0xf00b, 0xf122, 0xf00d].includes(q.type)).map((q) => cat([header(q.verInst, q.type, q.body.length), q.body]));
   // A new shape gets the client records Word writes; an edited one keeps the source's set.
