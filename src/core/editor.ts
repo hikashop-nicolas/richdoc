@@ -154,7 +154,6 @@ export function createRichEditor(container: HTMLElement, adapter: Adapter, optio
   const doc = document.createElement("div");
   doc.className = "docxedit-doc";
   doc.contentEditable = "true";
-  doc.spellcheck = false;
   doc.setAttribute("role", "textbox");
   doc.setAttribute("aria-multiline", "true");
   doc.setAttribute("aria-label", t("documentText"));
@@ -243,7 +242,6 @@ export function createRichEditor(container: HTMLElement, adapter: Adapter, optio
     const el = document.createElement("div");
     el.className = cls;
     el.contentEditable = "true";
-    el.spellcheck = false;
     el.setAttribute("role", "textbox");
     el.setAttribute("aria-multiline", "true");
     el.setAttribute("aria-label", label);
@@ -290,7 +288,6 @@ export function createRichEditor(container: HTMLElement, adapter: Adapter, optio
     const el = document.createElement("div");
     el.className = "docxedit-note";
     el.contentEditable = "true";
-    el.spellcheck = false;
     el.innerHTML = n.html || "<p><br></p>";
     el.addEventListener("focus", () => { activeEl = el; });
     el.addEventListener("input", () => mark("note"));
@@ -442,7 +439,7 @@ export function createRichEditor(container: HTMLElement, adapter: Adapter, optio
     scheduleReflow(); // content changed: re-paginate (debounced)
     commitHistory(coalesce ?? null);
   };
-  const { addThreadCard, positionCards, setActiveComment, allocId, freshParaId, getEdits, editEntries, mergeEdits } =
+  const { addThreadCard, positionCards, setActiveComment, allocId, freshParaId, getEdits, editEntries, mergeEdits, snapshot: commentSnapshot } =
     setupComments({ wrap, cmtPanel, pagebox, options, caps, mark });
 
   // Page geometry write-back is gated on this flag (set when the document geometry is edited via
@@ -634,7 +631,8 @@ export function createRichEditor(container: HTMLElement, adapter: Adapter, optio
   const { applyZoom, effectiveZoom, setZoom, zoomSlider, zoomLabel, pageSetupBtn, sectionBreakBtn, teardown: teardownPageView } = setupPageView({
     page, pagebox, canvas, leftSpacer, rightArea, scroll, geometry, options, caps,
     getVertical: () => isVertical(),
-    applyGeometry, mark, positionCards, reflow: () => reflow(), scheduleReflow: () => scheduleReflow(),
+    // One undo step per ruler drag or dialog apply, not one per pointer move.
+    applyGeometry, mark: () => mark("geom"), positionCards, reflow: () => reflow(), scheduleReflow: () => scheduleReflow(),
     markGeometryDirty: () => { geometryDirty = true; },
     readSectionGeom, writeSectionGeom, insertSectionBreak, toggleHFVariant,
   });
@@ -683,7 +681,21 @@ export function createRichEditor(container: HTMLElement, adapter: Adapter, optio
   bottomBar.append(bottomLeft, bottomRight);
   // The outline pane sits left of the scroll area in a flex row; its toggle lives in the status bar.
   const outline = setupOutline({ doc });
-  const findReplace = setupFindReplace({ doc, wrap });
+  // Find looks in the body, then each header/footer once (its first page copy, or the band itself
+  // when pageless), the notes on the pages, and comment text.
+  const findRoots = (): HTMLElement[] => {
+    const out: HTMLElement[] = [doc];
+    const seen = new Set<HTMLElement>();
+    for (const c of Array.from(hflayer.querySelectorAll<HTMLElement>(".docxedit-hf-clone"))) {
+      const src = cloneInfo.get(c)?.src;
+      if (src && !seen.has(src)) { seen.add(src); out.push(c); }
+    }
+    if (!paginated) out.push(...([header, footer].filter(Boolean) as HTMLElement[]));
+    for (const { el } of noteBands.values()) if (el.isConnected) out.push(el);
+    out.push(...Array.from(cmtPanel.querySelectorAll<HTMLElement>(".docxedit-cmt-text")));
+    return out;
+  };
+  const findReplace = setupFindReplace({ doc, wrap, roots: findRoots });
   const main = document.createElement("div");
   main.className = "docxedit-main";
   main.append(outline.pane, scroll);
@@ -835,7 +847,6 @@ export function createRichEditor(container: HTMLElement, adapter: Adapter, optio
     const nb = document.createElement("div");
     nb.className = "docxedit-note";
     nb.contentEditable = "true";
-    nb.spellcheck = false;
     const p = document.createElement("p");
     if (text.trim()) p.textContent = text; else p.innerHTML = "<br>";
     nb.appendChild(p);
@@ -888,7 +899,6 @@ export function createRichEditor(container: HTMLElement, adapter: Adapter, optio
     c.removeAttribute("aria-label");
     c.classList.add("docxedit-hf-clone");
     c.setAttribute("contenteditable", "true");
-    c.spellcheck = false;
     c.style.cssText = posCss;
     c.title = t("editHeaderFooter");
     c.addEventListener("focus", () => {
@@ -1828,11 +1838,42 @@ export function createRichEditor(container: HTMLElement, adapter: Adapter, optio
   // Undo/redo over the logical body. A restore swaps the body wholesale and re-runs
   // the same plumbing as an edit; reflow is immediate so the user never sees the
   // unpaginated intermediate state.
+  // Everything outside the body that an undo must also take back: header/footer and note text,
+  // page geometry (page setup, header variants, ruler drags) and the comment panel.
+  const captureExtra = () => {
+    const bands = bandEntries().map(({ el }) => ({ el, html: el.innerHTML }));
+    const notes = [...noteBands.values()].map(({ el }) => ({ el, html: el.innerHTML }));
+    const geom = JSON.stringify(geometry);
+    const cmt = commentSnapshot();
+    return {
+      sig: JSON.stringify([bands.map((b) => b.html), notes.map((n) => n.html), geom, cmt.sig]),
+      restore: () => {
+        const active = document.activeElement as HTMLElement | null;
+        for (const b of bands) if (b.el.innerHTML !== b.html) b.el.innerHTML = b.html;
+        for (const n of notes) if (n.el.innerHTML !== n.html) n.el.innerHTML = n.html;
+        // A band being edited shows a page copy (pages are not re-laid meanwhile): refresh it.
+        const info = active ? cloneInfo.get(active) : undefined;
+        if (active && info && active.innerHTML !== info.src.innerHTML) {
+          active.innerHTML = info.src.innerHTML;
+          placeCaret(active, (active.textContent ?? "").length);
+        } else if (active && notes.some((n) => n.el === active)) placeCaret(active, (active.textContent ?? "").length);
+        if (JSON.stringify(geometry) !== geom) {
+          for (const k of Object.keys(geometry)) delete (geometry as unknown as Record<string, unknown>)[k];
+          Object.assign(geometry, JSON.parse(geom));
+          geometryDirty = true;
+          applyGeometry();
+          applyZoom();
+        }
+        cmt.restore();
+      },
+    };
+  };
   const history = setupHistory({
     doc,
     cleanBody,
     charOffsetIn,
     placeCaret,
+    captureExtra,
     onRestore: () => {
       dirty = true;
       options.onChange?.();
@@ -1841,6 +1882,8 @@ export function createRichEditor(container: HTMLElement, adapter: Adapter, optio
     },
   });
   commitHistory = (key) => history.commit(key);
+  // A view change that hides or shows text (the Review menu's markup modes) re-lays the pages.
+  wrap.addEventListener("rdoc-relayout", () => reflow());
 
   /**
    * Put a peer's blocks into the body.
@@ -1968,16 +2011,18 @@ export function createRichEditor(container: HTMLElement, adapter: Adapter, optio
     }
   };
 
-  // Ctrl/Cmd+Z / Shift+Z / Y anywhere in the body use the snapshot history (and
-  // suppress the native undo it replaces). Bands and notes are separate small
-  // editables outside the snapshots; they keep the browser's native undo.
+  // Ctrl/Cmd+Z / Shift+Z / Y in the body, a header/footer or a note use the snapshot history
+  // (which also holds bands and notes) and suppress the native undo it replaces. Text fields of
+  // dialogs and comment boxes keep the browser's own.
   const onUndoKeys = (e: KeyboardEvent) => {
     if (!(e.metaKey || e.ctrlKey) || e.altKey) return;
     const k = e.key.toLowerCase();
     const isUndo = k === "z" && !e.shiftKey;
     const isRedo = (k === "z" && e.shiftKey) || k === "y";
     if (!isUndo && !isRedo) return;
-    if (!doc.contains(e.target as Node | null)) return;
+    const tgt = e.target as HTMLElement | null;
+    if (!tgt || !wrap.contains(tgt) || tgt.closest("input, textarea, select")) return;
+    if (!doc.contains(tgt) && tgt.closest("[contenteditable]")?.getAttribute("contenteditable") !== "true") return;
     e.preventDefault();
     // A session owns the stack while it runs: this editor's own undo restores a whole-body
     // snapshot, which would take a peer's edits back along with this person's.
@@ -1995,7 +2040,6 @@ export function createRichEditor(container: HTMLElement, adapter: Adapter, optio
     const el = document.createElement("div");
     el.className = kind === "header" ? "docxedit-header" : "docxedit-footer";
     el.contentEditable = "true";
-    el.spellcheck = false;
     el.setAttribute("role", "textbox");
     el.setAttribute("aria-multiline", "true");
     el.setAttribute("aria-label", kind === "header" ? t("header") : t("footer"));
@@ -2034,6 +2078,7 @@ export function createRichEditor(container: HTMLElement, adapter: Adapter, optio
   }
 
   for (const thread of parts.comments) addThreadCard(thread);
+  history.rebase(); // the comment cards are part of the undoable state from the start
   // Lay out pages + comment cards now and once the layout settles (rAF is throttled in
   // background tabs, so also use a timeout), and again whenever heights can shift: after
   // fonts and images load, on container width change, and (debounced) on every edit.
