@@ -1169,7 +1169,11 @@ function inlineChildren(p: Element, ctx: RenderCtx): { html: string; lead: strin
       if (ref) html += xrefHtml(ref.name, ref.fmt, visibleText(el));
       else if (seq) html += seqFieldHtml(seq, visibleText(el));
       else if (info) html += infoFieldHtml(info, visibleText(el), instr);
-      else html += inlinePassthrough(el); // an unmodeled simple field stays as-is
+      else {
+        const runs = kids(el, "w:r");
+        const legacy = runs.length && runs.every((r) => runIsModeled(r)) ? legacyFieldHtml(instr, runs) : null;
+        html += legacy ?? inlinePassthrough(el); // an unmodeled simple field stays as-is
+      }
     } else if (el.tagName === "w:sdt" && sdtFieldHtml(el)) {
       html += sdtFieldHtml(el);
     } else if (el.tagName === "w:hyperlink") {
@@ -1609,7 +1613,40 @@ function finishField(field: FieldState): string {
   if (seq) return seqFieldHtml(seq, field.result);
   const info = infoFieldKind(field.instr);
   if (info) return infoFieldHtml(info, field.result, field.instr);
+  // A link or a known legacy field whose cached result is plain runs; else the original runs.
+  const plain = !field.nested && field.resultEls.length > 0 && field.resultEls.every((e) => e.tagName === "w:r" && runIsModeled(e));
+  if (plain) return legacyFieldHtml(field.instr, field.resultEls) ?? field.raw;
   return field.raw; // TOC / unknown: keep the original runs
+}
+// HYPERLINK "url" \l "anchor" (a complex or simple field) -> the href, or null for any other field.
+function hyperlinkTarget(instr: string): string | null {
+  const m = /^\s*HYPERLINK\b(.*)$/i.exec(instr);
+  if (!m) return null;
+  const args = Array.from(m[1]!.matchAll(/\\(\w)\s+("[^"]*"|\S+)|("[^"]*"|[^\s\\]\S*)/g));
+  const unq = (v: string | undefined) => (v ?? "").replace(/^"|"$/g, "");
+  const url = unq(args.find((a) => a[3])?.[3]);
+  const anchor = unq(args.find((a) => a[1]?.toLowerCase() === "l")?.[2]);
+  if (!url && !anchor) return null;
+  return url + (anchor ? "#" + anchor : "");
+}
+// Fields shown with their cached result and saved with their instruction as read.
+const LEGACY_FIELDS = new Set(["STYLEREF", "MERGEFIELD", "IF", "DOCPROPERTY", "DOCVARIABLE", "NUMWORDS", "NUMCHARS", "TITLE", "SUBJECT", "KEYWORDS", "COMMENTS", "LASTSAVEDBY", "CREATEDATE", "SAVEDATE", "PRINTDATE", "EDITTIME", "REVNUM", "SECTION", "SECTIONPAGES", "USERNAME", "USERINITIALS", "USERADDRESS", "FILESIZE", "TEMPLATE", "QUOTE"]);
+/** A HYPERLINK field as a link holding its result runs, or a legacy field as a docx-field
+    showing the result in the first result run's look; null for any other field. */
+function legacyFieldHtml(instr: string, runs: Element[]): string | null {
+  const href = hyperlinkTarget(instr);
+  if (href !== null) return IN_LINK ? null : `<a href="${escapeHtml(href)}">${runs.map((r) => runToHtml(r)).join("")}</a>`;
+  const key = /^\s*(\w+)/.exec(instr)?.[1]?.toUpperCase() ?? "";
+  if (!LEGACY_FIELDS.has(key)) return null;
+  const text = runs.map((r) => visibleText(r)).join("");
+  if (!text) return null;
+  const span = `<span class="docx-field" data-field="${key}" data-field-instr="${escapeAttr(instr.trim())}" contenteditable="false">${escapeHtml(text)}</span>`;
+  // Dress the field like its first result run (formatting, unmodeled properties, character style).
+  const rPr = kid(runs[0], "w:rPr");
+  let out = wrapFmt(span, readFmt(rPr));
+  if (rPr && rPrHasUnmodeled(rPr)) out = `<span data-docx-rpr="${escapeAttr(serializePassthrough(rPr))}"${rPrDisplayAttrs(rPr)}>${out}</span>`;
+  const rStyle = attrVal(rPr, "w:rStyle");
+  return rStyle ? `<span data-rdoc-cstyle="${escapeAttr(rStyle)}">${out}</span>` : out;
 }
 // --- form fields ---------------------------------------------------------------------------
 // A legacy form field (FORMTEXT / FORMCHECKBOX / FORMDROPDOWN with its w:ffData) and an inline

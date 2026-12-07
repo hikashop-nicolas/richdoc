@@ -218,4 +218,24 @@ describe("corpus regressions", () => {
     const xml = saved(docx(body));
     expect((xml.match(/<w:numPr>/g) ?? []).length).toBe(1);
   });
+
+  it("reads hyperlink fields as links and legacy fields with their cached result", () => {
+    const fc = (t: string) => `<w:r><w:fldChar w:fldCharType="${t}"/></w:r>`;
+    const field = (instr: string, result: string) => `${fc("begin")}<w:r><w:instrText xml:space="preserve"> ${instr} </w:instrText></w:r>${fc("separate")}${result}${fc("end")}`;
+    const body =
+      p("Start") +
+      `<w:p>${field('HYPERLINK "https://example.com/" \\o "tip"', '<w:r><w:rPr><w:b/></w:rPr><w:t>site</w:t></w:r>')}</w:p>` +
+      `<w:p>${field('HYPERLINK \\l "_Ref1"', "<w:r><w:t>there</w:t></w:r>")}</w:p>` +
+      `<w:p>${field("MERGEFIELD Name \\* MERGEFORMAT", '<w:r><w:rPr><w:i/></w:rPr><w:t>«Name»</w:t></w:r>')}<w:fldSimple w:instr=" DOCPROPERTY Company "><w:r><w:t>ACME</w:t></w:r></w:fldSimple></w:p>`;
+    const html = docxToHtml(docx(body));
+    expect(html).toContain('<a href="https://example.com/"><strong>site</strong></a>');
+    expect(html).toContain('<a href="#_Ref1">there</a>');
+    expect(html).toMatch(/<em><span class="docx-field" data-field="MERGEFIELD" data-field-instr="MERGEFIELD Name \\\* MERGEFORMAT"[^>]*>«Name»<\/span><\/em>/);
+    expect(html).toMatch(/data-field="DOCPROPERTY"[^>]*>ACME</);
+    const xml = saved(docx(body));
+    expect(xml).toMatch(/<w:hyperlink r:id="rId\d+"><w:r><w:rPr><w:b\/><\/w:rPr><w:t[^>]*>site<\/w:t><\/w:r><\/w:hyperlink>/);
+    expect(xml).toContain('<w:hyperlink w:anchor="_Ref1">');
+    expect(xml).toMatch(/<w:fldSimple w:instr=" MERGEFIELD Name \\\* MERGEFORMAT "><w:r><w:rPr><w:i\/><\/w:rPr><w:t[^>]*>«Name»/);
+    expect(xml).toContain('<w:fldSimple w:instr=" DOCPROPERTY Company ">');
+  });
 });

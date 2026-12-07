@@ -952,7 +952,8 @@ function appendInline(ctx: DocxCtx, node: Node, parent: Element, f: Fmt, del = f
     if (el.classList.contains("docx-field")) {
       const k = el.getAttribute("data-field") || "PAGE";
       const fmt = el.getAttribute("data-field-fmt");
-      const instr = k === "seq" ? ` SEQ ${el.getAttribute("data-seq") || "Figure"} \\* ARABIC ` : ` ${k} ${fmt ? `${fmt} ` : ""}`;
+      const asRead = el.getAttribute("data-field-instr"); // a legacy field keeps its instruction
+      const instr = asRead ? ` ${asRead} ` : k === "seq" ? ` SEQ ${el.getAttribute("data-seq") || "Figure"} \\* ARABIC ` : ` ${k} ${fmt ? `${fmt} ` : ""}`;
       appendField(ctx, parent, instr, makeRun(ctx, el.textContent || "", f, del, change, stash4));
       continue;
     }
