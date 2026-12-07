@@ -554,6 +554,7 @@ const dict: Dict = {
   insFfCombo: "Combo box",
   insFfText: "Text field",
   insFfDate: "Date picker",
+  tableNested: "Insert table in this cell",
 };
 
 export default dict;

@@ -345,6 +345,45 @@ export function setupTableEdit(deps: TableEditDeps) {
     scheduleReflow();
     placeCaret(next);
   };
+  // A rows x cols table inside the caret's cell, after the caret's paragraph there.
+  const insertNestedTable = (rows = 2, cols = 2): void => {
+    if (!curCell) return;
+    const host = curCell.querySelector<HTMLElement>(":scope > .docx-cell") ?? curCell;
+    // Loose inline content becomes a paragraph, so the table sits between blocks.
+    if (Array.from(host.childNodes).some((n) => n.nodeType === 3 ? !!n.textContent?.trim() : /^(SPAN|A|B|I|U|S|BR|STRONG|EM|SUP|SUB|IMG)$/.test((n as Element).tagName))) {
+      const p = document.createElement("p");
+      while (host.firstChild && !(host.firstChild.nodeType === 1 && /^(P|H[1-6]|TABLE|UL|OL|DIV)$/.test((host.firstChild as Element).tagName))) p.appendChild(host.firstChild);
+      if (!p.childNodes.length || (p.childNodes.length === 1 && p.firstChild!.nodeName === "BR")) p.innerHTML = "<br>";
+      host.insertBefore(p, host.firstChild);
+    }
+    const sel = window.getSelection();
+    let at: Node | null = sel && sel.rangeCount ? sel.getRangeAt(0).startContainer : null;
+    while (at && at.parentNode !== host) at = at.parentNode;
+    const avail = Math.max(60, host.clientWidth - 8);
+    const table = document.createElement("table");
+    table.className = "docx-table";
+    table.contentEditable = "false";
+    const colgroup = document.createElement("colgroup");
+    for (let c = 0; c < cols; c++) { const col = document.createElement("col"); col.style.width = `${Math.floor(avail / cols)}px`; colgroup.appendChild(col); }
+    table.appendChild(colgroup);
+    for (let r = 0; r < rows; r++) {
+      const tr = table.insertRow();
+      for (let c = 0; c < cols; c++) {
+        const div = document.createElement("div");
+        div.className = "docx-cell";
+        div.contentEditable = "true";
+        div.innerHTML = "<br>";
+        tr.insertCell().appendChild(div);
+      }
+    }
+    host.insertBefore(table, at ? at.nextSibling : null);
+    // A cell ends with a paragraph (Word requires one after a nested table).
+    if (!table.nextElementSibling) { const p = document.createElement("p"); p.innerHTML = "<br>"; table.after(p); }
+    for (let t2: HTMLTableElement | null = curTable; t2; t2 = t2.parentElement?.closest("table") ?? null) { t2.removeAttribute("data-docx-xml"); t2.removeAttribute("data-odt-xml"); }
+    mark();
+    scheduleReflow();
+    placeCaret(table.querySelector<HTMLElement>(".docx-cell")!);
+  };
   const placeCaret = (el: HTMLElement): void => {
     const sel = window.getSelection();
     if (!sel) return;
@@ -668,7 +707,7 @@ export function setupTableEdit(deps: TableEditDeps) {
     refreshBar();
   };
   // A popover of labelled actions.
-  const itemsPanel = (items: { label: string; fn: () => void; key?: string }[]) => {
+  const itemsPanel = (items: { label: string; fn: () => void; key?: string; moveCaret?: boolean }[]) => {
     const el = document.createElement("div");
     el.className = "rdoc-pop-body rdoc-pop-items";
     const btns = new Map<string, HTMLButtonElement>();
@@ -678,7 +717,8 @@ export function setupTableEdit(deps: TableEditDeps) {
       b.className = "docxedit-menu-item";
       b.textContent = it.label;
       b.addEventListener("mousedown", (e) => e.preventDefault());
-      b.addEventListener("click", act(it.fn));
+      // An action that puts the caret somewhere new keeps it there.
+      b.addEventListener("click", it.moveCaret ? () => { if (useCaret()) { it.fn(); pops.close(); refreshBar(); } } : act(it.fn));
       if (it.key) btns.set(it.key, b);
       el.appendChild(b);
     }
@@ -689,6 +729,7 @@ export function setupTableEdit(deps: TableEditDeps) {
     { label: t("tableRowBelow"), fn: () => insertRow(true) },
     { label: t("tableColLeft"), fn: () => insertCol(false) },
     { label: t("tableColRight"), fn: () => insertCol(true) },
+    { label: t("tableNested"), fn: () => insertNestedTable(), moveCaret: true },
   ]);
   pops.add(insertBtn, t("tableInsert"), insertPanel.el);
   const deletePanel = itemsPanel([
