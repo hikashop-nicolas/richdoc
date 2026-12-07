@@ -1,4 +1,6 @@
+import { geomSvg, type Look } from "../docx/shapes";
 import type { DocLfo, DocList, DocListLevel, DocLists } from "./lists";
+import { inlineBlocks, presetSpPr } from "./shape-html";
 
 // Word 6.0 / Word 95 (nFib 101..105) files. Their FIB keeps the Word 97 fc/lcb order up to
 // grpXstAtnOwners/sttbfAtnBkmk but at fixed offsets, the "table" lives in the WordDocument
@@ -419,4 +421,131 @@ export function ww6Comments(wd: Uint8Array, ref: { fc: number; lcb: number }, tx
 export function ww6RevisionAuthors(wd: Uint8Array, encoding: string): string[] {
   const o = ww6Fc(wd, 51);
   return parseSttb6(wd, o.fc, o.lcb, encoding);
+}
+
+// ---------------------------------------------------------------------------
+// Word 6 drawing objects: plcfdoaMom gives each drawing's anchor CP and an FDOA (fc of its DO in
+// WordDocument, count of its text boxes). A DO is a 10-byte header (dok, cb, bx/by, dhgt, flags)
+// and primitives, each a DPHEAD (dpk, cb, xa, ya, dxa, dya in twips) and its own fields.
+// ---------------------------------------------------------------------------
+
+/** One drawn primitive, placed in twips from the drawing's reference point. */
+interface Prim {
+  kind: "line" | "rect" | "roundRect" | "ellipse" | "arc" | "box";
+  x: number; y: number; w: number; h: number;
+  line?: string; lineW?: number; fill?: string;
+  flipH?: boolean; flipV?: boolean;
+  story?: number; // a text box: its story in the text box subdocument
+}
+
+/** The primitives of one DO; text boxes take the next stories. */
+export function readDo6(wd: Uint8Array, fc: number, nextStory: () => number): { prims: Prim[]; bx: number; by: number } | null {
+  const u16 = (o: number) => wd[o]! | (wd[o + 1]! << 8);
+  const s16 = (o: number) => (u16(o) << 16) >> 16;
+  if (fc + 10 > wd.length) return null;
+  const cb = u16(fc + 2), end = Math.min(wd.length, fc + cb);
+  if (cb < 22) return null;
+  const rgb = (o: number) => "#" + [wd[o]!, wd[o + 1]!, wd[o + 2]!].map((b) => b.toString(16).padStart(2, "0")).join("");
+  // LINE (lnpc, lnpw, lnps 5 = none) and FILL (dlpcFg, dlpcBg, flpp 0 = none)
+  const linePr = (o: number) => (u16(o + 6) === 5 ? {} : { line: rgb(o), lineW: Math.max(0.5, u16(o + 4) / 15) });
+  const fillPr = (o: number) => (u16(o + 8) === 0 ? {} : { fill: rgb(o) });
+  const prims: Prim[] = [];
+  const origin: [number, number][] = [[0, 0]];
+  for (let at = fc + 10; at + 12 <= end;) {
+    const dpk = wd[at]!, len = u16(at + 2);
+    if (len < 12 || at + len > end) break;
+    const [ox, oy] = origin[origin.length - 1]!;
+    const x = ox + s16(at + 4), y = oy + s16(at + 6), w = s16(at + 8), h = s16(at + 10);
+    const d = at + 12;
+    if (dpk === 0) { origin.push([x, y]); at += 14; continue; } // a group (its cb spans its children, which are placed from it)
+    if (dpk === 8) { if (origin.length > 1) origin.pop(); at += len; continue; }
+    const base = { x, y, w: Math.max(0, w), h: Math.max(0, h) };
+    if (dpk === 1 && len >= 38) { // xaStart, yaStart, xaEnd, yaEnd, then LINE
+      const x1 = s16(d), y1 = s16(d + 2), x2 = s16(d + 4), y2 = s16(d + 6);
+      prims.push({ kind: "line", x: x + Math.min(x1, x2), y: y + Math.min(y1, y2), w: Math.abs(x2 - x1), h: Math.abs(y2 - y1), flipH: x2 < x1, flipV: y2 < y1, ...linePr(d + 8) });
+    } else if (dpk === 2 && len >= 40) prims.push({ kind: "box", ...base, ...linePr(d), ...fillPr(d + 8), story: nextStory() });
+    else if (dpk === 3 && len >= 38) prims.push({ kind: (u16(d + 24) & 1) ? "roundRect" : "rect", ...base, ...linePr(d), ...fillPr(d + 8) });
+    else if (dpk === 4 && len >= 38) prims.push({ kind: "arc", ...base, ...linePr(d), flipH: !!wd[d + 24], flipV: !wd[d + 25] });
+    else if (dpk === 5 && len >= 36) prims.push({ kind: "ellipse", ...base, ...linePr(d), ...fillPr(d + 8) });
+    else if (dpk === 6 && len >= 50) polyline(d, x, y);
+    else if (dpk === 7 && len >= 12 + 8 + 40) { // a callout: its text box, then its leader polyline
+      const tb = d + 8;
+      prims.push({ kind: "box", x: ox + s16(tb + 4), y: oy + s16(tb + 6), w: Math.max(0, s16(tb + 8)), h: Math.max(0, s16(tb + 10)), ...linePr(tb + 12), ...fillPr(tb + 20), story: nextStory() });
+      const pl = tb + 40;
+      if (pl + 12 + 38 <= at + len) polyline(pl + 12, ox + s16(pl + 4), oy + s16(pl + 6));
+    }
+    at += len;
+  }
+  return { prims, bx: wd[fc + 4]! & 3, by: wd[fc + 5]! & 3 };
+
+  // LINE, FILL, eppsStart/End, SHADOW, xa/yaFirst, xa/yaEnd, then fPolygon + cpt and the points:
+  // drawn as its segments.
+  function polyline(d: number, x: number, y: number): void {
+    const lp = linePr(d);
+    const n = u16(d + 36) & 0x7fff, closed = (u16(d + 36) & 0x8000) !== 0;
+    const pts: [number, number][] = [];
+    for (let k = 0; k < n && d + 38 + k * 4 + 4 <= wd.length; k++) pts.push([s16(d + 38 + k * 4), s16(d + 40 + k * 4)]);
+    if (closed && pts.length > 2) pts.push(pts[0]!);
+    for (let k = 1; k < pts.length; k++) {
+      const [x1, y1] = pts[k - 1]!, [x2, y2] = pts[k]!;
+      prims.push({ kind: "line", x: x + Math.min(x1, x2), y: y + Math.min(y1, y2), w: Math.abs(x2 - x1), h: Math.abs(y2 - y1), flipH: x2 < x1, flipV: y2 < y1, ...lp });
+    }
+  }
+}
+
+/** A primitive as the editor's shape markup (a new shape to the writer), floating in front of the text. */
+function primHtml(p: Prim, z: number, relh: string, relv: string, text?: string): string {
+  const r2 = (n: number) => Math.round(n * 100) / 100;
+  const w = r2(p.w / 15), h = r2(p.h / 15), x = r2(p.x / 15), y = r2(p.y / 15);
+  const prst = p.kind === "box" ? undefined : p.kind;
+  const look: Look = { fill: p.kind === "line" || p.kind === "arc" ? undefined : p.fill?.slice(1), line: p.line?.slice(1), lineW: p.line ? r2(p.lineW ?? 1) : undefined };
+  const flip = (p.flipH ? "h" : "") + (p.flipV ? "v" : "");
+  const geom = prst ? geomSvg(presetSpPr(prst, "", "", !!p.flipH, !!p.flipV) as unknown as Element, w, h, look) : undefined;
+  if (!geom && prst === "ellipse") look.radius = "50%";
+  else if (!geom && prst === "roundRect") look.radius = "16.7%";
+  const css = [`width:${w}px`, `height:${h}px`];
+  if (look.fill) css.push(`background-color:#${look.fill}`);
+  if (look.line) css.push(`border:${look.lineW}px solid #${look.line}`);
+  if (look.radius) css.push(`border-radius:${look.radius}`);
+  const body = p.kind === "line" || p.kind === "arc" ? ""
+    : `<span class="docx-shape-body" contenteditable="true" style="padding:3px 6px 3px 6px">${inlineBlocks(text ?? "") || `<span class="docx-tb-p"${prst ? ' style="text-align:center"' : ""}><br></span>`}</span>`;
+  const attrs = [...(prst ? [`data-shape-prst="${prst}"`] : []), ...(flip ? [`data-shape-flip="${flip}"`] : []),
+    'data-shape-wrap="front"', 'data-shape-align="left"', `data-shape-z="${z}"`, `data-shape-relh="${relh}"`, `data-shape-relv="${relv}"`,
+    `data-shape-x="${x}"`, `data-shape-y="${y}"`, `style="left:${x}px;top:${y}px"`];
+  return `<span class="docx-shape" contenteditable="false" ${attrs.join(" ")}><span class="docx-shape-box"${geom ? " data-geom" : ""} style="${css.join(";")}">${geom ?? ""}${body}</span></span>`;
+}
+
+/** Word 6 drawings of the main text as shape markup by anchor CP. `story(k)` renders text box
+ *  story k (block HTML). */
+export function ww6Drawings(wd: Uint8Array, story: (k: number) => string | undefined): Map<number, string> {
+  const out = new Map<number, string>();
+  const doa = ww6Fc(wd, 38);
+  if (doa.lcb < 14 || (doa.lcb - 4) % 10 !== 0) return out;
+  const u32 = (o: number) => (wd[o]! | (wd[o + 1]! << 8) | (wd[o + 2]! << 16) | (wd[o + 3]! << 24)) >>> 0;
+  const n = (doa.lcb - 4) / 10;
+  let nextStory = 0, z = 0;
+  for (let k = 0; k < n; k++) {
+    const cp = u32(doa.fc + k * 4);
+    const fdoa = doa.fc + (n + 1) * 4 + k * 6;
+    let d: ReturnType<typeof readDo6> = null;
+    try { d = readDo6(wd, u32(fdoa), () => nextStory++); } catch { d = null; }
+    if (!d) continue;
+    // bx 0 margin, 1 page, 2 column; by 0 margin, 1 page, 2 paragraph
+    const relh = d.bx === 1 ? "page" : "margin", relv = d.by === 1 ? "page" : d.by === 0 ? "margin" : "para";
+    const html = d.prims.map((p) => primHtml(p, ++z, relh, relv, p.story !== undefined ? story(p.story) : undefined)).join("");
+    if (html) out.set(cp, (out.get(cp) ?? "") + html);
+  }
+  return out;
+}
+
+/** The Word 6 text box stories' CP ranges (relative to the subdocument): PlcftxbxTxt has no data
+ *  per entry, and its last entry is a closing one. */
+export function ww6BoxStories(wd: Uint8Array): [number, number][] {
+  const plc = ww6Fc(wd, 56);
+  const u32 = (o: number) => (wd[o]! | (wd[o + 1]! << 8) | (wd[o + 2]! << 16) | (wd[o + 3]! << 24)) >>> 0;
+  const cps: number[] = [];
+  for (let k = 0; k < plc.lcb / 4; k++) cps.push(u32(plc.fc + k * 4));
+  const out: [number, number][] = [];
+  for (let k = 0; k + 2 < cps.length; k++) out.push([cps[k]!, cps[k + 1]!]);
+  return out;
 }

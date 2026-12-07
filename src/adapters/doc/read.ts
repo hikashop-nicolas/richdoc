@@ -1,6 +1,6 @@
 import { isCfb, readCfb, readCfbStorage, type CfbInput } from "./cfb";
 import { isWord2, parseFib, parsePieceTable, readPieceText, ww6Pieces, FC, type Piece } from "./fib";
-import { bteePages6, fontCharsets6, grpprl6to8, parseFontTable6, parseSttb6, ww6Comments, ww6HddSlots, ww6ListTables, ww6RevisionAuthors, ww6TextEncoding, type Ww6Info } from "./ww6";
+import { bteePages6, fontCharsets6, grpprl6to8, parseFontTable6, parseSttb6, ww6BoxStories, ww6Comments, ww6Drawings, ww6HddSlots, ww6ListTables, ww6RevisionAuthors, ww6TextEncoding, type Ww6Info } from "./ww6";
 import { ListNumberer, parseDocLists, type DocLists, type ListLabel } from "./lists";
 import { ffState, parseFormField, textType, type FormField } from "./formfield";
 import { EMPTY_TEXT, fieldHtml } from "../../core/feature/form-fields";
@@ -1700,7 +1700,7 @@ function floatImg(f: DocFloat): string {
 // boxes (txid set: the box's story is 1-based txid >> 16). part 1 = the header drawing.
 // Every anchored drawing gets an entry: raw only when carried; txids lists the stories of the
 // text boxes it holds (one for a box, several for a group), so anchors never take a wrong story.
-interface CarriedShape { raw?: Uint8Array; txid?: number; txids: number[]; pics?: boolean; /** Its place in the drawing (later on top). */ z?: number }
+interface CarriedShape { raw?: Uint8Array; txid?: number; txids: number[]; pics?: boolean; /** Its place in the drawing (later on top). */ z?: number; /** A Word 6 drawing, as shape markup. */ html?: string }
 function parseShapes(table: Uint8Array, fib: ReturnType<typeof parseFib>, part: 0 | 1 = 0, wd?: Uint8Array): Map<number, CarriedShape> {
   const out = new Map<number, CarriedShape>();
   const spa = fib.fc(part ? FC.plcfspaHdr : FC.plcfspaMom);
@@ -2159,6 +2159,12 @@ function readParts(bytes: Uint8Array): DocParts {
     if (st) Object.assign(f, { ole: st.id, instr: st.instr, story: st.k, prog: st.instr.trim().split(/\s+/)[1] || oleProg(st.id) });
   }
   const shapes = soft(() => parseShapes(table, fib, 0, wd), new Map<number, CarriedShape>());
+  if (ww6 && !ww6.textOnly) {
+    // Word 6 drawing objects, their text boxes rendered from the text box subdocument
+    const boxes = ww6BoxStories(wd), txbxStart = fib.ccpText + fib.ccpFtn + fib.ccpHdd + fib.ccpAtn + fib.ccpEdn;
+    const story = (k: number) => (boxes[k] ? renderNoteBody(full, txbxStart + boxes[k]![0], txbxStart + boxes[k]![1], cpToFc, charSpans, imageAt, undefined, paraAtCp, subLabel) : undefined);
+    for (const [cp, html] of soft(() => ww6Drawings(wd, story), new Map<number, string>())) shapes.set(cp, { txids: [], html });
+  }
   // Shapes are placed from their anchor paragraph; page-relative offsets go through its section's margins.
   const geomAt = (cp: number) => (sections.find((sec) => cp < sec.endCp) ?? sections[sections.length - 1])?.geom ?? page;
   const drawShape = (raw: Uint8Array, cp: number): string | null => {
@@ -2661,6 +2667,8 @@ function buildHtml(
     if (cmtClose) { flushRun(); runHtml += "</span>"; }
     const cmtOpen = cmtRanges.open.get(cp);
     if (cmtOpen) { flushRun(); runHtml += `<span class="docx-comment" data-comment-id="${esc(cmtOpen)}">`; }
+    const w6 = shapes.get(cp)?.html; // a Word 6 drawing, placed in the paragraph of its anchor
+    if (w6) { flushRun(); runHtml += w6; paraHasFloat = true; }
     const c = text.charCodeAt(cp);
     if (pendingToc && !inInstr && (c === FIELD_BEGIN || tocNest)) {
       if (c === FIELD_BEGIN) tocNest++;

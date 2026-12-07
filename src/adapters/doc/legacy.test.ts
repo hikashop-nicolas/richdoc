@@ -22,6 +22,7 @@ interface Ww6Opts {
   paras?: { len: number; papx: number[] }[]; // several paragraph runs instead of one
   ccps?: Record<number, number>; // more FIB counts by offset (0x44 ccpAtn, 0x48 ccpEdn, 0x4c ccpTxbx)
   extra?: [number, number[]][]; // more tables by their Word 97 FIB index
+  raw?: [number, number[]][]; // bytes at fixed offsets
 }
 function ww6Doc(o: Ww6Opts): Uint8Array {
   const wd = new Uint8Array(4096);
@@ -82,6 +83,7 @@ function ww6Doc(o: Ww6Opts): Uint8Array {
     pair(FC.clx, [2, ...u32(plc.length), ...plc]);
   }
   for (const [index, bytes] of o.extra ?? []) pair(index, bytes);
+  for (const [off, bytes] of o.raw ?? []) wd.set(bytes, off);
   return writeCfb([{ name: "WordDocument", data: wd }]);
 }
 
@@ -179,6 +181,47 @@ describe("Word 6 comments, lists and revisions", () => {
       extra: [[FC.plcfendRef, [...u32le(3), ...u32le(5), 1, 0]], [FC.plcfendTxt, [...u32le(0), ...u32le(13), ...u32le(14)]]],
     }));
     expect(parts.notes?.map((n) => [n.kind, n.html.replace(/<[^>]+>/g, "")])).toEqual([["endnote", "An endnote"]]);
+  });
+});
+
+describe("Word 6 drawing objects", () => {
+  const i16 = (v: number) => [v & 0xff, (v >> 8) & 0xff];
+  const head = (dpk: number, cb: number, x: number, y: number, w: number, h: number) => [dpk, 0, ...i16(cb), ...i16(x), ...i16(y), ...i16(w), ...i16(h)];
+  const LINE = [0, 0, 0xff, 0, 20, 0, 0, 0]; // blue, 1pt, solid
+  const FILL = [0xff, 0xff, 0, 0, 0xff, 0xff, 0, 0, 1, 0]; // yellow, solid
+  const SHADOW = [0, 0, 0, 0, 0, 0];
+  const prims = [
+    ...head(2, 40, 0, 0, 2880, 720), ...LINE, ...FILL, ...SHADOW, 0, 0, 0, 0, // a text box
+    ...head(1, 38, 3000, 0, 1500, 600), 0, 0, ...i16(600), ...i16(1500), 0, 0, ...LINE, 0, 0, 0, 0, ...SHADOW, // a line going up
+    ...head(5, 36, 0, 900, 1500, 750), ...LINE, ...FILL, ...SHADOW, // an ellipse
+  ];
+  const DO = [0, 0, ...i16(10 + prims.length), 2, 2, 0, 0x20, 0, 0, ...prims];
+  const main = "Anchor\r", box = "Boxed text\r\r";
+  const doc = () => ww6Doc({
+    text: ascii(main + box), ccpText: main.length, ccps: { 0x4c: box.length },
+    extra: [[38, [...u32le(0), ...u32le(7), ...u32le(3000), 1, 0]], [FC.plcftxbxTxt, [...u32le(0), ...u32le(11), ...u32le(12)]]],
+    raw: [[3000, DO]],
+  });
+
+  it("shows them as shapes the editor edits, a text box with its text", () => {
+    const html = docToParts(doc()).body;
+    const d = new DOMParser().parseFromString(html, "text/html");
+    const shapes = Array.from(d.querySelectorAll(".docx-shape"));
+    expect(shapes.map((s) => s.getAttribute("data-shape-prst"))).toEqual([null, "line", "ellipse"]);
+    expect(shapes[0]!.textContent).toBe("Boxed text");
+    const box = shapes[0]!.querySelector<HTMLElement>(".docx-shape-box")!;
+    expect(box.style.width).toBe("192px");
+    expect(box.style.backgroundColor).toBe("rgb(255, 255, 0)");
+    expect(shapes[1]!.getAttribute("data-shape-flip")).toBe("v");
+    expect(shapes[1]!.getAttribute("data-shape-x")).toBe("200");
+    expect(shapes[2]!.getAttribute("data-shape-y")).toBe("60");
+  });
+
+  it("saves them as Word 97 drawings", () => {
+    const back = new DOMParser().parseFromString(docToHtml(htmlToDoc(docToParts(doc()).body)), "text/html");
+    const shapes = Array.from(back.querySelectorAll(".docx-shape"));
+    expect(shapes).toHaveLength(3);
+    expect(back.body.textContent).toContain("Boxed text");
   });
 });
 
