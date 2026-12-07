@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { readCfb, writeCfb } from "./cfb";
-import { FC } from "./fib";
-import { docToHtml, docToParts } from "./read";
+import { FC, parseFib } from "./fib";
+import { parseDocLists } from "./lists";
+import { docHeadingStyles, docToHtml, docToParts } from "./read";
 import { htmlToDoc } from "./write";
 import { isWordBinary } from "./index";
 import { word2Doc } from "./word2.fixture";
@@ -368,6 +369,72 @@ describe("Word 1.x / 2.0 files", () => {
     expect(back.body).toMatch(/<span style="font-weight:bold">Bold<\/span>/);
     expect(back.body).toMatch(/<h1[^>]*>Title<\/h1>/);
     expect(back.notes?.map((n) => n.html.replace(/<[^>]+>/g, "").trim())).toEqual(["Note"]);
+  });
+});
+
+// A saved file's table stream and FIB.
+const saved97 = (doc: Uint8Array) => {
+  const cfb = readCfb(doc);
+  const fib = parseFib(cfb.get("WordDocument")!);
+  return { fib, table: cfb.get(fib.tableStream)! };
+};
+// The Normal style's sprmCHps (the first in the style sheet: Normal is its first style).
+const normalHps = (doc: Uint8Array): number => {
+  const { fib, table } = saved97(doc);
+  const { fc, lcb } = fib.fc(FC.stshf);
+  for (let i = fc; i + 3 < fc + lcb; i++) if (table[i] === 0x43 && table[i + 1] === 0x4a) return table[i + 2]! | (table[i + 3]! << 8);
+  return 0;
+};
+
+describe("older files saved for Word", () => {
+  it("keeps a Word 2 file's Normal and heading sizes", () => {
+    const main = "Text\r\nTitle\r\n";
+    const src = word2Doc({ text: main, ccpText: main.length, paps: [{ len: 6 }, { len: 7, stc: 254 }],
+      styles: [{ stc: 0, chp: [0, 0, 0x46, 0, 0, 0, 20, 0], pap: [0, 0, 0, 0, 0, 0, 0] }, { stc: 254, chp: [1, 0, 0x46, 0, 0, 0, 32, 0], pap: [254] }] });
+    const parts = docToParts(src);
+    const out = htmlToDoc(parts.body, parts.page, parts.notes, [], undefined, { source: src });
+    expect(normalHps(out)).toBe(20);
+    expect(docHeadingStyles(out).get(1)?.sizeHalf).toBe(32);
+    expect(normalHps(htmlToDoc(parts.body))).toBe(24); // a new file keeps 12 pt
+  });
+
+  it("gives a Word 6 heading that names no size Normal's 10 pt", () => {
+    const std = (sti: number, base: number, name: string) => {
+      const head = [sti, 0, 1 | (base << 4) & 0xff, base >> 4, 2, 0, 0, 0, 0, 0, name.length, ...ascii(name), 0];
+      if (head.length & 1) head.push(0);
+      const body = [...head, 2, 0, sti, 0, 0, 0];
+      return [body.length & 0xff, body.length >> 8, ...body];
+    };
+    const stsh = [4, 0, 2, 0, 10, 0, ...std(0, 0xfff, "Normal"), ...std(1, 0, "heading 1")];
+    const text = "Head\rBody\r";
+    const src = ww6Doc({ text: ascii(text), ccpText: text.length, extra: [[FC.stshf, stsh]], paras: [{ len: 5, papx: [], istd: 1 }, { len: 5, papx: [] }] });
+    const out = htmlToDoc(docToParts(src).body, undefined, undefined, undefined, undefined, { source: src });
+    expect(normalHps(out)).toBe(20);
+    expect(docHeadingStyles(out).get(1)?.sizeHalf).toBe(20);
+  });
+
+  it("writes Word's default tab stop and note numbers for a Dop that has none", () => {
+    const text = "Tab\there\r";
+    const src = ww6Doc({ text: ascii(text), ccpText: text.length, extra: [[FC.dop, new Array(84).fill(0)]] });
+    const { fib, table } = saved97(htmlToDoc(docToParts(src).body, undefined, undefined, undefined, undefined, { source: src }));
+    const dop = table.subarray(fib.fc(FC.dop).fc);
+    expect(dop[10]! | (dop[11]! << 8)).toBe(720); // dxaTab
+    expect((dop[2]! | (dop[3]! << 8)) >> 2).toBe(1); // nFtn
+    expect((dop[52]! | (dop[53]! << 8)) >> 2).toBe(1); // nEdn
+  });
+
+  it("gives a heading's number a hanging indent it fits in", () => {
+    const html = '<h1 data-doc-ilfo="1" data-doc-ilvl="0">One</h1><p>Text</p><ol><li>Item</li></ol>';
+    const { fib, table } = saved97(htmlToDoc(html));
+    const lists = parseDocLists(table, fib.fc(FC.plfLst), fib.fc(FC.plfLfo))!;
+    // sprmPDxaLeft1 in each list's first level: the hanging indent, negative
+    const hang = lists.lists.map((l) => {
+      const r = l.levels[0]!.raw;
+      for (let i = 28; i + 3 < r.length; i++) if (r[i] === 0x60 && r[i + 1] === 0x84) return 0x10000 - (r[i + 2]! | (r[i + 3]! << 8));
+      return 0;
+    });
+    expect(hang).toContain(720); // 24 pt heading: 1.5 em
+    expect(hang.filter((h) => h === 360).length).toBeGreaterThan(0); // the 12 pt item keeps 360
   });
 });
 
