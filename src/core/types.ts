@@ -450,6 +450,10 @@ export interface EditorOptions {
    * photo into JPEG). Without it the picture goes in as picked. A rejection cancels the insert.
    */
   convertPicture?: (file: File) => Promise<{ name: string; bytes: Uint8Array; mime: string }>;
+  /** Browser spell check in the document (red underlines, suggestions from the browser). Default off. */
+  spellcheck?: boolean;
+  /** Told when the user turns spell check on or off from the Review menu, so a host can keep it. */
+  onSpellcheckChange?: (on: boolean) => void;
 }
 
 export interface RichEditor {
