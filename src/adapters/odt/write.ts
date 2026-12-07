@@ -6,13 +6,15 @@ import { ARROW_MARKER, applyGeometry, editOf, editedGraphicStyle, editedTextStyl
 import { isShapeTag } from "./shapes";
 import { strFromU8, strToU8, unzipSync, zipSync, type AsyncZippable } from "fflate";
 import { zipAsync } from "../../core/zip";
+import { serializeXml } from "../../core/xml-ns";
 import { firstFontFamily, fontSizeToHalfPt, toHex6, imageLayoutFromEl, blockBorders, parseCssBorder } from "../../core/util";
 import type { BlockBorderSide } from "../../core/util";
-import type { NewStyle, Note, PageBorder, PageGeometry } from "../../core/types";
+import type { FloatRef, ImageLayout, NewStyle, Note, PageBorder, PageGeometry } from "../../core/types";
 import { NS, fmtKey, FMT0, ODF_ALIGN, importPassthrough, IMG_MIME, equivalentStyleName, odtTableRows } from "./shared";
 import type { Fmt } from "./shared";
 import { isStyledTree, treeLevels, type LevelSpec } from "../../core/liststyle";
-import { applyFrameLayout } from "./image-layout";
+import { applyFrameLayout, graphicStyleFor } from "./image-layout";
+import { blocksFromBody } from "../docx/shapes";
 
 const pxToCm = (px: number): string => `${Math.round((px / (96 / 2.54)) * 1000) / 1000}cm`;
 
@@ -482,7 +484,7 @@ function addManifestEntries(files: Record<string, Uint8Array>, pics: { path: str
     e.setAttributeNS(NS.manifest, "manifest:media-type", p.mime);
     root.appendChild(e);
   }
-  files["META-INF/manifest.xml"] = strToU8(new XMLSerializer().serializeToString(doc));
+  files["META-INF/manifest.xml"] = strToU8(serializeXml(doc));
 }
 
 /** Register newly embedded formula objects (the directory + its content.xml) in the manifest. */
@@ -503,12 +505,93 @@ function addObjectManifestEntries(files: Record<string, Uint8Array>, objs: { dir
     add(`${o.dir}/`, "application/vnd.oasis.opendocument.formula");
     add(`${o.dir}/content.xml`, "text/xml");
   }
-  files["META-INF/manifest.xml"] = strToU8(new XMLSerializer().serializeToString(doc));
+  files["META-INF/manifest.xml"] = strToU8(serializeXml(doc));
 }
 
 /** Serialize an equation span back to a draw:frame. An untouched imported equation (data-odt-xml
  *  carrying its original frame) is re-emitted verbatim, reusing the Object sub-document already in
  *  the archive; a new or edited one writes a fresh formula sub-document and references it. */
+let textBoxSeq = 0;
+// The parent style that makes a frame a text frame for readers (LibreOffice reads a frame
+// without it as a drawing, dropping its border and fill).
+const FRAME_STYLE = "Frame";
+
+/** A text box's look as graphic properties: its box's outline and fill, its body's insets. */
+function textBoxLook(box: HTMLElement, body: HTMLElement | null): Record<string, string> {
+  const out: Record<string, string> = {};
+  const bw = parseFloat(box.style.borderTopWidth || "0");
+  const lined = !!box.style.borderTopStyle && box.style.borderTopStyle !== "none" && bw > 0;
+  out["fo:border"] = lined ? `${Math.round(bw * 0.75 * 100) / 100}pt solid #${(toHex6(box.style.borderTopColor) ?? "000000").toLowerCase()}` : "none";
+  const bg = toHex6(box.style.backgroundColor);
+  out["fo:background-color"] = bg ? `#${bg.toLowerCase()}` : "transparent";
+  out["draw:fill"] = bg ? "solid" : "none";
+  if (bg) out["draw:fill-color"] = `#${bg.toLowerCase()}`;
+  if (body) {
+    for (const side of ["top", "right", "bottom", "left"] as const) {
+      const v = parseFloat(body.style.getPropertyValue(`padding-${side}`));
+      if (Number.isFinite(v)) out[`fo:padding-${side}`] = pxToCm(v);
+    }
+  }
+  return out;
+}
+
+/** A text box: a draw:frame holding a draw:text-box. One read is written back as read, with
+ *  only what was edited (its text, size, look or wrap) rebuilt. */
+function buildTextBoxFrame(el: HTMLElement, ctx: OdfCtx): Element | null {
+  const stash = el.getAttribute("data-odt-xml");
+  const frame = stash ? importPassthrough(ctx.doc, stash) : ctx.doc.createElementNS(NS.draw, "draw:frame");
+  if (!frame) return null;
+  const dirty = (el.getAttribute("data-shape-dirty") ?? "").split(/\s+/).filter(Boolean);
+  if (stash && !dirty.length) return frame;
+  const all = !stash;
+  const has = (k: string) => all || dirty.includes(k);
+  let tb = Array.from(frame.children).find((c) => c.localName === "text-box" && c.namespaceURI === NS.draw);
+  if (!tb) {
+    tb = ctx.doc.createElementNS(NS.draw, "draw:text-box");
+    frame.appendChild(tb);
+  }
+  if (!stash) frame.setAttributeNS(NS.draw, "draw:name", `Text Box ${++textBoxSeq}`);
+  const box = el.querySelector<HTMLElement>(":scope > .docx-shape-box");
+  const body = box?.querySelector<HTMLElement>(":scope > .docx-shape-body") ?? null;
+  if (has("text") && body) {
+    while (tb.firstChild) tb.removeChild(tb.firstChild);
+    for (const n of Array.from(blocksFromBody(body).childNodes)) {
+      const b = htmlBlockToOdf(n, ctx);
+      if (b) tb.appendChild(b);
+    }
+    if (!tb.firstChild) tb.appendChild(ctx.doc.createElementNS(NS.text, "text:p"));
+  }
+  if (!box) return frame;
+  if (has("look")) {
+    const w = parseFloat(box.style.width), h = parseFloat(box.style.height);
+    if (w > 0) frame.setAttributeNS(NS.svg, "svg:width", pxToCm(w));
+    if (h > 0) {
+      // A text box grows with its text: its height is a minimum.
+      if (frame.hasAttributeNS(NS.svg, "height")) frame.setAttributeNS(NS.svg, "svg:height", pxToCm(h));
+      else tb.setAttributeNS(NS.fo, "fo:min-height", pxToCm(h));
+    }
+  }
+  if (has("look") || has("wrap") || has("pos")) {
+    const wrap = el.getAttribute("data-shape-wrap");
+    const num = (a: string) => Number(el.getAttribute(`data-shape-${a}`)) || 0;
+    const rel = (a: string) => (el.getAttribute(`data-shape-${a}`) ?? undefined) as FloatRef | undefined;
+    const layout: ImageLayout | null = wrap && wrap !== "inline"
+      ? { wrap: wrap as ImageLayout["wrap"], align: (el.getAttribute("data-shape-align") ?? "left") as ImageLayout["align"], x: num("x"), y: num("y"), relh: rel("relh"), relv: rel("relv") }
+      : null;
+    const floats = layout?.wrap === "behind" || layout?.wrap === "front";
+    frame.setAttributeNS(NS.text, "text:anchor-type", layout ? "paragraph" : "as-char");
+    frame.setAttributeNS(NS.draw, "draw:style-name", graphicStyleFor(ctx.doc, ctx.auto, ctx.created, layout, textBoxLook(box, body), FRAME_STYLE));
+    if (floats) {
+      frame.setAttributeNS(NS.svg, "svg:x", pxToCm(layout!.x));
+      frame.setAttributeNS(NS.svg, "svg:y", pxToCm(layout!.y));
+    } else {
+      frame.removeAttributeNS(NS.svg, "x");
+      frame.removeAttributeNS(NS.svg, "y");
+    }
+  }
+  return frame;
+}
+
 function buildEquationFrame(span: HTMLElement, ctx: OdfCtx): Element | null {
   const stash = span.getAttribute("data-odt-xml");
   if (stash) {
@@ -520,7 +603,7 @@ function buildEquationFrame(span: HTMLElement, ctx: OdfCtx): Element | null {
   const clone = math.cloneNode(true) as Element;
   if (clone.namespaceURI !== NS.math) clone.setAttribute("xmlns", NS.math); // ensure the MathML namespace is declared
   const dir = `Formula_rdoc${ctx.objs.length}`;
-  ctx.files[`${dir}/content.xml`] = strToU8(`<?xml version="1.0" encoding="UTF-8"?>\n${new XMLSerializer().serializeToString(clone)}`);
+  ctx.files[`${dir}/content.xml`] = strToU8(`<?xml version="1.0" encoding="UTF-8"?>\n${serializeXml(clone)}`);
   ctx.objs.push({ dir });
   const frame = ctx.doc.createElementNS(NS.draw, "draw:frame");
   frame.setAttributeNS(NS.draw, "draw:name", `Formula${ctx.objs.length}`);
@@ -576,6 +659,11 @@ function htmlInlineToOdf(node: Node, parent: Element, f: Fmt, ctx: OdfCtx, rprSt
     // passthrough so an edited equation rebuilds its MathML instead of re-emitting the old frame.
     if (tag === "span" && el.classList.contains("docx-eq")) {
       const frame = buildEquationFrame(el, ctx);
+      if (frame) parent.appendChild(frame);
+      continue;
+    }
+    if (tag === "span" && el.classList.contains("docx-shape") && (el.getAttribute("data-shape-new") === "textbox" || el.hasAttribute("data-odt-textbox"))) {
+      const frame = buildTextBoxFrame(el, ctx);
       if (frame) parent.appendChild(frame);
       continue;
     }
@@ -1276,7 +1364,7 @@ function applyHeaderFooter(files: Record<string, Uint8Array>, parts: { path: str
     if (!el.firstChild) el.appendChild(doc.createElementNS(NS.text, "text:p"));
   }
   addManifestEntries(files, ctx.pics);
-  files["styles.xml"] = strToU8(new XMLSerializer().serializeToString(doc));
+  files["styles.xml"] = strToU8(serializeXml(doc));
 }
 
 /** Build the <text:tracked-changes> region from the changes collected while serializing. */
@@ -1374,7 +1462,7 @@ function reconcileSectionBands(files: Record<string, Uint8Array>, htmlDoc: Docum
     if (!el.getAttribute("data-rdoc-secheaderkey")) drop(master, "style:header");
     if (!el.getAttribute("data-rdoc-secfooterkey")) drop(master, "style:footer");
   }
-  if (touched) files["styles.xml"] = strToU8(new XMLSerializer().serializeToString(doc));
+  if (touched) files["styles.xml"] = strToU8(serializeXml(doc));
 }
 
 /** Update the first page-layout in styles.xml from the edited document geometry. */
@@ -1402,7 +1490,7 @@ function applyPageMargins(files: Record<string, Uint8Array>, geometry: PageGeome
     lnc.setAttributeNS(NS.text, "text:restart-on-page-change", geometry.lineNumberRestart === "newPage" ? "true" : "false");
     officeStyles.appendChild(lnc);
   }
-  files["styles.xml"] = strToU8(new XMLSerializer().serializeToString(doc));
+  files["styles.xml"] = strToU8(serializeXml(doc));
 }
 
 /** Ensure each in-document section (a paragraph carrying data-rdoc-secstart + a master-page name)
@@ -1444,7 +1532,7 @@ function applySectionMasters(files: Record<string, Uint8Array>, htmlDoc: Documen
       masters.appendChild(master);
     }
   }
-  if (touched) files["styles.xml"] = strToU8(new XMLSerializer().serializeToString(doc));
+  if (touched) files["styles.xml"] = strToU8(serializeXml(doc));
 }
 
 /** Rebuild an .odt from edited HTML, preserving every other part of the archive. */
@@ -1534,7 +1622,7 @@ function addOdtStyles(files: Record<string, Uint8Array>, styles: NewStyle[]): vo
     }
     if (!prev) officeStyles.appendChild(st);
   }
-  files[key] = strToU8(new XMLSerializer().serializeToString(doc));
+  files[key] = strToU8(serializeXml(doc));
 }
 
 type OdtOpts = { done?: Map<string, boolean>; parts?: { path: string; html: string }[]; page?: PageGeometry; newStyles?: NewStyle[]; notes?: Note[]; edited?: { id: string; text: string }[] };
@@ -1585,10 +1673,8 @@ function buildOdtFiles(html: string, original: Uint8Array, opts?: OdtOpts): Reco
   // The form controls, as read and as filled in, before everything else.
   for (const old of Array.from(body.children)) if (old.tagName === "office:forms") old.remove();
   if (ctx.forms) body.insertBefore(ctx.forms, body.firstChild);
-  // Prefixed as readers expect them: a root without these declarations would get ns1-style prefixes.
-  for (const [pre, uri] of [["form", FORM], ["draw", NS.draw], ["svg", NS.svg]] as const)
-    if (!doc.documentElement.hasAttribute(`xmlns:${pre}`)) doc.documentElement.setAttributeNS("http://www.w3.org/2000/xmlns/", `xmlns:${pre}`, uri);
   ensureArrowMarker(files, ctx.auto); // new lines' arrowheads -> styles.xml
+  ensureFrameStyle(files, ctx.auto); // new text boxes' parent style -> styles.xml
   addManifestEntries(files, ctx.pics); // register any images embedded above
   addObjectManifestEntries(files, ctx.objs); // register any formula objects embedded above
   if (opts?.parts) applyHeaderFooter(files, opts.parts); // header/footer -> styles.xml
@@ -1597,7 +1683,7 @@ function buildOdtFiles(html: string, original: Uint8Array, opts?: OdtOpts): Reco
   applySectionMasters(files, htmlDoc); // per-section page setup -> styles.xml master pages
   if (opts?.newStyles?.length) addOdtStyles(files, opts.newStyles); // authored styles -> styles.xml
 
-  const out = new XMLSerializer().serializeToString(doc);
+  const out = serializeXml(doc);
   // Re-zip. ODF requires the "mimetype" entry first and stored (uncompressed).
   const repacked: Record<string, Uint8Array | [Uint8Array, { level: 0 }]> = {};
   if (files["mimetype"]) repacked["mimetype"] = [files["mimetype"], { level: 0 }];
@@ -1625,7 +1711,37 @@ function ensureArrowMarker(files: Record<string, Uint8Array>, auto: Element): vo
   m.setAttributeNS(NS.svg, "svg:viewBox", ARROW_MARKER.vb);
   m.setAttributeNS(NS.svg, "svg:d", ARROW_MARKER.d);
   styles.insertBefore(m, styles.firstChild);
-  files["styles.xml"] = strToU8(new XMLSerializer().serializeToString(doc));
+  files["styles.xml"] = strToU8(serializeXml(doc));
+}
+
+/** The named "Frame" graphic style new text boxes derive from, added when missing. */
+function ensureFrameStyle(files: Record<string, Uint8Array>, auto: Element): void {
+  const used = Array.from(auto.getElementsByTagName("style:style")).some((st) => st.getAttribute("style:parent-style-name") === FRAME_STYLE && st.getAttribute("style:family") === "graphic");
+  if (!used || !files["styles.xml"]) return;
+  const doc = new DOMParser().parseFromString(strFromU8(files["styles.xml"]), "application/xml");
+  const root = doc.documentElement;
+  if (!root || root.getElementsByTagName("parsererror").length) return;
+  let styles = doc.getElementsByTagName("office:styles")[0];
+  if (styles && Array.from(styles.getElementsByTagName("style:style")).some((st) => st.getAttribute("style:name") === FRAME_STYLE && st.getAttribute("style:family") === "graphic")) return;
+  if (!styles) {
+    // office:styles comes after font face declarations and before the automatic styles.
+    styles = doc.createElementNS(NS.office, "office:styles");
+    const after = Array.from(root.children).find((c) => c.tagName !== "office:font-face-decls");
+    root.insertBefore(styles, after ?? null);
+  }
+  const st = doc.createElementNS(NS.style, "style:style");
+  st.setAttributeNS(NS.style, "style:name", FRAME_STYLE);
+  st.setAttributeNS(NS.style, "style:family", "graphic");
+  const gp = doc.createElementNS(NS.style, "style:graphic-properties");
+  gp.setAttributeNS(NS.text, "text:anchor-type", "paragraph");
+  gp.setAttributeNS(NS.style, "style:wrap", "parallel");
+  gp.setAttributeNS(NS.style, "style:vertical-pos", "top");
+  gp.setAttributeNS(NS.style, "style:vertical-rel", "paragraph-content");
+  gp.setAttributeNS(NS.style, "style:horizontal-pos", "center");
+  gp.setAttributeNS(NS.style, "style:horizontal-rel", "paragraph-content");
+  st.appendChild(gp);
+  styles.appendChild(st);
+  files["styles.xml"] = strToU8(serializeXml(doc));
 }
 
 export function htmlToOdt(html: string, original: Uint8Array, opts?: OdtOpts): Uint8Array {

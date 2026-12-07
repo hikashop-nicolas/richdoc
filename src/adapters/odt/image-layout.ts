@@ -16,6 +16,9 @@ export interface GraphicStyleInfo {
   hrel?: string; // style:horizontal-rel
   vrel?: string; // style:vertical-rel
   dist?: { t: number; r: number; b: number; l: number }; // fo:margin-* (wrap padding, px)
+  border?: string; // fo:border, as written
+  bg?: string; // fo:background-color
+  padding?: string; // fo:padding
 }
 
 /** Index every graphic-family style in a document by name -> its wrap properties. */
@@ -37,6 +40,9 @@ export function collectGraphicStyles(doc: Document, lenToPx: (v: string | null) 
       dist: hasMargin
         ? { t: Math.round(lenToPx(gp!.getAttribute("fo:margin-top")) ?? 0), r: Math.round(lenToPx(gp!.getAttribute("fo:margin-right")) ?? 0), b: Math.round(lenToPx(gp!.getAttribute("fo:margin-bottom")) ?? 0), l: Math.round(lenToPx(gp!.getAttribute("fo:margin-left")) ?? 0) }
         : undefined,
+      border: gp?.getAttribute("fo:border") ?? undefined,
+      bg: gp?.getAttribute("fo:background-color") ?? undefined,
+      padding: gp?.getAttribute("fo:padding") ?? undefined,
     });
   }
   return map;
@@ -68,35 +74,40 @@ export function readOdtLayout(frame: Element, gmap: Map<string, GraphicStyleInfo
   return { wrap, align, x, y, dist: gs?.dist, absX, absY, z, ...rels };
 }
 
-/** Create (once) an automatic graphic style for a wrap mode + alignment; return its name. */
-export function graphicStyleFor(doc: Document, auto: Element, created: Map<string, string>, layout: ImageLayout): string {
-  const runThrough = layout.wrap === "behind" || layout.wrap === "front"; // text flows over/under
-  const offH = runThrough || !!layout.absX; // H placed by svg:x offset rather than alignment
-  const offV = runThrough || !!layout.absY; // V placed by svg:y offset rather than "top"
-  const d = layout.dist;
+/** Create (once) an automatic graphic style for a wrap mode + alignment (none: in line) and
+ *  `extra` graphic properties (qualified names), under style `parent`; return its name. */
+export function graphicStyleFor(doc: Document, auto: Element, created: Map<string, string>, layout: ImageLayout | null, extra?: Record<string, string>, parent?: string): string {
+  const runThrough = layout?.wrap === "behind" || layout?.wrap === "front"; // text flows over/under
+  const offH = runThrough || !!layout?.absX; // H placed by svg:x offset rather than alignment
+  const offV = runThrough || !!layout?.absY; // V placed by svg:y offset rather than "top"
+  const d = layout?.dist;
   const rel = (r: FloatRef | undefined) => (!runThrough || !r || r === "para" ? "paragraph" : r === "margin" ? "page-content" : "page");
-  const hrel = rel(layout.relh), vrel = rel(layout.relv);
-  const key = `g_${layout.wrap}_${offH ? "ax" : layout.align}_${offV ? "ay" : "top"}_${d ? `${d.t},${d.r},${d.b},${d.l}` : ""}_${hrel}_${vrel}`;
+  const hrel = rel(layout?.relh), vrel = rel(layout?.relv);
+  const key = `g_${layout ? `${layout.wrap}_${offH ? "ax" : layout.align}_${offV ? "ay" : "top"}_${d ? `${d.t},${d.r},${d.b},${d.l}` : ""}_${hrel}_${vrel}` : "inline"}${extra ? JSON.stringify(extra) : ""}${parent ? `^${parent}` : ""}`;
   const existing = created.get(key);
   if (existing) return existing;
   const name = `OT_fr${created.size}`;
   const st = doc.createElementNS(NS.style, "style:style");
   st.setAttributeNS(NS.style, "style:name", name);
   st.setAttributeNS(NS.style, "style:family", "graphic");
+  if (parent) st.setAttributeNS(NS.style, "style:parent-style-name", parent);
   const gp = doc.createElementNS(NS.style, "style:graphic-properties");
-  // The wrap value follows the wrap mode (an offset-placed square is still parallel wrap).
-  const wrapVal = layout.wrap === "topbottom" ? "none" : layout.wrap === "tight" ? "dynamic" : runThrough ? "run-through" : "parallel";
-  gp.setAttributeNS(NS.style, "style:wrap", wrapVal);
-  if (runThrough) gp.setAttributeNS(NS.style, "style:run-through", layout.wrap === "behind" ? "background" : "foreground");
-  gp.setAttributeNS(NS.style, "style:horizontal-pos", offH ? "from-left" : layout.align);
-  gp.setAttributeNS(NS.style, "style:horizontal-rel", hrel);
-  gp.setAttributeNS(NS.style, "style:vertical-pos", offV ? "from-top" : "top");
-  gp.setAttributeNS(NS.style, "style:vertical-rel", vrel);
-  if (d) {
-    gp.setAttributeNS(NS.fo, "fo:margin-top", pxToCm(d.t));
-    gp.setAttributeNS(NS.fo, "fo:margin-right", pxToCm(d.r));
-    gp.setAttributeNS(NS.fo, "fo:margin-bottom", pxToCm(d.b));
-    gp.setAttributeNS(NS.fo, "fo:margin-left", pxToCm(d.l));
+  for (const [k, v] of Object.entries(extra ?? {})) gp.setAttributeNS(NS[k.split(":")[0] as keyof typeof NS] ?? NS.style, k, v);
+  if (layout) {
+    // The wrap value follows the wrap mode (an offset-placed square is still parallel wrap).
+    const wrapVal = layout.wrap === "topbottom" ? "none" : layout.wrap === "tight" ? "dynamic" : runThrough ? "run-through" : "parallel";
+    gp.setAttributeNS(NS.style, "style:wrap", wrapVal);
+    if (runThrough) gp.setAttributeNS(NS.style, "style:run-through", layout.wrap === "behind" ? "background" : "foreground");
+    gp.setAttributeNS(NS.style, "style:horizontal-pos", offH ? "from-left" : layout.align);
+    gp.setAttributeNS(NS.style, "style:horizontal-rel", hrel);
+    gp.setAttributeNS(NS.style, "style:vertical-pos", offV ? "from-top" : "top");
+    gp.setAttributeNS(NS.style, "style:vertical-rel", vrel);
+    if (d) {
+      gp.setAttributeNS(NS.fo, "fo:margin-top", pxToCm(d.t));
+      gp.setAttributeNS(NS.fo, "fo:margin-right", pxToCm(d.r));
+      gp.setAttributeNS(NS.fo, "fo:margin-bottom", pxToCm(d.b));
+      gp.setAttributeNS(NS.fo, "fo:margin-left", pxToCm(d.l));
+    }
   }
   st.appendChild(gp);
   const reused = equivalentStyleName(auto, st);

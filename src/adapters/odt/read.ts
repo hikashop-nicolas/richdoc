@@ -6,6 +6,7 @@ import { t } from "../../core/i18n";
 import type { CommentThread, PageBorder, PageGeometry } from "../../core/types";
 import { defaultLevel, type LevelSpec, type LvlFmt } from "../../core/liststyle";
 import { collectShapeStyles, isShapeTag, shapeHtml, type ShapeCtx } from "./shapes";
+import { inlineBlocks } from "../docx/shapes";
 import { fieldHtml } from "../../core/feature/form-fields";
 import { ODF_ALIGN, escapeHtml, escapeAttr, inlinePass, blockPass, passthroughAttr, serializePassthrough, FMT0, IMG_MIME, odtTableRows } from "./shared";
 import type { Fmt, PFmt } from "./shared";
@@ -271,6 +272,34 @@ function imageHtml(frame: Element, ctx: RCtx): string {
   const lay = imageLayoutAttrs(readOdtLayout(frame, ctx.graphicStyles, lenToPx));
   const alt = frame.getElementsByTagName("svg:desc")[0]?.textContent ?? frame.getElementsByTagName("svg:title")[0]?.textContent ?? "";
   return `<img src="data:${mime};base64,${bytesToBase64(bytes)}" alt="${escapeAttr(alt)}" contenteditable="false"${passthroughAttr(frame)}${dims}${lay}>`;
+}
+
+/** A draw:frame holding only a draw:text-box of paragraphs -> an editable text box, as a
+ *  docx text box is shown. The frame is stashed: one left untouched is written back as read. */
+function textBoxHtml(frame: Element, ctx: RCtx): string | null {
+  const kids = Array.from(frame.children).filter((c) => c.tagName !== "svg:title" && c.tagName !== "svg:desc");
+  const tb = kids[0];
+  if (kids.length !== 1 || tb?.tagName !== "draw:text-box") return null;
+  if (Array.from(tb.children).some((c) => c.tagName !== "text:p" && c.tagName !== "text:h") || tb.getElementsByTagName("draw:frame").length) return null;
+  const w = lenToPx(frame.getAttribute("svg:width")) ?? 192;
+  const h = lenToPx(frame.getAttribute("svg:height")) ?? lenToPx(tb.getAttribute("fo:min-height")) ?? 48;
+  const gs = ctx.graphicStyles.get(frame.getAttribute("draw:style-name") ?? "");
+  const css = [`width:${Math.round(w)}px`, `height:${Math.round(h)}px`];
+  const border = parseOdtBorder(gs?.border);
+  css.push(border ? `border:${border}` : "border:none");
+  if (gs?.bg && gs.bg !== "transparent") css.push(`background-color:${gs.bg}`);
+  const pad = lenToPx(gs?.padding) ?? 0;
+  const body = Array.from(tb.children).map((c) => blockToHtml(c, ctx)).join("");
+  const lay = readOdtLayout(frame, ctx.graphicStyles, lenToPx);
+  let attrs = "";
+  if (lay) {
+    attrs = ` data-shape-wrap="${lay.wrap}" data-shape-align="${lay.align}"`;
+    if (lay.wrap === "behind" || lay.wrap === "front") {
+      const x = Math.round(lay.x), y = Math.round(lay.y);
+      attrs += ` data-shape-relh="${lay.relh === "page" ? "page" : "margin"}" data-shape-relv="${lay.relv ?? "para"}" data-shape-x="${x}" data-shape-y="${y}" style="left:${x}px;top:${y}px"`;
+    }
+  }
+  return `<span class="docx-shape" contenteditable="false" data-odt-textbox${passthroughAttr(frame)}${attrs}><span class="docx-shape-box" style="${css.join(";")}"><span class="docx-shape-body" contenteditable="true" style="padding:${Math.round(pad)}px">${inlineBlocks(body) || '<span class="docx-tb-p"><br></span>'}</span></span></span>`;
 }
 
 /** A draw:frame holding a draw:object that resolves to an embedded formula -> an equation span
@@ -804,7 +833,7 @@ function inlineToHtml(el: Element, ctx: RCtx): string {
         break;
       }
       case "draw:frame":
-        html += frameMathHtml(child, ctx) ?? imageHtml(child, ctx);
+        html += textBoxHtml(child, ctx) ?? frameMathHtml(child, ctx) ?? imageHtml(child, ctx);
         break;
       case "office:annotation": {
         const name = child.getAttribute("office:name") ?? `c${ctx.threads.length}`;

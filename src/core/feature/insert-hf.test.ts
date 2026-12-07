@@ -150,11 +150,10 @@ describe("Insert menu shapes", () => {
   for (const f of FORMATS) {
     it(`inserts a text box and a shape that save in ${f.name}`, async () => {
       const m = mount(f);
-      // The odt adapter keeps text boxes as they are but cannot make one.
-      const boxes = f.name === "odt" ? 0 : 1;
-      expect(!!m.entry("Text box")).toBe(boxes === 1);
+      const boxes = 1;
+      expect(!!m.entry("Text box")).toBe(true);
       m.caretInBody();
-      if (boxes) {
+      {
         m.entry("Text box")!.click();
         const box = m.doc.querySelector<HTMLElement>(".docx-shape .docx-shape-body");
         expect(box, "a text box in the body").toBeTruthy();
@@ -171,7 +170,7 @@ describe("Insert menu shapes", () => {
       expect(m.doc.querySelectorAll(shapes).length).toBe(boxes + 1);
       const out = new DOMParser().parseFromString((await m.saved()).body, "text/html");
       expect(out.querySelectorAll(shapes).length).toBe(boxes + 1);
-      if (boxes) expect(out.body.textContent).toContain("Boxed");
+      expect(out.body.textContent).toContain("Boxed");
       m.done();
     });
   }

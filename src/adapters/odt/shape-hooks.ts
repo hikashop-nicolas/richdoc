@@ -2,6 +2,7 @@
 // kept as data-shape-edit and the drawing is redrawn from its original element with them. New
 // drawings come from the same gallery as docx, written as LibreOffice writes Word's presets.
 import type { ShapeHooks, ShapeLook, ShapeWrap } from "../../core/types";
+import { newShapeEl } from "../../core/feature/shape-edit";
 import { docxShapeHooks, galleryPreset } from "../docx/shape-hooks";
 import { adjustToward, adjustValues, presetGeometry, presetHandles } from "../docx/drawingml-geom";
 import { PRESETS } from "../docx/preset-shapes";
@@ -213,6 +214,7 @@ export function odtShapeHooks(getFiles: () => Record<string, Uint8Array>): Shape
       });
     },
     gallery: () => docxShapeHooks.gallery!(),
+    textBox: true,
     // A custom shape changes type by its geometry; its look, size and text stay.
     retypable: (s) => rootTag(s) === "draw:custom-shape",
     retype(s, id) {
@@ -226,6 +228,8 @@ export function odtShapeHooks(getFiles: () => Record<string, Uint8Array>): Shape
       });
     },
     create(id) {
+      // A text box is a CSS box with editable text, written as a draw:frame with a draw:text-box.
+      if (id === "textbox") return newShapeEl("textbox");
       const lineish = !!galleryPreset(id).ends || /^(line|arrowLine|doubleArrowLine|elbowArrow|curvedArrow)$/.test(id);
       const w = 144, h = lineish ? 72 : 96;
       const g = galleryXml(id, w, h);

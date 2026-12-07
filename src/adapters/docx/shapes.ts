@@ -27,7 +27,7 @@ export interface ShapeCtx {
 // Text box content is block HTML, but the shape sits inside a paragraph: block tags become spans
 // with a class that restores their display, so the browser keeps the paragraph whole.
 const BLOCK_TAGS = new Set(["P", "H1", "H2", "H3", "H4", "H5", "H6", "UL", "OL", "LI", "TABLE", "THEAD", "TBODY", "TR", "TD", "TH", "DIV", "FIGURE", "BLOCKQUOTE", "PRE"]);
-function inlineBlocks(html: string): string {
+export function inlineBlocks(html: string): string {
   const body = new DOMParser().parseFromString(`<body>${html}</body>`, "text/html").body;
   for (const el of Array.from(body.querySelectorAll("*")).reverse()) {
     if (!BLOCK_TAGS.has(el.tagName)) continue;
