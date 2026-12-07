@@ -467,3 +467,33 @@ describe("phone layout", () => {
     m.done();
   });
 });
+
+describe("toolbar keyboard", () => {
+  it("is one Tab stop with arrow keys, reached by Alt+F10 and left by Escape", async () => {
+    const m = mount();
+    await new Promise((r) => setTimeout(r, 0)); // the editor adds print / find / assist after the toolbar
+    const tb = m.host.querySelector<HTMLElement>(".docxedit-toolbar")!;
+    const stops = Array.from(tb.querySelectorAll<HTMLElement>("button, select, input")).filter((e) => e.tabIndex === 0);
+    expect(stops.length).toBe(1);
+    m.select("two", true);
+    m.key("F10", { altKey: true });
+    const first = document.activeElement as HTMLElement;
+    expect(tb.contains(first)).toBe(true);
+    first.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true, cancelable: true }));
+    expect(document.activeElement).not.toBe(first);
+    expect((document.activeElement as HTMLElement).tabIndex).toBe(0);
+    (document.activeElement as HTMLElement).dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    expect(m.doc.contains(getSelection()!.anchorNode)).toBe(true);
+    m.done();
+  });
+  it("labels the two clear buttons and closes the comment dialog with Escape", () => {
+    const m = mount();
+    expect(m.host.querySelector('button[aria-label="None"]')).toBeNull();
+    expect(m.btn("Remove highlight")).toBeTruthy();
+    const overlay = Array.from(m.host.querySelectorAll<HTMLElement>(".docxedit-dialog-overlay")).find((o) => o.querySelector(".docxedit-dialog-title")?.textContent === "Add comment")!;
+    overlay.hidden = false;
+    overlay.querySelector("textarea")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    expect(overlay.hidden).toBe(true);
+    m.done();
+  });
+});

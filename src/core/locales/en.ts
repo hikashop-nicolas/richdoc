@@ -108,6 +108,8 @@ const dict: Dict = {
   alignJustify: "Justify",
   textColor: "Text colour",
   highlight: "Highlight",
+  removeHighlight: "Remove highlight",
+  removeParaShading: "Remove paragraph shading",
   none: "None",
   hlYellow: "Yellow",
   hlGreen: "Green",

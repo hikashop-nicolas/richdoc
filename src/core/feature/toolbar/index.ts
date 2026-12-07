@@ -188,7 +188,7 @@ export function setupToolbar(deps: ToolbarDeps) {
     beginFormatChange();
     exec("hiliteColor", bgInput.value);
   });
-  const bgClear = btn("⌫", t("none"), () => exec("hiliteColor", "transparent"), "docxedit-bg-clear");
+  const bgClear = btn("⌫", t("removeHighlight"), () => exec("hiliteColor", "transparent"), "docxedit-bg-clear");
   bgWrap.append(bgInput, bgClear);
 
   // Fonts/sizes the document actually uses but that are not in the defaults are added to
@@ -317,6 +317,9 @@ export function setupToolbar(deps: ToolbarDeps) {
         e.preventDefault();
         ok.click();
       }
+    });
+    cmtOverlay.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); cmtOverlay.hidden = true; getActiveEl().focus(); }
     });
     cmtTa = ta;
   }
@@ -896,7 +899,7 @@ export function setupToolbar(deps: ToolbarDeps) {
     input.className = "docxedit-color";
     input.addEventListener("mousedown", () => getActiveEl().focus());
     input.addEventListener("input", () => paraShade(input.value));
-    const clear = btn("⌫", t("none"), () => paraShade(null), "docxedit-bg-clear");
+    const clear = btn("⌫", t("removeParaShading"), () => paraShade(null), "docxedit-bg-clear");
     paraShadeWrap.append(input, clear);
   }
 
@@ -2182,7 +2185,83 @@ export function setupToolbar(deps: ToolbarDeps) {
     save: options.onSave,
   } });
 
+  // Keyboard: the main toolbar is one Tab stop (arrows move along it, Home / End jump), Alt+F10
+  // from the document reaches it when no contextual bar claims the key, Escape goes back.
+  const rovingItems = (): HTMLElement[] =>
+    Array.from(toolbar.querySelectorAll<HTMLElement>("button, select, input")).filter((el) => !(el as HTMLButtonElement).disabled && !el.closest("[hidden]") && el.style.display !== "none" && getComputedStyle(el).display !== "none");
+  let rovingCur: HTMLElement | null = null;
+  const applyRoving = (): void => {
+    const items = rovingItems();
+    if (!rovingCur || !items.includes(rovingCur)) rovingCur = items[0] ?? null;
+    for (const el of Array.from(toolbar.querySelectorAll<HTMLElement>("button, select, input"))) el.tabIndex = el === rovingCur ? 0 : -1;
+    // Controls pocketed in "⋯" or the Formatting group are ordinary Tab stops there.
+    for (const m of [overflow, styleGroup.menu]) for (const el of Array.from(m.querySelectorAll<HTMLElement>("button, select, input"))) el.removeAttribute("tabindex");
+  };
+  toolbar.addEventListener("focusin", (e) => {
+    const el = e.target as HTMLElement;
+    if (toolbar.contains(el) && el !== rovingCur) { rovingCur = el; applyRoving(); }
+  });
+  let backToDoc: Range | null = null;
+  toolbar.addEventListener("keydown", (e) => {
+    const el = e.target as HTMLElement;
+    const textual = el.tagName === "SELECT" || (el.tagName === "INPUT" && (el as HTMLInputElement).type !== "color");
+    if (e.key === "Escape" && backToDoc) {
+      e.preventDefault();
+      getActiveEl().focus({ preventScroll: true });
+      const sel = window.getSelection();
+      sel?.removeAllRanges();
+      sel?.addRange(backToDoc);
+      backToDoc = null;
+      return;
+    }
+    if (textual || !["ArrowRight", "ArrowLeft", "Home", "End"].includes(e.key)) return;
+    const items = rovingItems();
+    const i = items.indexOf(el);
+    if (i < 0) return;
+    e.preventDefault();
+    const n = e.key === "Home" ? 0 : e.key === "End" ? items.length - 1 : (i + (e.key === "ArrowRight" ? 1 : items.length - 1)) % items.length;
+    items[n]?.focus();
+  });
+  const onAltF10 = (e: KeyboardEvent): void => {
+    if (e.key !== "F10" || !e.altKey || e.ctrlKey || e.metaKey || e.defaultPrevented) return;
+    if (!wrap.contains(e.target as Node) || !inEditingHost(e.target as HTMLElement)) return;
+    const act = document.activeElement as HTMLElement | null;
+    if (act && act !== document.body && !inEditingHost(act)) return; // another bar already took focus
+    e.preventDefault();
+    const sel = window.getSelection();
+    backToDoc = sel && sel.rangeCount ? sel.getRangeAt(0).cloneRange() : null;
+    applyRoving();
+    (rovingCur ?? rovingItems()[0])?.focus();
+  };
+  document.addEventListener("keydown", onAltF10); // after the table / header bars had their turn
+  // The small menus: opened from the keyboard, focus goes in; arrows move, Escape closes.
+  const menuKeys = (menu: HTMLElement, opener: HTMLElement): void => {
+    opener.setAttribute("aria-haspopup", "true");
+    opener.addEventListener("click", (e) => {
+      opener.setAttribute("aria-expanded", String(!menu.hidden));
+      if (!menu.hidden && e.detail === 0) setTimeout(() => menu.querySelector<HTMLElement>("button, input, select, [tabindex]")?.focus(), 0);
+    });
+    menu.addEventListener("keydown", (e) => {
+      const items = Array.from(menu.querySelectorAll<HTMLElement>("button, input, select")).filter((x) => !x.closest("[hidden]"));
+      const i = items.indexOf(document.activeElement as HTMLElement);
+      if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); menu.hidden = true; opener.setAttribute("aria-expanded", "false"); opener.focus(); }
+      else if ((e.key === "ArrowDown" || e.key === "ArrowUp") && (document.activeElement as HTMLElement)?.tagName === "BUTTON") {
+        e.preventDefault();
+        items[(i + (e.key === "ArrowDown" ? 1 : items.length - 1)) % items.length]?.focus();
+      }
+    });
+  };
+  menuKeys(lineSpacingMenu, lineSpacingBtn);
+  menuKeys(borderMenu, borderBtn);
+  menuKeys(fieldsMenu, fieldsBtn);
+  if (shapesBtn) menuKeys(shapesMenu, shapesBtn);
+  const rovingObserver = new MutationObserver(() => applyRoving());
+  rovingObserver.observe(toolbar, { childList: true, subtree: true });
+  applyRoving();
+
   const teardown = () => {
+    rovingObserver.disconnect();
+    document.removeEventListener("keydown", onAltF10);
     toolbarObserver.disconnect();
     menuObserver.disconnect();
     styles?.teardown();
