@@ -11,7 +11,7 @@ import { inlineBlocks, presetSpPr } from "./shape-html";
 /** The Word 6 specifics the reader needs beside the shared Fib fields. */
 export interface Ww6Info {
   extChar: boolean; // fExtChar: text is 16-bit
-  textOnly?: boolean; // Word 1.x / 2.0: only the text is read
+  word2?: boolean; // Word 1.x / 2.0: 6-byte FIB pairs, CHP-prefix CHPXs, stc-keyed styles
   encoding: string; // TextDecoder label for 8-bit text and strings
   complex: boolean;
   fcMin: number;
@@ -150,6 +150,9 @@ const SIZE6: Record<number, number> = {
   194: 4, 195: 2, 196: 4, 197: 2, 198: 2, 199: 5, 200: 4,
 };
 
+/** A Word 6 sprm's operand size: bytes, -1 (one-byte size first), -2 (two-byte size first) or undefined. */
+export const sprmSize6 = (op: number): number | undefined => SIZE6[op];
+
 // Word 6 opcode -> the Word 97 sprm with the same operand.
 const SAME: Record<number, number> = {
   5: 0x2403, 7: 0x2405, 8: 0x2406, 9: 0x2407, 16: 0x840e, 17: 0x840f, 19: 0x8411, 20: 0x6412,
@@ -215,6 +218,7 @@ export function grpprl6to8(g: Uint8Array, num?: Ww6Numbering): Uint8Array {
     i += len;
     const same = SAME[op];
     if (same !== undefined) op16(same, v);
+    else if (op === 15) op16(0xc60d, [len, ...v]); // sprmPChgTabsPapx
     else if (op === 98) { if (v[0]) op16(0x6870, [...(ICO_RGB[v[0]!] ?? [0, 0, 0]), 0]); } // sprmCIco as sprmCCv; 0 = auto
     else if (op === 68 && len >= 4) op16(0x6a03, v.subarray(0, 4)); // sprmCPicLocation
     else if (op >= 38 && op <= 41) op16(0x6424 + op - 38, brc80(v[0]! | (v[1]! << 8)));
