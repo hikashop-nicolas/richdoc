@@ -88,6 +88,24 @@ describe.each(FORMATS)("note bar ($name)", (f) => {
     m.done();
   });
 
+  it("stays on a note converted from inside it, and through a relayout", { timeout: 30000 }, async () => {
+    const m = await mount(f);
+    document.dispatchEvent(new Event("selectionchange"));
+    m.btn("Convert to endnote").click();
+    document.dispatchEvent(new Event("selectionchange"));
+    expect(m.bar.hidden).toBe(false);
+    expect(m.btn("Back to reference").hidden).toBe(false);
+    // The pages take the note out for a moment while they lay out again.
+    const note = m.host.querySelector<HTMLElement>(".docxedit-note")!;
+    const parent = note.parentNode!, next = note.nextSibling;
+    note.remove();
+    m.host.querySelector(".docxedit-wrap, .docxedit")?.dispatchEvent(new Event("scroll"));
+    m.bar.parentElement!.dispatchEvent(new Event("scroll"));
+    expect(m.bar.hidden).toBe(false);
+    parent.insertBefore(note, next);
+    m.done();
+  });
+
   it("deletes a note from its reference", { timeout: 30000 }, async () => {
     const m = await mount(f);
     m.ref()!.click();

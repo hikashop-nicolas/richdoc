@@ -2091,10 +2091,8 @@ export function createRichEditor(container: HTMLElement, adapter: Adapter, optio
     wrap,
     doc,
     noteOf: (r) => noteBands.get(refKey(r))?.el ?? null,
-    refOf: (el) => {
-      for (const [k, nb] of noteBands) if (nb.el === el) return Array.from(doc.querySelectorAll<HTMLElement>(".docx-fnref")).find((r) => refKey(r) === k) ?? null;
-      return null;
-    },
+    // A converted note is filed under its old key too (for undo): take the key with a reference.
+    refOf: (el) => Array.from(doc.querySelectorAll<HTMLElement>(".docx-fnref")).find((r) => noteBands.get(refKey(r))?.el === el) ?? null,
     // A fresh id in the other sequence: footnote and endnote ids are numbered apart.
     convert: (r) => {
       const nb = noteBands.get(refKey(r));

@@ -109,7 +109,9 @@ export function setupNoteBar(deps: NoteBarDeps) {
 
   const place = () => {
     const target = onNote ?? ref;
-    if (!target || !target.isConnected) return hide();
+    if (!target) return hide();
+    // A relayout takes a note out of the page for a moment: keep the bar, place it later.
+    if (!target.isConnected) return onNote && ref?.isConnected ? undefined : hide();
     const r = target.getBoundingClientRect(), wr = wrap.getBoundingClientRect();
     bar.style.left = `${Math.max(4, Math.min(r.left - wr.left, wr.width - bar.offsetWidth - 4))}px`;
     const above = r.top - wr.top - bar.offsetHeight - 6;
