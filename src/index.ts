@@ -2,7 +2,7 @@ import { strFromU8, unzipSync } from "fflate";
 import { unzipAsync } from "./core/zip";
 import { createDocxEditor, createDocxEditorAsync, type DocxEditor } from "./adapters/docx";
 import { createOdtEditor, createOdtEditorAsync, type OdtEditor } from "./adapters/odt";
-import { createDocEditor, createDocEditorAsync, isCfb, type DocEditor } from "./adapters/doc";
+import { createDocEditor, createDocEditorAsync, isWordBinary, type DocEditor } from "./adapters/doc";
 import type { EditorOptions } from "./core/types";
 
 // richdoc: one rich-document editor for both .docx and .odt. Today each format is a
@@ -17,10 +17,10 @@ export { setLocale, initLocale, detectLocale, getLocale, availableLocales } from
 export type RichEditor = DocxEditor | OdtEditor | DocEditor;
 export type EditorFormat = "docx" | "odt" | "doc";
 
-/** Detect the format: legacy .doc is an OLE compound file; ODT declares its mimetype in
+/** Detect the format: legacy .doc is an OLE compound file (or a Word 1.x / 2.0 file); ODT declares its mimetype in
  *  the zip; otherwise assume OOXML (.docx). */
 export function sniffFormat(bytes: Uint8Array): EditorFormat {
-  if (isCfb(bytes)) return "doc";
+  if (isWordBinary(bytes)) return "doc";
   try {
     const files = unzipSync(bytes);
     const mt = files["mimetype"];
@@ -46,7 +46,7 @@ export function createEditor(container: HTMLElement, bytes: Uint8Array, options:
 // thread). A legacy .doc is not a zip, so it routes straight to the CFB editor. The DOM-bound
 // parse itself still runs on the main thread once the map is ready.
 export async function createEditorAsync(container: HTMLElement, bytes: Uint8Array, options: EditorOptions = {}): Promise<RichEditor> {
-  if (isCfb(bytes)) return createDocEditorAsync(container, bytes, options);
+  if (isWordBinary(bytes)) return createDocEditorAsync(container, bytes, options);
   let files: Record<string, Uint8Array> | undefined;
   try {
     files = await unzipAsync(bytes);

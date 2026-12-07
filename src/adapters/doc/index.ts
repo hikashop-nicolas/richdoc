@@ -20,10 +20,14 @@ import type {
 import { docDop, docToParts } from "./read";
 import { htmlToDoc, type DocComment } from "./write";
 import { docShapeHooks } from "./shape-hooks";
+import { isCfb } from "./cfb";
+import { isWord2 } from "./fib";
 
 export { docToHtml, docToParts } from "./read";
 export { htmlToDoc } from "./write";
 export { isCfb } from "./cfb";
+/** A binary Word file: a compound file (Word 6 to 2003), or a Word 1.x / 2.0 file (no compound file). */
+export const isWordBinary = (bytes: Uint8Array): boolean => isCfb(bytes) || isWord2(bytes);
 
 export type DocEditorOptions = EditorOptions;
 export type DocEditor = RichEditor;
