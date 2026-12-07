@@ -94,6 +94,8 @@ export function setupFields(deps: FieldsDeps) {
       const pageOf = (el: HTMLElement) => (vertical ? "" : String(pageAt(el)));
       const sig = `${cardCount}|` + headings.map((h) => `${h.tagName}:${h.textContent}:${pageOf(h)}`).join("|");
       if (tocSig.get(toc) === sig) continue; // unchanged: don't rebuild (and keep any page split)
+      // A file's TOC listing entries we cannot rebuild (no h1-h3 headings) keeps its own rows.
+      if (!headings.length && toc.querySelector(".docx-field-toc-row")) continue;
       tocSig.set(toc, sig);
       needReflow = true;
       for (let k = 1; k < frags.length; k++) frags[k]!.remove(); // discard split fragments; rebuild whole
@@ -106,10 +108,13 @@ export function setupFields(deps: FieldsDeps) {
         toc.appendChild(e);
         continue;
       }
-      const title = document.createElement("div");
-      title.className = "docx-field-toc-title";
-      title.textContent = t("tocTitle");
-      toc.appendChild(title);
+      // A TOC read from a file has its title, if any, in a paragraph of its own.
+      if (!toc.hasAttribute("data-rdoc-toc-notitle")) {
+        const title = document.createElement("div");
+        title.className = "docx-field-toc-title";
+        title.textContent = t("tocTitle");
+        toc.appendChild(title);
+      }
       for (const h of headings) {
         const row = document.createElement("div");
         row.className = `docx-field-toc-row toc-${h.tagName.toLowerCase()}`;

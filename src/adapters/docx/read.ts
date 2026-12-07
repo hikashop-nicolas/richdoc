@@ -1365,6 +1365,84 @@ function buildNestedList(items: { level: number; ordered: boolean; li: string; l
   return html;
 }
 
+// --- tables of contents ------------------------------------------------------------------
+// A complex TOC field that starts a paragraph (nothing shown before it) and ends a later one
+// (nothing shown after it), all plain paragraphs in the same container: the items it spans.
+function tocRange(items: { node: Element; wrap?: string }[], start: number): { end: number; instr: string } | null {
+  const p = items[start]!.node;
+  const kidsOf = Array.from(p.children);
+  const at = kidsOf.findIndex((c) => c.tagName === "w:r" && fldCharType(c) === "begin");
+  if (at < 0 || kidsOf.slice(0, at).some((c) => c.tagName === "w:r" ? visibleText(c) || kid(c, "w:tab") : c.tagName === "w:hyperlink" || c.tagName === "w:fldSimple")) return null;
+  let instr = "";
+  for (const c of kidsOf.slice(at + 1)) {
+    if (c.tagName !== "w:r") continue;
+    if (fldCharType(c)) break;
+    instr += instrTextOf(c);
+  }
+  if (!/^\s*TOC\b/i.test(instr)) return null;
+  let depth = 0;
+  for (let k = start; k < items.length; k++) {
+    const { node, wrap } = items[k]!;
+    if (node.tagName !== "w:p" || wrap !== items[start]!.wrap) return null;
+    const chars = Array.from(node.getElementsByTagName("w:fldChar"));
+    for (let i = k === start ? chars.indexOf(kid(kidsOf[at]!, "w:fldChar")!) : 0; i < chars.length; i++) {
+      const t = chars[i]!.getAttribute("w:fldCharType");
+      if (t === "begin") depth++;
+      else if (t === "end" && --depth === 0) {
+        // Only field ends and empty runs may follow the end in its paragraph.
+        let run: Element | null = chars[i]!.parentElement;
+        while (run && run.parentElement !== node) run = run.parentElement;
+        for (let n = run?.nextElementSibling; n; n = n.nextElementSibling) if (visibleText(n)) return null;
+        return { end: k, instr: instr.trim() };
+      }
+    }
+  }
+  return null;
+}
+// The TOC as the editor's live block: one row per entry paragraph (text, then the page after the
+// last tab), its level from the TOC1..TOC9 style. The engine rebuilds the rows from the headings.
+function tocHtml(paras: Element[], instr: string, extra: string): string {
+  let rows = "";
+  for (const p of paras) {
+    let text = "";
+    const phases: boolean[] = [];
+    const walk = (el: Element): void => {
+      for (const c of Array.from(el.children)) {
+        if (c.tagName === "w:fldChar") {
+          const t = c.getAttribute("w:fldCharType");
+          if (t === "begin") phases.push(false);
+          else if (t === "separate") { if (phases.length) phases[phases.length - 1] = true; }
+          else if (t === "end") phases.pop();
+        } else if (c.tagName === "w:instrText" || c.tagName === "w:pPr" || c.tagName === "mc:Fallback") continue;
+        else if (c.tagName === "w:t") { if (phases.every(Boolean)) text += c.textContent ?? ""; }
+        else if (c.tagName === "w:tab" || c.tagName === "w:ptab") { if (phases.every(Boolean)) text += "\t"; }
+        else walk(c);
+      }
+    };
+    walk(p);
+    if (!text.trim()) continue;
+    const cut = text.lastIndexOf("\t");
+    const page = cut >= 0 ? text.slice(cut + 1).trim() : "";
+    const label = (cut >= 0 ? text.slice(0, cut) : text).replace(/\t/g, " ").trim();
+    const style = kid(kid(p, "w:pPr"), "w:pStyle")?.getAttribute("w:val") ?? "";
+    const lvl = Math.min(3, Math.max(1, Number(/(\d)\s*$/.exec(style)?.[1] ?? 1)));
+    rows += `<div class="docx-field-toc-row toc-h${lvl}"><span class="docx-field-toc-text">${escapeHtml(label)}</span><span class="docx-field-toc-page">${escapeHtml(page)}</span></div>`;
+  }
+  return `<div class="docx-field-toc" contenteditable="false" data-field="TOC" data-field-instr="${escapeAttr(instr)}" data-rdoc-toc-notitle${extra}>${rows}</div>`;
+}
+
+/** A container's blocks, with block-level content controls and custom XML opened: each block
+    comes with the JSON list (outer first) of the shells it sits in, if any. */
+function flatBlocks(container: Element, stack: string[] = [], out: { node: Element; wrap?: string }[] = []): { node: Element; wrap?: string }[] {
+  for (const node of Array.from(container.children)) {
+    const content = node.tagName === "w:sdt" ? lkid(node, "sdtContent") : node.tagName === "w:customXml" ? node : undefined;
+    const blocks = content ? Array.from(content.children).filter((c) => !/Pr$/.test(c.localName)) : [];
+    if (content && blocks.length) flatBlocks(content, [...stack, shellXml(node)], out);
+    else if (!/Pr$/.test(node.localName) || node.tagName === "w:sectPr" || node.tagName === "w:tcPr") out.push({ node, wrap: stack.length ? JSON.stringify(stack) : undefined });
+  }
+  return out;
+}
+
 /** Render a block container (w:body or a header/footer root) to HTML. */
 function renderBlocks(container: Element, ctx: RenderCtx): string {
   let html = "";
@@ -1386,23 +1464,35 @@ function renderBlocks(container: Element, ctx: RenderCtx): string {
     html += buildNestedList(listBuf, rootStart);
     listBuf = [];
   };
-  for (const node of Array.from(container.children)) {
+  const items = flatBlocks(container);
+  for (let k = 0; k < items.length; k++) {
+    const { node, wrap } = items[k]!;
+    // Blocks inside a content control carry its shell, so the writer can wrap them again.
+    const sdtAttr = wrap ? ` data-docx-bsdt="${escapeAttr(wrap)}"` : "";
+    const toc = node.tagName === "w:p" ? tocRange(items, k) : null;
+    if (toc) {
+      flushList();
+      html += tocHtml(items.slice(k, toc.end + 1).map((i) => i.node), toc.instr, sdtAttr);
+      k = toc.end;
+      continue;
+    }
     if (node.tagName === "w:tbl") {
       flushList();
-      html += tableHtml(node, ctx);
+      html += tableHtml(node, ctx).replace(/^<table/, `<table${sdtAttr}`);
       continue;
     }
     if (node.tagName !== "w:p") {
       flushList();
       // w:sectPr is re-appended separately on save and w:tcPr is preserved by the table
-      // rebuild; any other block (block-level content control, etc.) is preserved
-      // verbatim so an edit doesn't drop it.
+      // rebuild; any other block is preserved verbatim so an edit doesn't drop it.
       if (node.tagName !== "w:sectPr" && node.tagName !== "w:tcPr") {
-        html += `<div class="docx-pass-block" contenteditable="false"${passthroughAttr(node)}>${escapeHtml(visibleText(node))}</div>`;
+        html += `<div class="docx-pass-block" contenteditable="false"${sdtAttr}${passthroughAttr(node)}>${escapeHtml(visibleText(node))}</div>`;
       }
       continue;
     }
     const info = paragraphInfo(node, ctx.numbering, ctx.numLevels);
+    // w:pageBreakBefore stays a paragraph property (the marker before it is display only).
+    const pbbAttr = info.pageBreakBefore ? " data-rdoc-pbb" : "";
     // A real trailing line break needs a second <br> to show (and to survive the writer's
     // placeholder-<br> drop); an empty paragraph gets the placeholder.
     const raw = inlineToHtml(node, ctx);
@@ -1411,19 +1501,19 @@ function renderBlocks(container: Element, ctx: RenderCtx): string {
       // A top-level item of another list (another numId) starts a new list rather than joining.
       const top = listBuf.find((i) => i.level === 0);
       if (info.level === 0 && top && info.numId && top.numId && info.numId !== top.numId) flushList();
-      listBuf.push({ level: info.level, ordered: info.ordered, listStyle: info.listStyle, listCls: info.listCls, numId: info.numId, li: `${blockStyleAttr(info)}>${inner || "<br>"}` });
+      listBuf.push({ level: info.level, ordered: info.ordered, listStyle: info.listStyle, listCls: info.listCls, numId: info.numId, li: `${sdtAttr}${pbbAttr}${blockStyleAttr(info)}>${inner || "<br>"}` });
       continue;
     }
     flushList();
-    if (info.pageBreakBefore) html += pageBreakHtml("manual");
+    if (info.pageBreakBefore) html += pageBreakHtml("manual").replace("<span ", "<span data-rdoc-pbb ");
     if (info.heading) {
       const lvl = Math.min(6, info.heading);
-      html += `<h${lvl}${blockStyleAttr(info)}>${inner || "<br>"}</h${lvl}>`;
+      html += `<h${lvl}${sdtAttr}${pbbAttr}${blockStyleAttr(info)}>${inner || "<br>"}</h${lvl}>`;
     } else {
       // A paragraph carrying a caption sequence field is a figure/table/equation caption (type from the seq id).
       const capKind = /data-seq="Table"/i.test(inner) ? "table" : /data-seq="Equation"/i.test(inner) ? "equation" : "figure";
       const capAttr = inner.includes('data-field="seq"') ? ` data-rdoc-caption="${capKind}"` : "";
-      html += `<p${blockStyleAttr(info)}${capAttr}>${inner || "<br>"}</p>`;
+      html += `<p${sdtAttr}${pbbAttr}${blockStyleAttr(info)}${capAttr}>${inner || "<br>"}</p>`;
     }
     // A next-page section break ends the page after its paragraph; show it (display only, the
     // real break rides the preserved w:sectPr re-injected on save).

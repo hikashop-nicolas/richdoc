@@ -129,4 +129,70 @@ describe("corpus regressions", () => {
     // fldSimple is not allowed in w:ins: the field is written as complex runs there.
     expect(xml).toMatch(/<w:ins [^>]*>.*<w:fldChar w:fldCharType="begin"\/>.*<w:instrText[^>]*> PAGEREF _Toc1 \\h <\/w:instrText>.*<w:fldChar w:fldCharType="end"\/><\/w:r><\/w:ins>/);
   });
+
+  it("reads block content controls as ordinary blocks and wraps them again on save", () => {
+    const sdt = (id: string, inner: string) => `<w:sdt><w:sdtPr><w:id w:val="${id}"/><w:docPartObj><w:docPartGallery w:val="Cover Pages"/></w:docPartObj></w:sdtPr><w:sdtEndPr/><w:sdtContent>${inner}</w:sdtContent></w:sdt>`;
+    const tbl = `<w:tbl><w:tr><w:tc>${p("Cell")}</w:tc></w:tr></w:tbl>`;
+    const item = `<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr></w:pPr><w:r><w:t>Item</w:t></w:r></w:p>`;
+    const body = sdt("1", p("Title") + p("Start") + tbl + sdt("2", p("Inner")) + item) + p("After");
+    const html = docxToHtml(docx(body));
+    expect(html).not.toContain("docx-pass-block");
+    expect(html).toMatch(/<p data-docx-bsdt="[^"]+">Title<\/p>/);
+    const xml = saved(docx(body));
+    expect(texts(xml)).toEqual(["Title", "Start!", "Cell", "Inner", "Item", "After"]);
+    const doc = new DOMParser().parseFromString(xml, "application/xml");
+    const outer = doc.getElementsByTagName("w:body")[0]!.children[0]!;
+    expect(outer.tagName).toBe("w:sdt");
+    expect(Array.from(outer.children).map((c) => c.tagName)).toEqual(["w:sdtPr", "w:sdtEndPr", "w:sdtContent"]);
+    const content = outer.children[2]!;
+    expect(Array.from(content.children).map((c) => c.tagName)).toEqual(["w:p", "w:p", "w:tbl", "w:sdt", "w:p"]);
+    expect(content.children[3]!.getElementsByTagName("w:id")[0]!.getAttribute("w:val")).toBe("2");
+    expect(xml).not.toContain("rdoc-bsdt");
+    expect(doc.getElementsByTagName("w:body")[0]!.children[1]!.tagName).toBe("w:p");
+  });
+
+  it("reads a table of contents as a live TOC block and keeps its switches", () => {
+    const fc = (t: string) => `<w:r><w:fldChar w:fldCharType="${t}"/></w:r>`;
+    const instr = (t: string) => `<w:r><w:instrText xml:space="preserve"> ${t} </w:instrText></w:r>`;
+    const entry = (style: string, text: string, page: string, lead = "", tail = "") =>
+      `<w:p><w:pPr><w:pStyle w:val="${style}"/></w:pPr>${lead}<w:hyperlink w:anchor="_Toc${page}"><w:r><w:t>${text}</w:t></w:r><w:r><w:tab/></w:r>${fc("begin")}${instr(`PAGEREF _Toc${page} \\h`)}${fc("separate")}<w:r><w:t>${page}</w:t></w:r>${fc("end")}</w:hyperlink>${tail}</w:p>`;
+    const toc =
+      entry("TOC1", "Intro", "2", fc("begin") + instr('TOC \\o "1-5" \\h \\z \\u') + fc("separate")) + entry("TOC2", "Details", "3") + `<w:p>${fc("end")}</w:p>`;
+    const body = `<w:sdt><w:sdtPr><w:docPartObj><w:docPartGallery w:val="Table of Contents"/></w:docPartObj></w:sdtPr><w:sdtContent>${p("Contents")}${toc}</w:sdtContent></w:sdt>` + p("Start");
+    const html = docxToHtml(docx(body));
+    const d = document.createElement("div");
+    d.innerHTML = html;
+    const block = d.querySelector(".docx-field-toc")!;
+    expect(block.getAttribute("data-field-instr")).toBe('TOC \\o "1-5" \\h \\z \\u');
+    expect(Array.from(block.querySelectorAll(".docx-field-toc-row"), (r) => `${r.className}|${r.textContent}`)).toEqual(["docx-field-toc-row toc-h1|Intro2", "docx-field-toc-row toc-h2|Details3"]);
+    expect(d.textContent).not.toMatch(/TOC|PAGEREF/);
+    const xml = saved(docx(body));
+    expect(xml).toContain('<w:instrText xml:space="preserve"> TOC \\o "1-5" \\h \\z \\u </w:instrText>');
+    expect(texts(xml)).toEqual(["Contents", "Intro", "2", "Details", "3", "Start!"]);
+    expect(xml).toMatch(/^.*<w:body><w:sdt[^>]*><w:sdtPr>.*<\/w:sdtContent><\/w:sdt><w:p>/);
+  });
+
+  it("leaves a table of contents with text after its end as it was", () => {
+    const fc = (t: string) => `<w:r><w:fldChar w:fldCharType="${t}"/></w:r>`;
+    const body = `<w:p>${fc("begin")}<w:r><w:instrText> TOC </w:instrText></w:r>${fc("separate")}<w:r><w:t>Entry</w:t></w:r>${fc("end")}<w:r><w:t> tail</w:t></w:r></w:p>`;
+    const html = docxToHtml(docx(body));
+    expect(html).not.toContain("docx-field-toc");
+    const d = document.createElement("div");
+    d.innerHTML = html;
+    expect(d.textContent).toBe("Entry tail");
+  });
+
+  it("keeps a paragraph's page break before as a paragraph property", () => {
+    const pbb = (t: string, style = "") => `<w:p><w:pPr>${style}<w:pageBreakBefore/></w:pPr><w:r><w:t>${t}</w:t></w:r></w:p>`;
+    const body = p("Start") + pbb("Chapter", '<w:pStyle w:val="Heading1"/>') + pbb("Plain");
+    const html = docxToHtml(docx(body));
+    expect(html).toContain('data-docx-pagebreak="manual"');
+    const xml = saved(docx(body));
+    expect(xml).not.toContain("<w:br");
+    expect(xml).toContain('<w:pPr><w:pStyle w:val="Heading1"/><w:pageBreakBefore/></w:pPr>');
+    expect((xml.match(/<w:pageBreakBefore\/>/g) ?? []).length).toBe(2);
+    // The break removed in the editor: the property goes with it.
+    const xml2 = saved(docx(body), (h) => h.replace(/<span data-rdoc-pbb [^>]*><\/span>(<p)/, "$1"));
+    expect((xml2.match(/<w:pageBreakBefore\/>/g) ?? []).length).toBe(1);
+  });
 });
