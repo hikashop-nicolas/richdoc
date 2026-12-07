@@ -599,8 +599,8 @@ function cellMargins(mar: Element | undefined, base: { top?: number; right?: num
 }
 
 // A floating table (w:tblpPr), placed in the flow at its side and offset: not a CSS float, so the
-// paginator can still break it between rows (text does not wrap around it).
-function floatingTable(pp: Element | undefined): { side: "left" | "right" | "center"; css: string[] } | undefined {
+// paginator can still break it between rows. One inside a cell never breaks, so it floats there.
+function floatingTable(pp: Element | undefined, nested = false): { side: "left" | "right" | "center"; css: string[] } | undefined {
   if (!pp) return undefined;
   const px = (a: string) => Math.max(0, Math.round(twipToPx(pp.getAttribute(a)) ?? 0));
   const xs = pp.getAttribute("w:tblpXSpec") ?? "";
@@ -609,6 +609,10 @@ function floatingTable(pp: Element | undefined): { side: "left" | "right" | "cen
   const vAnchor = pp.getAttribute("w:vertAnchor") ?? "margin";
   const y = vAnchor === "text" && !pp.getAttribute("w:tblpYSpec") ? Math.round(twipToPx(pp.getAttribute("w:tblpY")) ?? 0) : 0;
   const top = Math.max(0, y), bottom = px("w:bottomFromText");
+  if (nested && side !== "center") {
+    const x = side === "left" && !xs && (pp.getAttribute("w:horzAnchor") ?? "text") !== "page" ? px("w:tblpX") : 0;
+    return { side, css: side === "right" ? ["float:right", `margin:${top}px 0 ${bottom}px ${px("w:leftFromText")}px`] : ["float:left", `margin:${top}px ${px("w:rightFromText")}px ${bottom}px ${x}px`] };
+  }
   if (side !== "left") return { side, css: [`margin:${top}px ${side === "center" ? "auto" : "0"} ${bottom}px auto`] };
   const x = !xs && (pp.getAttribute("w:horzAnchor") ?? "text") !== "page" ? px("w:tblpX") : 0;
   return { side, css: [`margin:${top}px 0 ${bottom}px ${x}px`] };
@@ -731,7 +735,7 @@ function tableHtml(tbl: Element, ctxIn: RenderCtx): string {
   const tblInd = kid(tblPr, "w:tblInd");
   const indPx = twipToPx(tblInd?.getAttributeNS(W, "w") ?? tblInd?.getAttribute("w:w"));
   const tStyle: string[] = [];
-  const float = floatingTable(kid(tblPr, "w:tblpPr"));
+  const float = floatingTable(kid(tblPr, "w:tblpPr"), depth > 1);
   const tJc = kid(tblPr, "w:jc")?.getAttribute("w:val") ?? "";
   if (float) tStyle.push(...float.css);
   else if (/^(center)$/.test(tJc)) tStyle.push("margin-left:auto;margin-right:auto");

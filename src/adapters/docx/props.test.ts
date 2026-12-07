@@ -196,3 +196,13 @@ describe("docx edited styles keep the new paragraph properties", () => {
     expect(strFromU8(out["word/styles.xml"]!)).toContain('<w:pPr><w:keepNext/><w:bidi/><w:spacing w:line="300" w:lineRule="atLeast"/><w:ind w:right="300" w:firstLine="570"/></w:pPr>');
   });
 });
+
+describe("docx pagination inputs", () => {
+  it("floats a positioned table inside a cell so text beside it wraps", () => {
+    const inner = '<w:tbl><w:tblPr><w:tblpPr w:leftFromText="180" w:rightFromText="180" w:vertAnchor="text" w:tblpY="15"/></w:tblPr><w:tblGrid><w:gridCol w:w="1500"/></w:tblGrid><w:tr><w:tc><w:p><w:r><w:t>in</w:t></w:r></w:p></w:tc></w:tr></w:tbl>';
+    const d = docx(`<w:tbl><w:tblPr><w:tblpPr w:vertAnchor="text" w:tblpY="15"/></w:tblPr><w:tblGrid><w:gridCol w:w="4000"/></w:tblGrid><w:tr><w:tc>${inner}<w:p/></w:tc></w:tr></w:tbl><w:p/>`);
+    const { body } = docxToParts(d);
+    expect(body).toMatch(/data-rdoc-float="left"[^>]*style="margin:1px 0 0px 0px"/);
+    expect(body).toMatch(/data-rdoc-float="left"[^>]*style="float:left;margin:1px 12px 0px 0px"/);
+  });
+});
