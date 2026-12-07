@@ -9,7 +9,7 @@ import { ommlToMathml } from "./omml";
 import { ensureDingsFont } from "./materialdings";
 import { SYMBOL, WEBDINGS, WINGDINGS2, WINGDINGS3 } from "./dingbats";
 import type { Fmt } from "./shared";
-import { readLayout } from "./image-layout";
+import { readLayout, readVmlLayout, vmlLayoutKey } from "./image-layout";
 import { metafileToSvgUrl } from "./metafile";
 import { readDocDefaults, readThemeColors, readThemeFonts, rFontsLatin, themeColor, modColor } from "./fonts";
 import { shapeHtml } from "./shapes";
@@ -242,9 +242,12 @@ function imageHtml(run: Element, ctx: RenderCtx): string {
   const blip = run.getElementsByTagName("a:blip")[0] ?? run.getElementsByTagName("pic:blipFill")[0]?.getElementsByTagName("a:blip")[0];
   // A linked picture: its target, shown from the copy stored beside it when there is one.
   const linkId = blip?.getAttribute("r:link");
-  const link = linkId ? ctx.rels.get(linkId) : undefined;
+  let link = linkId ? ctx.rels.get(linkId) : undefined;
   let rid = blip?.getAttribute("r:embed") ?? linkId ?? undefined;
-  if (!rid) rid = run.getElementsByTagName("v:imagedata")[0]?.getAttribute("r:id") ?? undefined;
+  // A VML picture: linked by an external r:id, or by o:href beside the copy its r:id stores.
+  const vdata = blip ? undefined : run.getElementsByTagName("v:imagedata")[0];
+  if (!rid) rid = vdata?.getAttribute("r:id") ?? undefined;
+  if (vdata && !run.getElementsByTagName("w:object").length) link = vdata.getAttribute("o:href") ?? (rid && isExternal(ctx.rels, rid) ? ctx.rels.get(rid) : undefined) ?? undefined;
   const target = rid ? ctx.rels.get(rid) : undefined;
   const bytes = target ? resolveMedia(target, ctx.files) : undefined;
   const ext = (target?.split(".").pop() ?? "").toLowerCase();
@@ -265,14 +268,20 @@ function imageHtml(run: Element, ctx: RenderCtx): string {
     const prog = run.getElementsByTagName("o:OLEObject")[0]?.getAttribute("ProgID") ?? "";
     const w = wpx || 96, h = cy || 32;
     const src = !bytes ? undefined : ext === "emf" || ext === "wmf" ? metafileToSvgUrl(bytes) : mime ? `data:${mime};base64,${bytesToBase64(bytes)}` : undefined;
-    return `<img src="${escapeAttr(src ?? placeholderPictureUrl(prog || t("embeddedObject"), w, h))}" alt="" data-rdoc-ole="${escapeAttr(prog)}" data-rdoc-inline-only="ole" data-rdoc-size="${w},${h}" width="${w}" height="${h}" contenteditable="false"${pass}>`;
+    // Its v:shape floats it (position:absolute, w10:wrap); the key tells the writer whether that changed.
+    const shape = run.getElementsByTagName("v:shape")[0];
+    const vlay = shape ? readVmlLayout(shape) : null;
+    const place = shape ? `${imageLayoutAttrs(vlay)} data-rdoc-vmllay="${escapeAttr(vmlLayoutKey(vlay))}"` : ' data-rdoc-inline-only="ole"';
+    return `<img src="${escapeAttr(src ?? placeholderPictureUrl(prog || t("embeddedObject"), w, h))}" alt="" data-rdoc-ole="${escapeAttr(prog)}"${place} data-rdoc-size="${w},${h}" width="${w}" height="${h}" contenteditable="false"${pass}>`;
   }
   const lay = imageLayoutAttrs(readLayout(run));
   const altText = run.getElementsByTagName("wp:docPr")[0]?.getAttribute("descr") ?? "";
   const linkAttr = link ? ` data-rdoc-link="${escapeAttr(link)}"` : "";
+  // A VML picture keeps its markup: sized again when resized, but it cannot be floated.
+  const vml = !extent && wpx && cy ? ` data-rdoc-size="${wpx},${cy}" data-rdoc-inline-only="vml"` : "";
   if (link && (!bytes || !mime) && wpx && cy) {
     const name = link.split(/[\\/]/).pop() || link;
-    return `<img src="${escapeAttr(placeholderPictureUrl(name, wpx, cy))}" alt="${escapeAttr(altText)}" contenteditable="false"${pass}${linkAttr} data-rdoc-nodata="1" width="${wpx}" height="${cy}"${lay}>`;
+    return `<img src="${escapeAttr(placeholderPictureUrl(name, wpx, cy))}" alt="${escapeAttr(altText)}" contenteditable="false"${pass}${linkAttr} data-rdoc-nodata="1" width="${wpx}" height="${cy}"${lay}${vml}>`;
   }
   if (bytes && (ext === "emf" || ext === "wmf")) {
     // A metafile: drawn as SVG inside the preserved placeholder (which the writer re-emits
@@ -286,8 +295,6 @@ function imageHtml(run: Element, ctx: RenderCtx): string {
     return `<span class="docx-img-ph" contenteditable="false"${pass}>[image]</span>`;
   }
   const dims = wpx ? ` width="${wpx}"${cy ? ` height="${cy}"` : ""}` : "";
-  // A VML picture keeps its markup: sized again when resized, but it cannot be floated.
-  const vml = !extent && wpx && cy ? ` data-rdoc-size="${wpx},${cy}" data-rdoc-inline-only="vml"` : "";
   // A floating (anchored) image: its wrap mode + position (lay) render it out of line for the bar.
   return `<img src="data:${mime};base64,${bytesToBase64(bytes)}" alt="${escapeAttr(altText)}" contenteditable="false"${pass}${dims}${lay}${linkAttr}${vml}>`;
 }
@@ -609,14 +616,21 @@ function tableHtml(tbl: Element, ctx: RenderCtx): string {
 // .docx -> HTML
 // ---------------------------------------------------------------------------
 
+// The ids of a relationship map's external targets (a linked file, not a part of the package).
+const EXTERNAL = new WeakMap<Map<string, string>, Set<string>>();
+const isExternal = (rels: Map<string, string>, id: string): boolean => !!EXTERNAL.get(rels)?.has(id);
+
 function readRels(file: Uint8Array | undefined): Map<string, string> {
   const map = new Map<string, string>();
   if (!file) return map;
+  const ext = new Set<string>();
+  EXTERNAL.set(map, ext);
   const doc = new DOMParser().parseFromString(strFromU8(file), "application/xml");
   for (const r of Array.from(doc.getElementsByTagName("Relationship"))) {
     const id = r.getAttribute("Id");
     const target = r.getAttribute("Target");
     if (id && target) map.set(id, target);
+    if (id && r.getAttribute("TargetMode") === "External") ext.add(id);
   }
   return map;
 }

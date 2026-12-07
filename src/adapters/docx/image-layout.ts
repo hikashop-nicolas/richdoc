@@ -125,3 +125,78 @@ export function makeContainer(
   anchor.append(simple, posH, posV, extent, wrapElement(doc, layout.wrap), docPr, graphic);
   return anchor;
 }
+
+// --- VML (an embedded object's v:shape) ---------------------------------------------------------
+
+const VML_POS = /^(position|margin-left|margin-top|left|top|mso-position-horizontal|mso-position-horizontal-relative|mso-position-vertical|mso-position-vertical-relative|z-index)$/i;
+const W10_NS = NS_DECLS["xmlns:w10"]!;
+
+const styleMap = (style: string): Map<string, string> => {
+  const m = new Map<string, string>();
+  for (const d of style.split(";")) {
+    const i = d.indexOf(":");
+    if (i > 0) m.set(d.slice(0, i).trim().toLowerCase(), d.slice(i + 1).trim());
+  }
+  return m;
+};
+const vmlPx = (v: string | undefined): number => {
+  const m = /^(-?[\d.]+)(pt|px|in|cm|mm)?$/.exec(v ?? "");
+  if (!m) return 0;
+  const n = Number(m[1]);
+  return Math.round(m[2] === "pt" ? (n * 4) / 3 : m[2] === "in" ? n * 96 : m[2] === "cm" ? (n * 96) / 2.54 : m[2] === "mm" ? (n * 96) / 25.4 : n);
+};
+const pt = (px: number): string => `${Math.round(px * 0.75 * 100) / 100}pt`;
+
+/** A v:shape's floating layout (position:absolute and its w10:wrap), or null when it is in line. */
+export function readVmlLayout(shape: Element): ImageLayout | null {
+  const st = styleMap(shape.getAttribute("style") ?? "");
+  if (st.get("position") !== "absolute") return null;
+  const type = shape.getElementsByTagName("w10:wrap")[0]?.getAttribute("type") ?? "none";
+  const zi = Number(st.get("z-index")) || 0;
+  const wrap: ImageWrap = type === "square" ? "square" : type === "tight" || type === "through" ? "tight" : type === "topAndBottom" ? "topbottom" : zi < 0 ? "behind" : "front";
+  const h = st.get("mso-position-horizontal");
+  const align = h === "right" || h === "center" ? h : "left";
+  const x = vmlPx(st.get("margin-left") ?? st.get("left")), y = vmlPx(st.get("margin-top") ?? st.get("top"));
+  const z = Math.abs(zi) || undefined;
+  if (wrap === "behind" || wrap === "front") {
+    const hr = st.get("mso-position-horizontal-relative") ?? "", vr = st.get("mso-position-vertical-relative") ?? "";
+    const relh: FloatRef = /^(page|left-margin-area|inner-margin-area|outer-margin-area)$/.test(hr) ? "page" : "margin";
+    const relv: FloatRef = /^(page|top-margin-area)$/.test(vr) ? "page" : vr === "margin" ? "margin" : "para";
+    return { wrap, align: "left", x, y, z, relh, relv };
+  }
+  const absX = !h || h === "absolute" ? true : undefined;
+  const v = st.get("mso-position-vertical");
+  const absY = (!v || v === "absolute") && y ? true : undefined;
+  return { wrap, align, x: absX ? x : 0, y: absY ? y : 0, absX, absY, z };
+}
+
+/** What the editor can change of a layout, to tell whether a v:shape still matches what was read. */
+export function vmlLayoutKey(l: ImageLayout | null): string {
+  if (!l) return "inline";
+  const free = l.wrap === "behind" || l.wrap === "front";
+  return [l.wrap, free ? "" : l.align, free || l.absX ? l.x : "", free || l.absY ? l.y : "", free ? l.relh ?? "" : "", free ? l.relv ?? "" : "", l.z ?? ""].join("|");
+}
+
+/** Position a v:shape as the layout says: in line, wrapped (aligned or offset) or behind / in front. */
+export function writeVmlLayout(shape: Element, l: ImageLayout | null): void {
+  const rest = (shape.getAttribute("style") ?? "").split(";").map((d) => d.trim()).filter((d) => d && !VML_POS.test(d.split(":")[0]!.trim()));
+  for (const w of Array.from(shape.getElementsByTagName("w10:wrap"))) w.remove();
+  if (!l) { shape.setAttribute("style", rest.join(";")); return; }
+  const free = l.wrap === "behind" || l.wrap === "front";
+  const pos = ["position:absolute"];
+  if (free) {
+    pos.push(`margin-left:${pt(l.x)}`, `margin-top:${pt(l.y)}`, `mso-position-horizontal-relative:${l.relh === "page" ? "page" : "text"}`, `mso-position-vertical-relative:${l.relv === "page" ? "page" : l.relv === "margin" ? "margin" : "text"}`);
+    const z = l.z ?? 251658240;
+    pos.push(`z-index:${l.wrap === "behind" ? -z : z}`);
+  } else {
+    pos.push(...(l.absX ? [`margin-left:${pt(l.x)}`] : [`mso-position-horizontal:${l.align}`]), "mso-position-horizontal-relative:text");
+    pos.push(`margin-top:${pt(l.absY ? l.y : 0)}`, "mso-position-vertical-relative:text");
+    if (l.z) pos.push(`z-index:${l.z}`);
+  }
+  // the size first, as read; then the position
+  const size = rest.filter((d) => /^(width|height)\s*:/i.test(d)), other = rest.filter((d) => !/^(width|height)\s*:/i.test(d));
+  shape.setAttribute("style", [...pos, ...size, ...other].join(";"));
+  const wrap = shape.ownerDocument.createElementNS(W10_NS, "w10:wrap");
+  wrap.setAttribute("type", l.wrap === "topbottom" ? "topAndBottom" : free ? "none" : l.wrap);
+  shape.appendChild(wrap);
+}
