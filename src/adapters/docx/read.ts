@@ -1261,7 +1261,8 @@ function paragraphInfo(p: Element, numbering: Map<string, boolean>, numLevels?: 
   // Numbering from the paragraph style (not for headings, which stay headings).
   const styleNum = !directNumPr && !heading ? STYLE_NUM.get(rawStyle) : undefined;
   const numPr = directNumPr ?? (styleNum ? pPr : undefined);
-  const numId = directNumPr?.getElementsByTagName("w:numId")[0]?.getAttribute("w:val") ?? styleNum?.numId ?? "";
+  // A direct w:numPr with only a level keeps the style's list (it overrides the level alone).
+  const numId = directNumPr?.getElementsByTagName("w:numId")[0]?.getAttribute("w:val") ?? styleNum?.numId ?? (directNumPr && !heading ? STYLE_NUM.get(rawStyle)?.numId : undefined) ?? "";
   const level = styleNum ? styleNum.level : Math.max(0, Math.min(8, Number(numPr?.getElementsByTagName("w:ilvl")[0]?.getAttribute("w:val")) || 0));
   const jc = pPr?.getElementsByTagName("w:jc")[0]?.getAttribute("w:val") ?? "";
   const ind = pPr?.getElementsByTagName("w:ind")[0];

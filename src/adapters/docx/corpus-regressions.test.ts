@@ -238,4 +238,12 @@ describe("corpus regressions", () => {
     expect(xml).toMatch(/<w:fldSimple w:instr=" MERGEFIELD Name \\\* MERGEFORMAT "><w:r><w:rPr><w:i\/><\/w:rPr><w:t[^>]*>«Name»/);
     expect(xml).toContain('<w:fldSimple w:instr=" DOCPROPERTY Company ">');
   });
+
+  it("keeps a level-only numbering override on the paragraph style's list", () => {
+    const styles = '<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:style w:type="paragraph" w:styleId="Restart"><w:pPr><w:numPr><w:numId w:val="4"/></w:numPr></w:pPr></w:style></w:styles>';
+    const files = unzipSync(docx(p("Start") + '<w:p><w:pPr><w:pStyle w:val="Restart"/><w:numPr><w:ilvl w:val="1"/></w:numPr></w:pPr><w:r><w:t>own level</w:t></w:r></w:p>'));
+    files["word/styles.xml"] = strToU8(styles);
+    const xml = saved(zipSync(files));
+    expect(xml).toMatch(/<w:numPr><w:ilvl w:val="1"\/><w:numId w:val="4"\/><\/w:numPr>/);
+  });
 });
