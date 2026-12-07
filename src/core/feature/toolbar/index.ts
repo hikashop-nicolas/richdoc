@@ -1186,7 +1186,7 @@ export function setupToolbar(deps: ToolbarDeps) {
   });
 
   // --- Bookmarks, cross-references, captions and links (own module: shared target helpers) --------
-  const { insertBookmark, openCaptionDialog, openXrefDialog, openLinkDialog: openLink } = setupReferences({
+  const { insertBookmark, openCaptionDialog, openXrefDialog, openLinkDialog: openLink, teardown: teardownRefs } = setupReferences({
     doc, wrap, mark, exec, captureSel, restoreSel, getActiveEl,
   });
   openLinkDialog = openLink;
@@ -1504,6 +1504,7 @@ export function setupToolbar(deps: ToolbarDeps) {
     touchBar.teardown();
     shortcuts.teardown();
     equation?.teardown();
+    teardownRefs();
     symbols.teardown();
     window.clearTimeout(syncTimer);
     fontPicker.teardown();
