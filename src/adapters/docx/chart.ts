@@ -1330,8 +1330,15 @@ function placeholder(out: Item[], space: Element, theme: Theme, w: number, h: nu
   text(out, { x: area.x, y: area.y + Math.max(0, (area.h - lh) / 2), w: area.w, h: lh }, clipText(msg, area.w, size), size, "center", false);
 }
 
+/** A subtitle line under the title, smaller and not bold. */
+function subtitleBlock(out: Item[], t: string, area: Rect, size: number): Rect {
+  const lh = size * LINE;
+  text(out, { x: area.x, y: area.y, w: area.w, h: lh }, clipText(label(t), area.w, size), size, "center", false);
+  return { ...area, y: area.y + lh + PAD, h: Math.max(1, area.h - lh - PAD) };
+}
+
 /** Items for a chart space sized `w` x `h` points: a placeholder for unsupported types, empty when nothing draws. */
-function chartItems(space: Element, theme: Theme, w: number, h: number): Item[] {
+function chartItems(space: Element, theme: Theme, w: number, h: number, subtitle?: string): Item[] {
   const out: Item[] = [];
   if (!(Number.isFinite(w) && Number.isFinite(h) && w > 0 && h > 0)) return out;
   const c = parseChart(space, theme);
@@ -1339,6 +1346,7 @@ function chartItems(space: Element, theme: Theme, w: number, h: number): Item[] 
   backdrop(out, space, theme, w, h);
   let area: Rect = { x: PAD, y: PAD, w: Math.max(1, w - 2 * PAD), h: Math.max(1, h - 2 * PAD) };
   if (c.title !== undefined) area = titleBlock(out, c.title, area);
+  if (subtitle?.trim()) area = subtitleBlock(out, subtitle.trim(), area, c.textSize + 2);
   if (c.legend) {
     // Word lists bar series in drawing order: reversed for clustered bars and vertically listed stacked columns.
     const vertical = c.legend === "l" || c.legend === "r";
@@ -1402,12 +1410,13 @@ export function parseChartXml(xml: string): Element | undefined {
 /**
  * A chart part (c:chartSpace XML) drawn as a standalone SVG document `widthPt` x `heightPt` points,
  * in the theme `colors` (dk1, lt1, ..., accent1..6 as RRGGBB). Undefined when there is nothing to draw.
+ * `opts.subtitle` adds a line under the title (odt charts have subtitles, docx ones do not).
  */
-export function chartToSvg(chartXml: string, colors: Record<string, string>, widthPt = DEFAULT_W, heightPt = DEFAULT_H): string | undefined {
+export function chartToSvg(chartXml: string, colors: Record<string, string>, widthPt = DEFAULT_W, heightPt = DEFAULT_H, opts?: { subtitle?: string }): string | undefined {
   try {
     const space = parseChartXml(chartXml);
     if (!space) return undefined;
-    const items = chartItems(space, themeOf(colors ?? {}), widthPt, heightPt);
+    const items = chartItems(space, themeOf(colors ?? {}), widthPt, heightPt, typeof opts?.subtitle === "string" ? opts.subtitle : undefined);
     if (!items.length) return undefined;
     const body = items.map(itemSvg).join("");
     return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${num(widthPt)} ${num(heightPt)}" width="${num(widthPt)}pt" height="${num(heightPt)}pt" preserveAspectRatio="none" font-family="Calibri, Carlito, Arial, sans-serif" xml:space="preserve">${body}</svg>`;
