@@ -41,7 +41,8 @@ describe("docx <-> html", () => {
 
     const files = unzipSync(out);
     expect(strFromU8(files["word/styles.xml"])).toBe("<styles/>");
-    expect(strFromU8(files["[Content_Types].xml"])).toBe("<Types/>");
+    // A package without settings.xml gets one (Word's defaults), declared in the content types.
+    expect(strFromU8(files["[Content_Types].xml"])).toBe('<Types><Override PartName="/word/settings.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.settings+xml"/></Types>');
     expect(Array.from(files["extra.bin"])).toEqual([9, 8, 7]);
     // section properties (page setup) are preserved
     const docXml = strFromU8(files["word/document.xml"]);
