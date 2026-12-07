@@ -177,6 +177,27 @@ describe.each(FORMATS)("field bar ($name)", (f) => {
   });
 });
 
+describe("a field kept as read", () => {
+  it("offers only convert and delete, and names its code", { timeout: 30000 }, () => {
+    const m = mount(FORMATS[0]);
+    m.doc.querySelector("p")!.insertAdjacentHTML("beforeend", ' <span class="docx-field" data-field="MERGEFIELD" data-field-instr="MERGEFIELD Name" contenteditable="false">Ann</span> <span class="docx-field" data-field="DATE" data-field-instr="DATE \\@ &quot;yyyy&quot;" contenteditable="false">2020</span>');
+    m.field("MERGEFIELD").click();
+    expect(m.bar.hidden).toBe(false);
+    expect(m.barBtn("Update field").hidden).toBe(true);
+    expect(m.barBtn("Field format").hidden).toBe(true);
+    expect(m.barBtn("Convert to text").hidden).toBe(false);
+    expect(m.bar.querySelector<HTMLElement>(".rdoc-docfield-code")!.textContent).toBe("MERGEFIELD");
+    // A date saved with its own instruction updates, but its format comes from that instruction.
+    m.field("DATE").click();
+    expect(m.barBtn("Update field").hidden).toBe(false);
+    expect(m.barBtn("Field format").hidden).toBe(true);
+    expect(m.bar.querySelector<HTMLElement>(".rdoc-docfield-code")!.hidden).toBe(true);
+    m.barBtn("Update field").click();
+    expect(m.field("DATE").textContent).toBe("2026");
+    m.done();
+  });
+});
+
 describe("field formats read from files", () => {
   it("docx: a date switch is kept through a save", async () => {
     const bytes = docx('<w:p><w:fldSimple w:instr=" DATE \\@ &quot;d MMMM yyyy&quot; "><w:r><w:t>5 March 2026</w:t></w:r></w:fldSimple></w:p>');

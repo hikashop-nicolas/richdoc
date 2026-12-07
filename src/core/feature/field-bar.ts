@@ -32,7 +32,8 @@ export function docFieldOf(n: Node | null): HTMLElement | null {
   const el = (n && (n.nodeType === 1 ? (n as Element) : n.parentElement))?.closest?.(".docx-field, .docx-field-toc") as HTMLElement | null;
   if (!el) return null;
   if (el.classList.contains("docx-field-toc")) return el;
-  return KINDS.has(el.getAttribute("data-field") ?? "") ? el : null;
+  // A field read with its instruction kept (STYLEREF, MERGEFIELD...) can still become text or go.
+  return KINDS.has(el.getAttribute("data-field") ?? "") || el.hasAttribute("data-field-instr") ? el : null;
 }
 
 /** A field's switches with its format part replaced (other switches such as MERGEFORMAT stay). */
@@ -63,7 +64,10 @@ export function setupFieldBar(deps: FieldBarDeps) {
   const formatBtn = btn(ICON.format, t("docFieldFormat"));
   const textBtn = btn(ICON.text, t("docFieldToText"));
   const removeBtn = btn(ICON.remove, t("docFieldDelete"));
-  bar.append(updateBtn, formatBtn, textBtn, removeBtn);
+  // A field kept as read shows its code: the editor cannot recompute or reformat it.
+  const codeLabel = document.createElement("span");
+  codeLabel.className = "rdoc-docfield-code";
+  bar.append(codeLabel, updateBtn, formatBtn, textBtn, removeBtn);
   wrap.appendChild(bar);
   const pops = setupPopovers(wrap, bar);
 
@@ -77,7 +81,8 @@ export function setupFieldBar(deps: FieldBarDeps) {
   };
   /** The text a field shows now, in its format. */
   const valueOf = (el: HTMLElement): string | null => {
-    const k = kind(el), sw = el.getAttribute("data-field-fmt"), pat = datePatternOf(sw);
+    // A field kept as read takes its switches from its own instruction.
+    const k = kind(el), sw = el.getAttribute("data-field-fmt") ?? el.getAttribute("data-field-instr")?.trim().replace(/^\S+\s*/, "") ?? null, pat = datePatternOf(sw);
     if (k === "DATE") return pat ? formatDateTime(now(), pat) : now().toLocaleDateString();
     if (k === "TIME") return pat ? formatDateTime(now(), pat) : now().toLocaleTimeString();
     if (k === "AUTHOR") return author() ? applyCase(author(), sw) : el.textContent;
@@ -191,8 +196,13 @@ export function setupFieldBar(deps: FieldBarDeps) {
     field = el;
     el.classList.add("is-selected");
     const k = kind(el);
-    updateBtn.hidden = k === "PAGE" || k === "NUMPAGES";
-    formatBtn.hidden = !(k === "PAGE" || k === "NUMPAGES" || k === "DATE" || k === "TIME");
+    const kept = k !== "TOC" && !KINDS.has(k); // saved with its own instruction, as read
+    const asRead = el.hasAttribute("data-field-instr"); // the writer ignores a format change then
+    updateBtn.hidden = k === "PAGE" || k === "NUMPAGES" || kept;
+    formatBtn.hidden = asRead || !(k === "PAGE" || k === "NUMPAGES" || k === "DATE" || k === "TIME");
+    codeLabel.hidden = !kept;
+    codeLabel.textContent = kept ? k : "";
+    codeLabel.title = kept ? `${el.getAttribute("data-field-instr") ?? k}\n${t("docFieldKept")}` : "";
     textBtn.hidden = k === "TOC";
     bar.hidden = false;
     place();

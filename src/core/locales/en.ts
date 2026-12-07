@@ -567,6 +567,7 @@ const dict: Dict = {
   docFieldDefault: "Default",
   docFieldToText: "Convert to text",
   docFieldDelete: "Delete field",
+  docFieldKept: "Shown as last saved: Word or Writer updates this field",
   noteBar: "Note",
   noteGoTo: "Go to note",
   noteBack: "Back to reference",

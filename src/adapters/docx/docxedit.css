@@ -843,4 +843,7 @@
 .docx-field.is-selected, .docx-field-toc.is-selected { outline: 1px solid #4472c4; outline-offset: 1px; }
 .rdoc-docfield-fmt .docxedit-menu-item[aria-pressed="true"] { font-weight: 600; }
 .rdoc-docfield-fmt .docxedit-menu-item[aria-pressed="true"]::before { content: "✓ "; }
+/* A short text on a floating bar: a kept field's code, a link's address. */
+.rdoc-docfield-code, .rdoc-bar-label { font: 12px system-ui, sans-serif; color: var(--rdoc-text, #e6e6e6); opacity: .85; padding: 0 6px; max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rdoc-docfield-code[hidden], .rdoc-bar-label[hidden] { display: none; }
 .docx-fnref.is-selected { outline: 1px solid #4472c4; outline-offset: 1px; border-radius: 2px; }
