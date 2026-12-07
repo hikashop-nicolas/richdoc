@@ -689,8 +689,35 @@ export function setupStyles(deps: StylesDeps) {
   };
   for (const r of regions) r.addEventListener("input", onInput);
 
-  // The paragraph + character style pickers live in the bottom bar's left slot.
-  styleBar.append(block, cstyleSel);
+  // The paragraph + character style pickers live in the bottom bar's left slot. On a phone they
+  // fold behind one Styles button and open above the bar at full width (CSS decides which shows).
+  const pickers = document.createElement("span");
+  pickers.className = "rdoc-style-pickers";
+  pickers.setAttribute("role", "group");
+  pickers.setAttribute("aria-label", t("stylesMenu"));
+  pickers.append(block, cstyleSel);
+  const stylesBtn = document.createElement("button");
+  stylesBtn.type = "button";
+  stylesBtn.className = "docxedit-bottombar-btn rdoc-styles-btn";
+  stylesBtn.textContent = "¶";
+  stylesBtn.title = t("stylesMenu");
+  stylesBtn.setAttribute("aria-label", t("stylesMenu"));
+  stylesBtn.setAttribute("aria-expanded", "false");
+  const setPickersOpen = (open: boolean): void => {
+    pickers.classList.toggle("is-open", open);
+    stylesBtn.setAttribute("aria-expanded", String(open));
+  };
+  stylesBtn.addEventListener("mousedown", (e) => { e.preventDefault(); captureSel(); });
+  stylesBtn.addEventListener("click", (e) => {
+    e.stopPropagation();
+    setPickersOpen(!pickers.classList.contains("is-open"));
+    if (pickers.classList.contains("is-open")) block.focus();
+  });
+  for (const s of [block, cstyleSel]) s.addEventListener("change", () => setPickersOpen(false));
+  pickers.addEventListener("keydown", (e) => { if (e.key === "Escape" && pickers.classList.contains("is-open")) { e.preventDefault(); setPickersOpen(false); stylesBtn.focus(); } });
+  const onDocClick = (e: MouseEvent): void => { if (!pickers.contains(e.target as Node) && e.target !== stylesBtn) setPickersOpen(false); };
+  document.addEventListener("click", onDocClick);
+  styleBar.append(stylesBtn, pickers);
   refreshBuiltins();
 
   // Reflect the caret position in the two dropdowns (and whether "Edit current style" shows).
@@ -713,5 +740,6 @@ export function setupStyles(deps: StylesDeps) {
     cstyleEditOpt.hidden = !editableChar;
   };
 
-  return { block, cstyleSel, syncStyleState, applyParagraphStyle };
+  const teardown = (): void => document.removeEventListener("click", onDocClick);
+  return { block, cstyleSel, syncStyleState, applyParagraphStyle, teardown };
 }

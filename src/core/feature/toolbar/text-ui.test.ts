@@ -447,3 +447,23 @@ describe("misc tools", () => {
     } catch (e) { d.queryCommandState = orig; throw e; }
   });
 });
+
+describe("phone layout", () => {
+  it("folds the style pickers behind a Styles button and hides contextual bars under toolbar menus", async () => {
+    const m = mount();
+    const btn = m.host.querySelector<HTMLButtonElement>(".rdoc-styles-btn")!;
+    const pickers = m.host.querySelector<HTMLElement>(".rdoc-style-pickers")!;
+    expect(pickers.querySelectorAll("select").length).toBe(2);
+    btn.click();
+    expect(pickers.classList.contains("is-open")).toBe(true);
+    expect(btn.getAttribute("aria-expanded")).toBe("true");
+    document.body.click();
+    expect(pickers.classList.contains("is-open")).toBe(false);
+    const wrap = m.host.querySelector<HTMLElement>(".docxedit-wrap") ?? m.host.firstElementChild as HTMLElement;
+    m.btn("Line spacing").click();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(m.host.querySelector(".rdoc-tbmenu-open")).toBeTruthy();
+    expect(wrap).toBeTruthy();
+    m.done();
+  });
+});

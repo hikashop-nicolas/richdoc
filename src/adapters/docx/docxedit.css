@@ -863,3 +863,17 @@
 .docxedit-table-grid:focus-visible { outline: 2px solid var(--rdoc-accent, #6e7bff); outline-offset: 3px; }
 @media (pointer: coarse) { .docxedit-table-grid { grid-template-columns: repeat(10, 24px); grid-auto-rows: 24px; gap: 3px; } }
 .rdoc-painting .docxedit-doc, .rdoc-painting .docxedit-doc * { cursor: copy; }
+/* Phones: the style pickers fold behind a Styles button, the word count shortens. */
+.docxedit-bottombar { position: relative; }
+.rdoc-style-pickers { display: contents; }
+.rdoc-styles-btn { display: none; }
+@media (max-width: 600px) {
+  .rdoc-styles-btn { display: inline-flex; flex: 0 0 auto; font-weight: 700; }
+  .rdoc-style-pickers { display: none; }
+  .rdoc-style-pickers.is-open { display: flex; flex-direction: column; gap: 6px; position: absolute; left: 8px; right: 8px; bottom: calc(100% + 4px); z-index: 50; padding: 8px; background: var(--rdoc-chrome, #2b2f36); border: 1px solid var(--rdoc-btn-border, #4a4f57); border-radius: 8px; box-shadow: 0 -6px 20px rgba(0,0,0,.45); }
+  .rdoc-style-pickers.is-open select { max-width: none; width: 100%; height: 36px; }
+  .docxedit-count[data-short] { font-size: 0; flex: 0 0 auto; }
+  .docxedit-count[data-short]::after { content: attr(data-short); font-size: 12px; }
+}
+/* While a toolbar menu is open the contextual bars step aside instead of covering it. */
+.rdoc-tbmenu-open .docxedit-imgbar { visibility: hidden; }

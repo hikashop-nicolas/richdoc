@@ -709,6 +709,8 @@ export function createRichEditor(container: HTMLElement, adapter: Adapter, optio
     const text = doc.textContent ?? "";
     const words = text.match(/[\p{L}\p{N}''-]+/gu)?.length ?? 0;
     countEl.textContent = t("wordCount", { words, chars: [...text.replace(/\s/gu, "")].length });
+    countEl.title = countEl.textContent;
+    countEl.dataset.short = t("wordCountShort", { words }); // what a phone shows (CSS)
   };
   const scheduleCount = () => {
     window.clearTimeout(countTimer);

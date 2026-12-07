@@ -2112,6 +2112,11 @@ export function setupToolbar(deps: ToolbarDeps) {
   document.addEventListener("click", closeOverflow);
   toolbar.append(...toolbarItems, moreBtn);
   wrap.append(sizeList, clipMenu, overflow, styleGroup.menu, insert.menu, tablePicker, lineSpacingMenu, fieldsMenu, shapesMenu, listMenu, borderMenu);
+  // Any toolbar menu open: the contextual bars (table, picture, header/footer...) step aside (CSS).
+  const tbMenus = [clipMenu, overflow, styleGroup.menu, insert.menu, tablePicker, lineSpacingMenu, fieldsMenu, shapesMenu, listMenu, borderMenu, paraPop.el, textPop.el];
+  const syncMenuOpen = (): void => { wrap.classList.toggle("rdoc-tbmenu-open", tbMenus.some((m) => !m.hidden)); };
+  const menuObserver = new MutationObserver(syncMenuOpen);
+  for (const m of tbMenus) menuObserver.observe(m, { attributes: true, attributeFilter: ["hidden"] });
 
   const fits = () => toolbar.scrollWidth <= toolbar.clientWidth + 1;
   // The editor's own print button. A host usually has one of its own, and on a phone the second
@@ -2126,8 +2131,10 @@ export function setupToolbar(deps: ToolbarDeps) {
     for (const it of toolbarItems) toolbar.insertBefore(it, moreBtn); // pull everything back in
     moreBtn.style.display = "none";
     styleGroup.expand();
-    if (print && narrow?.matches) {
-      overflow.appendChild(print);
+    if (narrow?.matches) {
+      // A phone has its own print and clipboard: these two wait in "⋯".
+      if (print) overflow.appendChild(print);
+      overflow.appendChild(clipBtn);
       moreBtn.style.display = "";
     }
     if (fits()) return;
@@ -2177,6 +2184,8 @@ export function setupToolbar(deps: ToolbarDeps) {
 
   const teardown = () => {
     toolbarObserver.disconnect();
+    menuObserver.disconnect();
+    styles?.teardown();
     narrow?.removeEventListener("change", layoutToolbar);
     document.removeEventListener("click", closeOverflow);
     for (const r of regions) r.removeEventListener("pointerup", onPaintUp);
