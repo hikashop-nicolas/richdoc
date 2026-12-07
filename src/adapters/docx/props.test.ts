@@ -205,4 +205,9 @@ describe("docx pagination inputs", () => {
     expect(body).toMatch(/data-rdoc-float="left"[^>]*style="margin:1px 0 0px 0px"/);
     expect(body).toMatch(/data-rdoc-float="left"[^>]*style="float:left;margin:1px 12px 0px 0px"/);
   });
+  it("reads the header and footer distances from the page margins", () => {
+    const d = docx('<w:p/><w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1440" w:right="1440" w:bottom="2160" w:left="1440" w:header="720" w:footer="1800"/></w:sectPr>');
+    const { page } = docxToParts(d);
+    expect(page).toMatchObject({ headerFromPx: 48, footerFromPx: 120, margin: { top: 96, bottom: 144 } });
+  });
 });

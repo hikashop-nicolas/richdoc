@@ -317,6 +317,29 @@ export function createRichEditor(container: HTMLElement, adapter: Adapter, optio
     const even = geometry.evenOdd ? (role === "header" ? headerEven : footerEven) : null;
     return Math.max(0, ...[role === "header" ? header : footer, first, even].map((b) => b?.offsetHeight ?? 0));
   };
+  // Where the body and the header/footer sit. Word (headerFromPx/footerFromPx) puts a band's text at
+  // its own distance from the edge and the body below whichever reaches further; else bands add.
+  const pageInsets = () => {
+    const g = geometry, headerH = hfHeight("header"), footerH = hfHeight("footer");
+    if (g.headerFromPx === undefined || g.footerFromPx === undefined)
+      return { headerH, footerH, contentTop: g.margin.top + headerH, contentBottomInset: g.margin.bottom + footerH, headerTop: g.margin.top, footerTop: g.heightPx - g.margin.bottom - footerH };
+    const box = (role: "header" | "footer") => {
+      const b = role === "header" ? header : footer;
+      const cs = b ? getComputedStyle(b) : null;
+      const top = cs ? (parseFloat(cs.paddingTop) || 0) + (parseFloat(cs.borderTopWidth) || 0) : 0;
+      const bottom = cs ? (parseFloat(cs.paddingBottom) || 0) + (parseFloat(cs.borderBottomWidth) || 0) : 0;
+      const h = role === "header" ? headerH : footerH;
+      return { top, inner: h ? Math.max(0, h - top - bottom) : 0 };
+    };
+    const hb = box("header"), fb = box("footer");
+    return {
+      headerH, footerH,
+      contentTop: Math.max(g.margin.top, hb.inner ? g.headerFromPx + hb.inner : 0),
+      contentBottomInset: Math.max(g.margin.bottom, fb.inner ? g.footerFromPx + fb.inner : 0),
+      headerTop: g.headerFromPx - hb.top,
+      footerTop: g.heightPx - g.footerFromPx - fb.inner - fb.top,
+    };
+  };
   // Distinct per-section header/footer source bands, keyed by the key a section's boundary
   // paragraph carries (data-rdoc-sec*key). Each is editable + saved back to its own part.
   const secBands = new Map<string, { el: HTMLElement; path: string }>();
@@ -1033,10 +1056,7 @@ export function createRichEditor(container: HTMLElement, adapter: Adapter, optio
     // Header/footer are horizontal bands at the page top/bottom (measured at page width); the
     // body columns fill the height between them.
     measure.style.width = `${geometry.widthPx}px`;
-    const headerH = hfHeight("header");
-    const footerH = hfHeight("footer");
-    const contentTop = geometry.margin.top + headerH;
-    const contentBottomInset = geometry.margin.bottom + footerH;
+    const { contentTop, contentBottomInset, headerTop, footerTop } = pageInsets();
     doc.style.height = `${geometry.heightPx}px`;
     doc.style.width = ""; // clear any inline width from a prior vertical-columns layout
     doc.style.padding = `${contentTop}px ${right}px ${contentBottomInset}px ${left}px`;
@@ -1085,7 +1105,7 @@ export function createRichEditor(container: HTMLElement, adapter: Adapter, optio
       card.style.height = `${geometry.heightPx}px`;
       pagelayer.appendChild(card);
       const rightPx = p * pageStep;
-      cloneHF(p, cardCount, `top:${geometry.margin.top}px;right:${rightPx}px;width:${geometry.widthPx}px`, `top:${geometry.heightPx - contentBottomInset}px;right:${rightPx}px;width:${geometry.widthPx}px`);
+      cloneHF(p, cardCount, `top:${headerTop}px;right:${rightPx}px;width:${geometry.widthPx}px`, `top:${footerTop}px;right:${rightPx}px;width:${geometry.widthPx}px`);
     }
 
     // Footnotes: per page, a vertical band at the left edge of the content (just inside the left
@@ -1123,10 +1143,7 @@ export function createRichEditor(container: HTMLElement, adapter: Adapter, optio
     const { left, right } = geometry.margin;
     const contentExtent = geometry.widthPx - left - right;
     measure.style.width = `${geometry.widthPx}px`;
-    const headerH = hfHeight("header");
-    const footerH = hfHeight("footer");
-    const contentTop = geometry.margin.top + headerH;
-    const contentBottomInset = geometry.margin.bottom + footerH;
+    const { contentTop, contentBottomInset, headerTop, footerTop } = pageInsets();
     const contentHeight = geometry.heightPx - contentTop - contentBottomInset;
     const bandHeight = (contentHeight - (N - 1) * gap) / N;
     const pageStep = geometry.widthPx + PAGE_GAP;
@@ -1199,7 +1216,7 @@ export function createRichEditor(container: HTMLElement, adapter: Adapter, optio
       card.style.width = `${geometry.widthPx}px`;
       card.style.height = `${geometry.heightPx}px`;
       pagelayer.appendChild(card);
-      cloneHF(p, cardCount, `top:${geometry.margin.top}px;right:${p * pageStep}px;width:${geometry.widthPx}px`, `top:${geometry.heightPx - contentBottomInset}px;right:${p * pageStep}px;width:${geometry.widthPx}px`);
+      cloneHF(p, cardCount, `top:${headerTop}px;right:${p * pageStep}px;width:${geometry.widthPx}px`, `top:${footerTop}px;right:${p * pageStep}px;width:${geometry.widthPx}px`);
     }
     // Footnotes: a vertical band down each page's left edge, beside the narrowed text bands.
     drawFootnoteAreas(footRefs, fnRow, true, pageOfBand(bands),
@@ -1272,10 +1289,7 @@ export function createRichEditor(container: HTMLElement, adapter: Adapter, optio
       }
     }
     measure.style.width = `${geometry.widthPx}px`;
-    const headerH = hfHeight("header");
-    const footerH = hfHeight("footer");
-    const contentTop = geometry.margin.top + headerH;
-    const contentBottomInset = geometry.margin.bottom + footerH;
+    const { contentTop, contentBottomInset, headerTop, footerTop } = pageInsets();
     const contentHeight = geometry.heightPx - contentTop - contentBottomInset;
     const contentWidth = geometry.widthPx - geometry.margin.left - geometry.margin.right;
     const pageStep = geometry.heightPx + PAGE_GAP;
@@ -1344,7 +1358,7 @@ export function createRichEditor(container: HTMLElement, adapter: Adapter, optio
       card.style.top = `${base}px`;
       card.style.height = `${geometry.heightPx}px`;
       pagelayer.appendChild(card);
-      cloneHF(p, cardCount, `top:${base + geometry.margin.top}px;left:0;width:100%`, `top:${base + geometry.heightPx - contentBottomInset}px;left:0;width:100%`);
+      cloneHF(p, cardCount, `top:${base + headerTop}px;left:0;width:100%`, `top:${base + footerTop}px;left:0;width:100%`);
     }
     // Footnotes: a full-width area below all columns, just above the footer, on each page.
     drawFootnoteAreas(footRefs, fnRow, false, pageOf(wrappers),
@@ -1703,10 +1717,7 @@ export function createRichEditor(container: HTMLElement, adapter: Adapter, optio
 
     // measure header/footer at full page width (their own padding provides the margins)
     measure.style.width = `${geometry.widthPx}px`;
-    const headerH = hfHeight("header");
-    const footerH = hfHeight("footer");
-    const contentTop = geometry.margin.top + headerH;
-    const contentBottomInset = geometry.margin.bottom + footerH;
+    const { contentTop, contentBottomInset, headerTop, footerTop } = pageInsets();
     const contentHeight = geometry.heightPx - contentTop - contentBottomInset;
     const pageStep = geometry.heightPx + PAGE_GAP;
     // Floats placed from the page find their page's top from these.
@@ -1812,7 +1823,7 @@ export function createRichEditor(container: HTMLElement, adapter: Adapter, optio
       card.style.top = `${base}px`;
       card.style.height = `${geometry.heightPx}px`;
       pagelayer.appendChild(card);
-      cloneHF(p, cardCount, `top:${base + geometry.margin.top}px;left:0;width:100%`, `top:${base + geometry.heightPx - contentBottomInset}px;left:0;width:100%`);
+      cloneHF(p, cardCount, `top:${base + headerTop}px;left:0;width:100%`, `top:${base + footerTop}px;left:0;width:100%`);
     }
 
     // Footnotes: a per-page area just above the footer, holding the page's referenced notes.

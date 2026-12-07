@@ -65,6 +65,10 @@ export interface PageGeometry {
   widthPx: number;
   heightPx: number;
   margin: { top: number; right: number; bottom: number; left: number };
+  /** Header / footer distance from the page edge (docx w:pgMar header, footer): the body starts
+      below whichever of the band and the margin reaches further. Absent: bands add to the margin. */
+  headerFromPx?: number;
+  footerFromPx?: number;
   /** A border drawn around the whole page (docx w:pgBorders, odt page-layout fo:border). */
   pageBorder?: PageBorder;
   /** Restart page numbering at this value (docx w:pgNumType@w:start; docx only). */

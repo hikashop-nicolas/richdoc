@@ -2004,6 +2004,7 @@ function parsePageGeometry(sectPr: Element | undefined, evenOdd = false): PageGe
   if (!w || !h) return undefined; // no usable size; let the engine apply its default
   const pgMar = sectPr.getElementsByTagName("w:pgMar")[0];
   const m = (a: string) => Math.max(0, twipToPx(pgMar?.getAttributeNS(W, a) ?? pgMar?.getAttribute("w:" + a)) ?? 96);
+  const hfFrom = (a: string) => { const v = twipToPx(pgMar?.getAttributeNS(W, a) ?? pgMar?.getAttribute("w:" + a)); return v === undefined ? undefined : Math.max(0, v); };
   // East-Asian vertical text: w:sectPr/w:textDirection @w:val starting "tbRl" (tbRl, tbRlV).
   const td = sectPr.getElementsByTagName("w:textDirection")[0];
   const dir = td?.getAttributeNS(W, "val") ?? td?.getAttribute("w:val") ?? "";
@@ -2057,7 +2058,7 @@ function parsePageGeometry(sectPr: Element | undefined, evenOdd = false): PageGe
   const dgType = dg?.getAttributeNS(W, "type") ?? dg?.getAttribute("w:type") ?? "";
   const pitch = /^(lines|linesAndChars|snapToChars)$/.test(dgType) ? twipToPx(dg?.getAttributeNS(W, "linePitch") ?? dg?.getAttribute("w:linePitch")) : undefined;
   const linePitchPx = pitch && pitch > 4 && pitch < 200 ? Math.round(pitch * 100) / 100 : undefined;
-  return { widthPx: Math.round(w), heightPx: Math.round(h), margin: { top: m("top"), right: m("right"), bottom: m("bottom"), left: m("left") }, vertical, rtl, columns, columnGapPx: columns ? Math.round(colGap ?? 36) : undefined, titlePage: titlePage || undefined, evenOdd: evenOdd || undefined, pageBorder, pageNumStart, pageNumFormat, lineNumbers, lineNumberInterval, lineNumberRestart, lineNumberStart, pageVAlign, linePitchPx };
+  return { widthPx: Math.round(w), heightPx: Math.round(h), margin: { top: m("top"), right: m("right"), bottom: m("bottom"), left: m("left") }, headerFromPx: hfFrom("header"), footerFromPx: hfFrom("footer"), vertical, rtl, columns, columnGapPx: columns ? Math.round(colGap ?? 36) : undefined, titlePage: titlePage || undefined, evenOdd: evenOdd || undefined, pageBorder, pageNumStart, pageNumFormat, lineNumbers, lineNumberInterval, lineNumberRestart, lineNumberStart, pageVAlign, linePitchPx };
 }
 
 /** The archive key for a relationship target relative to word/ (e.g. "header1.xml"). */
