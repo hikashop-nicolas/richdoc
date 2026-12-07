@@ -993,8 +993,12 @@ describe("section columns write-back (w:cols)", () => {
 </w:body></w:document>`;
 
   it("preserves an unequal-width / separated column layout when the count is unchanged", () => {
+    // The model reads the widths and the line, so the edited geometry carries them back.
+    const read = docxToParts(makeDocx(unequalDoc)).page!;
+    expect(read.colWidths).toEqual([200, 400]);
+    expect(read.colSep).toBe(true);
     const out = htmlToDocx("<p>x</p>", makeDocx(unequalDoc), undefined, {
-      pageGeometry: { widthPx: 794, heightPx: 1123, margin: { top: 48, right: 48, bottom: 48, left: 48 }, columns: 2, columnGapPx: 36 },
+      pageGeometry: { ...read, margin: { top: 48, right: 48, bottom: 48, left: 48 } },
     });
     const xml = strFromU8(unzipSync(out)["word/document.xml"]);
     expect(xml).toMatch(/w:pgMar[^>]*w:top="720"/); // the unrelated margin edit still applies
@@ -1006,13 +1010,13 @@ describe("section columns write-back (w:cols)", () => {
 
   it("regenerates equal-width columns when the count actually changes", () => {
     const out = htmlToDocx("<p>x</p>", makeDocx(unequalDoc), undefined, {
-      pageGeometry: { widthPx: 794, heightPx: 1123, margin: { top: 96, right: 96, bottom: 96, left: 96 }, columns: 3, columnGapPx: 48 },
+      pageGeometry: { widthPx: 794, heightPx: 1123, margin: { top: 96, right: 96, bottom: 96, left: 96 }, columns: 3, columnGapPx: 48, colSep: true },
     });
     const xml = strFromU8(unzipSync(out)["word/document.xml"]);
     expect(xml).toMatch(/w:cols[^>]*w:num="3"/);
     expect(xml).toMatch(/w:cols[^>]*w:equalWidth="1"/);
     expect(xml).not.toContain('w:w="3000"'); // stale per-column widths are dropped
-    expect(xml).toContain('w:sep="1"'); // the separator-line flag is count-independent, kept
+    expect(xml).toContain('w:sep="1"'); // the separator line, as the geometry says
   });
 });
 

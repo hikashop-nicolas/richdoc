@@ -859,7 +859,7 @@ describe("doc write -> read round trip", () => {
     expect(again.querySelectorAll("p").length).toBe(4);
   });
 
-  it("resolves section margins: negative bottom -> footer distance, gutter added to left", () => {
+  it("resolves section margins: negative bottom -> footer distance, gutter kept apart", () => {
     // A SEPX matching a real Word doc (MULTINAT): left 2592tw, bottom -1440tw (negative -> use the
     // 720tw footer distance), plus a 245tw binding gutter added to the left. Twips / 15 = px.
     const sprm = (op: number, val: number) => [op & 0xff, (op >> 8) & 0xff, val & 0xff, (val >> 8) & 0xff];
@@ -875,7 +875,8 @@ describe("doc write -> read round trip", () => {
     ];
     const wd = Uint8Array.from([body.length & 0xff, (body.length >> 8) & 0xff, ...body]);
     const geom = parseSepx(wd, 0)!;
-    expect(geom.margin.left).toBe(Math.round((2592 + 245) / 15)); // 189
+    expect(geom.margin.left).toBe(Math.round(2592 / 15)); // 173, the gutter kept apart
+    expect(geom.gutter).toBe(Math.round(245 / 15));
     expect(geom.margin.right).toBe(72);
     expect(geom.margin.top).toBe(96);
     expect(geom.margin.bottom).toBe(48); // footer distance, not the raw -96

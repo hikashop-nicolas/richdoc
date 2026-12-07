@@ -8,7 +8,7 @@ import { numFmtOf } from "./fieldfmt";
 import { formatPageNumber, firstFontFamily, fontSizeToHalfPt } from "./util";
 import { defaultPageGeometry, paginate } from "./page";
 import { SPLITCOL_ATTR, TSPLIT_ATTR, applyTableLock, createSplitter, readTableLock, removeInnerSpacers } from "./page-split";
-import type { Adapter, BlockChanges, BlockPosition, DocExtra, EditorOptions, ReadProblem, RichEditor, RichDoc, SecGeom, Note, UndoHandler } from "./types";
+import type { Adapter, BlockChanges, BlockPosition, DocExtra, EditorOptions, ReadProblem, RichEditor, RichDoc, SecGeom, SectionStart, Note, UndoHandler } from "./types";
 import { classifyReadFailure } from "./inspect";
 import { closeTopmost, plainText, setupReadOnly, wordLosses } from "./feature/host-api";
 import { setupComments } from "./feature/comments";
@@ -248,6 +248,7 @@ export function createRichEditor(container: HTMLElement, adapter: Adapter, optio
   // (A4 unless options override) when the file declares none. Height is unused until
   // pagination (Phase 1); width and margins apply now.
   const geometry = parts.page ?? defaultPageGeometry(options.defaultPageSize ?? "a4");
+  if (parts.noteFormats && !geometry.noteFmt) geometry.noteFmt = { ...parts.noteFormats };
   const applyGeometry = () => {
     page.style.setProperty("--rdoc-page-width", `${geometry.widthPx}px`);
     page.style.setProperty("--rdoc-page-height", `${geometry.heightPx}px`);
@@ -259,6 +260,9 @@ export function createRichEditor(container: HTMLElement, adapter: Adapter, optio
     page.classList.toggle("is-columns", cols > 1);
     page.style.setProperty("--rdoc-columns", String(cols));
     page.style.setProperty("--rdoc-column-gap", `${geometry.columnGapPx ?? 36}px`);
+    page.style.setProperty("--rdoc-column-rule", cols > 1 && geometry.colSep ? "1px solid #000" : "none");
+    if (geometry.pageColor) page.style.setProperty("--rdoc-page-color", `#${geometry.pageColor}`);
+    else page.style.removeProperty("--rdoc-page-color");
     page.classList.toggle("has-line-grid", !!geometry.linePitchPx);
     if (geometry.linePitchPx) page.style.setProperty("--rdoc-line-pitch", `${geometry.linePitchPx}px`);
     // Writing direction (re-applied here so it can be toggled live): vertical Japanese tategaki
@@ -519,7 +523,9 @@ export function createRichEditor(container: HTMLElement, adapter: Adapter, optio
   const flatBlocks = (): HTMLElement[] => {
     const out: HTMLElement[] = [];
     for (const c of Array.from(doc.children) as HTMLElement[]) {
-      if (c.classList.contains("docxedit-secpage") || c.classList.contains("docxedit-colpage")) out.push(...(Array.from(c.children) as HTMLElement[]));
+      if (c.classList.contains("docxedit-secpage") || c.classList.contains("docxedit-colpage")) {
+        for (const k of Array.from(c.children) as HTMLElement[]) out.push(...(k.classList.contains("docxedit-vband") ? (Array.from(k.children) as HTMLElement[]) : [k]));
+      }
       else if (!c.classList.contains("docxedit-pagespacer") && !c.classList.contains("docxedit-pagetop")) out.push(c);
     }
     return out;
@@ -555,8 +561,7 @@ export function createRichEditor(container: HTMLElement, adapter: Adapter, optio
   };
   // Apply a geometry to the caret's section (document geometry, or a mid-document section's
   // boundary paragraph). Mutates the model only; the caller reflows.
-  const writeSectionGeom = (g: SecGeom): void => {
-    const el = sectionGeomEl();
+  const writeSectionGeom = (g: SecGeom, el: HTMLElement | null = sectionGeomEl()): void => {
     if (!el) {
       geometry.widthPx = g.w;
       geometry.heightPx = g.h;
@@ -573,6 +578,13 @@ export function createRichEditor(container: HTMLElement, adapter: Adapter, optio
       geometry.lineNumberRestart = g.lineNumberRestart;
       geometry.lineNumberStart = g.lineNumberStart;
       geometry.pageVAlign = g.pageVAlign;
+      geometry.start = g.start;
+      geometry.colSep = geometry.columns ? g.colSep : undefined;
+      geometry.colWidths = geometry.columns ? g.colWidths : undefined;
+      geometry.colSpaces = geometry.columns ? g.colSpaces : undefined;
+      geometry.gutter = g.gutter;
+      geometry.headerFromPx = g.hdrDist;
+      geometry.footerFromPx = g.ftrDist;
       geometryDirty = true;
       applyGeometry();
       return;
@@ -582,17 +594,33 @@ export function createRichEditor(container: HTMLElement, adapter: Adapter, optio
     el.setAttribute("data-rdoc-secedited", "1"); // regenerate this section's props on save (vs passthrough)
   };
   let secMasterSeq = 0;
-  // Insert a next-page section break after the caret's paragraph; the new section inherits the
-  // current section's geometry until the user changes it. Mutates the model only.
-  const insertSectionBreak = (): void => {
+  const secAttr = (): string => (caps.sections === "leading" ? "data-rdoc-secstart" : "data-rdoc-secbreak");
+  // Insert a section break after the caret's paragraph (before it with `before`, Word's "this point
+  // forward"); the new section inherits the current geometry and starts per `start`. Model only.
+  const insertSectionBreak = (start: SectionStart = "nextPage", before = false): void => {
     if (!caps.sections) return;
     const blocks = flatBlocks();
-    const b = caretFlatBlock() ?? blocks[blocks.length - 1];
-    if (!b) return;
-    const geom = JSON.stringify(readSectionGeom());
+    const caret = caretFlatBlock() ?? blocks[blocks.length - 1];
+    if (!caret) return;
+    const b = before ? blocks[blocks.indexOf(caret) - 1] : caret;
+    if (!b) return; // nothing before the first paragraph: it already starts its section
+    const cur = readSectionGeom();
+    const st = start === "nextPage" ? undefined : start;
     if (caps.sections === "trailing") {
-      b.setAttribute("data-rdoc-secbreak", geom); // b ends the section before the break
-      b.setAttribute("data-rdoc-secedited", "1");
+      // b ends the part before the break (keeping the section's own start); the part after starts per `st`.
+      const idx = blocks.indexOf(b);
+      const next = blocks.slice(idx + 1).find((x) => x.hasAttribute("data-rdoc-secbreak")) ?? null;
+      if (!b.hasAttribute("data-rdoc-secbreak")) {
+        b.setAttribute("data-rdoc-secbreak", JSON.stringify(cur));
+        b.setAttribute("data-rdoc-secedited", "1");
+      }
+      if (next) {
+        next.setAttribute("data-rdoc-secbreak", JSON.stringify({ ...parseSecGeom(next), start: st }));
+        next.setAttribute("data-rdoc-secedited", "1");
+      } else if (geometry.start !== st) {
+        geometry.start = st;
+        geometryDirty = true;
+      }
       if (b === blocks[blocks.length - 1]) {
         const p = document.createElement("p");
         p.innerHTML = "<br>";
@@ -601,11 +629,19 @@ export function createRichEditor(container: HTMLElement, adapter: Adapter, optio
     } else {
       let c = blocks[blocks.indexOf(b) + 1] ?? null; // the new section starts at the block after b
       if (!c) { c = document.createElement("p"); c.innerHTML = "<br>"; b.after(c); }
-      c.setAttribute("data-rdoc-secstart", geom);
+      c.setAttribute("data-rdoc-secstart", JSON.stringify({ ...cur, start: st }));
       c.setAttribute("data-rdoc-secedited", "1");
-      c.setAttribute("data-odt-masterpage", `rdoc-sec-${++secMasterSeq}`);
+      if (!c.getAttribute("data-odt-masterpage")) c.setAttribute("data-odt-masterpage", `rdoc-sec-${++secMasterSeq}`);
       c.setAttribute("data-odt-break-before", "page");
     }
+  };
+  // Apply a geometry to every section (Page setup's "whole document"); each keeps how it starts.
+  const writeAllSectionGeoms = (g: SecGeom): void => {
+    for (const el of flatBlocks().filter((x) => x.hasAttribute(secAttr()))) {
+      el.setAttribute(secAttr(), JSON.stringify({ ...g, start: parseSecGeom(el).start }));
+      el.setAttribute("data-rdoc-secedited", "1");
+    }
+    writeSectionGeom({ ...g, start: geometry.start }, null);
   };
   // Toggle a section's header/footer "link to previous": linked = inherits the document default;
   // independent = its own editable band (pre-filled with the inherited content), saved to its own
@@ -702,7 +738,7 @@ export function createRichEditor(container: HTMLElement, adapter: Adapter, optio
     // One undo step per ruler drag or dialog apply, not one per pointer move.
     applyGeometry, mark: () => mark("geom"), positionCards, reflow: () => reflow(), scheduleReflow: () => scheduleReflow(),
     markGeometryDirty: () => { geometryDirty = true; },
-    readSectionGeom, writeSectionGeom, insertSectionBreak, toggleHFVariant,
+    readSectionGeom, writeSectionGeom, writeAllSectionGeoms, insertSectionBreak, toggleHFVariant,
   });
   // Bottom bar: paragraph/character style pickers on the left, zoom on the right. Keeps the
   // top toolbar focused on formatting/insert controls.
@@ -824,7 +860,7 @@ export function createRichEditor(container: HTMLElement, adapter: Adapter, optio
   let footnotesPerPage = false; // the single-section path renders footnotes at each page bottom
   // Number every reference in document order (footnotes and endnotes as separate sequences).
   // Each sequence in the document's number format (Word's endnotes default to i, ii, iii).
-  const noteLabel = (kind: "footnote" | "endnote", num: number) => formatPageNumber(num, parts.noteFormats?.[kind]);
+  const noteLabel = (kind: "footnote" | "endnote", num: number) => formatPageNumber(num, geometry.noteFmt?.[kind]);
   const numberRefs = (): { ref: HTMLElement; kind: "footnote" | "endnote"; num: string; id: string }[] => {
     let fn = 0, en = 0;
     return Array.from(doc.querySelectorAll<HTMLElement>(".docx-fnref")).map((ref) => {
@@ -1379,13 +1415,13 @@ export function createRichEditor(container: HTMLElement, adapter: Adapter, optio
   // (N+1)th column for several), and the boxes are centred + stacked. The caret is preserved as
   // a (block, char-offset) pair across the reparent, like the column reflow.
   const SECPAGE = "docxedit-secpage";
-  const docGeom = (): SecGeom => ({ w: geometry.widthPx, h: geometry.heightPx, mt: geometry.margin.top, mr: geometry.margin.right, mb: geometry.margin.bottom, ml: geometry.margin.left, cols: geometry.columns, colGap: geometry.columnGapPx, vertical: geometry.vertical, rtl: geometry.rtl, pageBorder: geometry.pageBorder, pageNumStart: geometry.pageNumStart, pageNumFormat: geometry.pageNumFormat, lineNumbers: geometry.lineNumbers, lineNumberInterval: geometry.lineNumberInterval, lineNumberRestart: geometry.lineNumberRestart, lineNumberStart: geometry.lineNumberStart, pageVAlign: geometry.pageVAlign });
+  const docGeom = (): SecGeom => ({ w: geometry.widthPx, h: geometry.heightPx, mt: geometry.margin.top, mr: geometry.margin.right, mb: geometry.margin.bottom, ml: geometry.margin.left, cols: geometry.columns, colGap: geometry.columnGapPx, vertical: geometry.vertical, rtl: geometry.rtl, pageBorder: geometry.pageBorder, pageNumStart: geometry.pageNumStart, pageNumFormat: geometry.pageNumFormat, lineNumbers: geometry.lineNumbers, lineNumberInterval: geometry.lineNumberInterval, lineNumberRestart: geometry.lineNumberRestart, lineNumberStart: geometry.lineNumberStart, pageVAlign: geometry.pageVAlign, start: geometry.start, colSep: geometry.colSep, colWidths: geometry.colWidths, colSpaces: geometry.colSpaces, gutter: geometry.gutter, hdrDist: geometry.headerFromPx, ftrDist: geometry.footerFromPx });
   // Resolve a section's geometry from its (possibly partial) JSON: size + margins fall back to the
   // document, but section-specific fields (columns, direction) are taken only from the section, so
   // a section that omits them does NOT inherit the document's columns / writing direction.
   const mergeSecGeom = (j: Partial<SecGeom>): SecGeom => {
     const d = docGeom();
-    return { w: j.w ?? d.w, h: j.h ?? d.h, mt: j.mt ?? d.mt, mr: j.mr ?? d.mr, mb: j.mb ?? d.mb, ml: j.ml ?? d.ml, cols: j.cols, colGap: j.colGap, vertical: j.vertical, rtl: j.rtl, pageBorder: j.pageBorder, pageNumStart: j.pageNumStart, pageNumFormat: j.pageNumFormat, lineNumbers: j.lineNumbers ?? d.lineNumbers, lineNumberInterval: j.lineNumberInterval ?? d.lineNumberInterval, lineNumberRestart: j.lineNumberRestart ?? d.lineNumberRestart, lineNumberStart: j.lineNumberStart ?? d.lineNumberStart, pageVAlign: j.pageVAlign };
+    return { w: j.w ?? d.w, h: j.h ?? d.h, mt: j.mt ?? d.mt, mr: j.mr ?? d.mr, mb: j.mb ?? d.mb, ml: j.ml ?? d.ml, cols: j.cols, colGap: j.colGap, vertical: j.vertical, rtl: j.rtl, pageBorder: j.pageBorder, pageNumStart: j.pageNumStart, pageNumFormat: j.pageNumFormat, lineNumbers: j.lineNumbers ?? d.lineNumbers, lineNumberInterval: j.lineNumberInterval ?? d.lineNumberInterval, lineNumberRestart: j.lineNumberRestart ?? d.lineNumberRestart, lineNumberStart: j.lineNumberStart ?? d.lineNumberStart, pageVAlign: j.pageVAlign, start: j.start, colSep: j.colSep, colWidths: j.colWidths, colSpaces: j.colSpaces, gutter: j.gutter, hdrDist: j.hdrDist ?? d.hdrDist, ftrDist: j.ftrDist ?? d.ftrDist };
   };
   const repaginateSections = () => {
     const blocks: HTMLElement[] = [];
@@ -1472,17 +1508,30 @@ export function createRichEditor(container: HTMLElement, adapter: Adapter, optio
       measure.style.width = `${contentWidth}px`;
       return el.offsetHeight;
     };
-    const newBox = (g: SecGeom, hH: number, fH: number, plain = false, reserve = 0): HTMLElement => {
+    // The page's side margins: the gutter joins the inside margin, which mirrored margins put on
+    // the right of an even page (page index p is 0-based, so odd p is an even page).
+    const sides = (g: SecGeom, p: number): { l: number; r: number } => {
+      let l = g.ml + (g.gutter ?? 0), r = g.mr;
+      if (geometry.mirrorMargins && p % 2 === 1) [l, r] = [r, l];
+      return { l, r };
+    };
+    // Body insets: Word puts the header at its distance from the edge and the body below both.
+    const padTop = (g: SecGeom, hH: number): number => (g.hdrDist != null && hH ? Math.max(g.mt, g.hdrDist + hH) : g.mt + hH);
+    const padBottom = (g: SecGeom, fH: number): number => (g.ftrDist != null && fH ? Math.max(g.mb, g.ftrDist + fH) : g.mb + fH);
+    // `contH` > 0: the box continues the page above it (a continuous section), this tall.
+    const newBox = (g: SecGeom, hH: number, fH: number, plain = false, reserve = 0, p = 0, contH = 0): HTMLElement => {
       const b = document.createElement("div");
       b.className = SECPAGE;
+      if (contH) b.classList.add("is-cont");
       b.style.width = `${g.w}px`;
-      b.style.height = `${g.h}px`;
+      b.style.height = `${contH || g.h}px`;
       b.style.boxSizing = "border-box";
       // Reserve header/footer space, plus the footnote strip at the block-axis end: the bottom for a
       // horizontal section, the left edge for a vertical one (where its right-to-left flow runs out).
-      const padB = g.mb + fH + (g.vertical ? 0 : reserve);
-      const padL = g.ml + (g.vertical ? reserve : 0);
-      b.style.padding = `${g.mt + hH}px ${g.mr}px ${padB}px ${padL}px`;
+      const { l, r } = sides(g, p);
+      const padB = padBottom(g, fH) + (g.vertical ? 0 : reserve);
+      const padL = l + (g.vertical ? reserve : 0);
+      b.style.padding = `${contH ? 0 : padTop(g, hH)}px ${r}px ${padB}px ${padL}px`;
       b.setAttribute("data-rdoc-secgeom", JSON.stringify(g)); // for the per-page ruler
       b.style.overflow = "hidden"; // a scroll container during bucketing; clipped on finalize
       if (plain) return b; // a frame holding manually-laid bands (vertical multi-column)
@@ -1492,10 +1541,11 @@ export function createRichEditor(container: HTMLElement, adapter: Adapter, optio
         b.style.columnCount = String(g.cols);
         b.style.columnGap = `${g.colGap ?? 36}px`;
         b.style.columnFill = "auto";
+        if (g.colSep) b.style.columnRule = "1px solid #000";
       }
       return b;
     };
-    type BoxMeta = { box: HTMLElement; g: SecGeom; hH: number; fH: number; headerEl: HTMLElement | null; footerEl: HTMLElement | null; boundaryEl: HTMLElement | null };
+    type BoxMeta = { box: HTMLElement; g: SecGeom; hH: number; fH: number; headerEl: HTMLElement | null; footerEl: HTMLElement | null; boundaryEl: HTMLElement | null; page?: number; cont?: boolean };
     // Vertical + multi-column section: lay N vertical-rl bands stacked in each page box (CSS multicol
     // does not fragment vertical text), bucketing blocks by block-axis overflow like the columns path.
     // `reserveOf(boxIndex)` narrows the bands to leave the page's left footnote strip free.
@@ -1531,6 +1581,55 @@ export function createRichEditor(container: HTMLElement, adapter: Adapter, optio
       }
       band.style.overflow = "clip";
     };
+    // Unequal columns (CSS multicol has only equal ones): N bands side by side in each page box,
+    // each its own width, filled in turn by height overflow; a separator line is painted between.
+    const layoutHCols = (sec: Section, hH: number, fH: number, meta: Omit<BoxMeta, "box">, boxMeta: BoxMeta[], reserveOf: (i: number) => number, firstPage: number, contH: number): void => {
+      const g = sec.geom, N = g.cols!, widths = g.colWidths!;
+      const space = (i: number) => g.colSpaces?.[i] ?? g.colGap ?? 36;
+      const mkBox = (n: number): HTMLElement => {
+        const cont = n === 0 && contH > 0;
+        const b = newBox(g, hH, fH, true, reserveOf(boxMeta.length), cont ? firstPage - 1 : firstPage + n - (contH ? 1 : 0), cont ? contH : 0);
+        b.style.display = "flex";
+        b.style.alignItems = "stretch";
+        if (g.rtl) b.style.flexDirection = "row-reverse";
+        if (g.colSep) {
+          // One 1px line centred in each gap, over the band height.
+          const lines: string[] = [];
+          let x = 0;
+          for (let i = 0; i < N - 1; i++) { x += widths[i]!; lines.push(`${x + space(i) / 2}px`); x += space(i); }
+          b.style.backgroundImage = lines.map(() => "linear-gradient(#000,#000)").join(",");
+          b.style.backgroundSize = lines.map(() => "1px calc(100% - var(--pt) - var(--pb))").join(",");
+          b.style.backgroundPosition = lines.map((lx) => `calc(${b.style.paddingLeft} + ${lx}) var(--pt)`).join(",");
+          b.style.setProperty("--pt", b.style.paddingTop);
+          b.style.setProperty("--pb", b.style.paddingBottom);
+          b.style.backgroundRepeat = "no-repeat";
+        }
+        doc.appendChild(b);
+        boxMeta.push({ box: b, ...meta });
+        return b;
+      };
+      const mkBand = (box: HTMLElement, slot: number): HTMLElement => {
+        const w = document.createElement("div");
+        w.className = VBAND;
+        w.style.cssText = `flex:none;width:${widths[slot]}px;overflow:hidden${slot < N - 1 ? `;margin-${g.rtl ? "left" : "right"}:${space(slot)}px` : ""}`;
+        box.appendChild(w);
+        return w;
+      };
+      let n = 0, slot = 0;
+      let box = mkBox(n), band = mkBand(box, 0);
+      for (const block of sec.blocks) {
+        band.appendChild(block);
+        const brk = block.previousElementSibling?.querySelector?.(".docx-colbreak") ?? null;
+        if ((band.scrollHeight > band.clientHeight + EPS && band.children.length > 1) || (brk && band.children.length > 1)) {
+          band.removeChild(block);
+          band.style.overflow = "clip";
+          if (++slot >= N) { box = mkBox(++n); slot = 0; }
+          band = mkBand(box, slot);
+          band.appendChild(block);
+        }
+      }
+      band.style.overflow = "clip";
+    };
     const finalize = (b: HTMLElement, g: SecGeom): void => {
       b.style.overflow = "clip";
       if (g.cols && g.cols > 1) b.style.columnFill = "balance";
@@ -1540,6 +1639,16 @@ export function createRichEditor(container: HTMLElement, adapter: Adapter, optio
       g.vertical || (g.cols && g.cols > 1) ? b.scrollWidth > b.clientWidth + EPS : b.scrollHeight > b.clientHeight + EPS;
 
     // Bucket every section into its page boxes, each reserving reserveOf(boxIndex) for footnotes.
+    // How far down a box its content reaches, in unscaled px from the box's top edge.
+    const usedHeight = (box: HTMLElement): number => {
+      const r = box.getBoundingClientRect();
+      const z = box.offsetHeight ? r.height / box.offsetHeight || 1 : 1;
+      let bottom = 0;
+      // Manual column bands span the box, so measure what they hold.
+      const kids = Array.from(box.children).flatMap((c) => (c.classList.contains(VBAND) ? Array.from(c.children) : [c])) as HTMLElement[];
+      for (const c of kids) bottom = Math.max(bottom, (c.getBoundingClientRect().bottom - r.top) / z + (parseFloat(getComputedStyle(c).marginBottom) || 0));
+      return Math.ceil(bottom);
+    };
     const buildBoxes = (reserveOf: (i: number) => number): BoxMeta[] => {
       const boxMeta: BoxMeta[] = [];
       // Park every block out of layout first: loose blocks are flex items of the doc, and each
@@ -1548,14 +1657,54 @@ export function createRichEditor(container: HTMLElement, adapter: Adapter, optio
       park.style.display = "none";
       doc.appendChild(park);
       for (const sec of sections) for (const b of sec.blocks) park.appendChild(b);
-      for (const sec of sections) {
-        const cw = sec.geom.w - sec.geom.ml - sec.geom.mr;
+      let pages = 0; // physical pages laid so far
+      sections.forEach((sec, si) => {
+        const g = sec.geom;
+        const cw = g.w - g.ml - g.mr - (g.gutter ?? 0);
         const hH = bandH(sec.headerEl, cw);
         const fH = bandH(sec.footerEl, cw);
-        const meta = { g: sec.geom, hH, fH, headerEl: sec.headerEl, footerEl: sec.footerEl, boundaryEl: sec.boundaryEl };
-        if (sec.geom.vertical && (sec.geom.cols ?? 0) > 1) { layoutVCols(sec, cw, hH, fH, meta, boxMeta, reserveOf); continue; }
-        for (const box of fillBoxes(doc, sec.blocks, (n) => newBox(sec.geom, hH, fH, false, reserveOf(boxMeta.length + n)), (b) => overflowed(b, sec.geom), (b) => finalize(b, sec.geom))) boxMeta.push({ box, ...meta });
-      }
+        const meta = { g, hH, fH, headerEl: sec.headerEl, footerEl: sec.footerEl, boundaryEl: sec.boundaryEl };
+        const prev = boxMeta[boxMeta.length - 1];
+        // A continuous section goes on under the section before it, on the same page, when the
+        // page size matches and there is room; it starts a page otherwise, as Word does.
+        let contH = 0;
+        if (si > 0 && g.start === "continuous" && prev && prev.box.children.length && !g.vertical && !prev.g.vertical && prev.g.w === g.w && prev.g.h === g.h) {
+          const used = usedHeight(prev.box);
+          const room = g.h - used - padBottom(g, fH);
+          if (used > 0 && room > 48) {
+            prev.box.style.height = `${used}px`;
+            prev.box.style.paddingBottom = "0px";
+            if (prev.box.style.getPropertyValue("--pb")) prev.box.style.setProperty("--pb", "0px");
+            prev.box.classList.add("is-cont-top");
+            if (prev.g.cols && prev.g.cols > 1) prev.box.style.columnFill = "balance";
+            contH = g.h - used;
+          }
+        }
+        // An odd / even page section adds a blank page when the next page has the other parity.
+        if (!contH && si > 0 && prev && (g.start === "oddPage" || g.start === "evenPage") && ((pages + 1) % 2 === 1) !== (g.start === "oddPage")) {
+          const blank = newBox(prev.g, prev.hH, prev.fH, true, 0, pages);
+          blank.classList.add("is-blank");
+          doc.appendChild(blank);
+          boxMeta.push({ ...prev, box: blank, page: pages, cont: false });
+          pages++;
+        }
+        if (g.vertical && (g.cols ?? 0) > 1) {
+          const from = boxMeta.length;
+          layoutVCols(sec, cw, hH, fH, meta, boxMeta, reserveOf);
+          for (let i = from; i < boxMeta.length; i++) boxMeta[i]!.page = pages++;
+          return;
+        }
+        if (!g.vertical && (g.cols ?? 0) > 1 && g.colWidths?.length === g.cols) {
+          const from = boxMeta.length;
+          layoutHCols(sec, hH, fH, meta, boxMeta, reserveOf, pages, contH);
+          for (let i = from; i < boxMeta.length; i++) { const cont = i === from && contH > 0; boxMeta[i]!.cont = cont; boxMeta[i]!.page = cont ? pages - 1 : pages++; }
+          return;
+        }
+        const pageOf = (n: number) => (contH ? pages - 1 + n : pages + n);
+        const boxes = fillBoxes(doc, sec.blocks, (n) => newBox(g, hH, fH, false, reserveOf(boxMeta.length + n), pageOf(n), n === 0 ? contH : 0), (b) => overflowed(b, g), (b) => finalize(b, g));
+        boxes.forEach((box, n) => boxMeta.push({ box, ...meta, page: pageOf(n), cont: n === 0 && contH > 0 }));
+        pages += boxes.length - (contH ? 1 : 0);
+      });
       park.remove();
       return boxMeta;
     };
@@ -1588,26 +1737,29 @@ export function createRichEditor(container: HTMLElement, adapter: Adapter, optio
     // Header/footer clones, positioned over each section box (page-numbered cumulatively). Each box
     // clones its own section's bands; a non-main section also gets a corner chip to link/unlink.
     const dx = doc.offsetLeft, dy = doc.offsetTop;
-    const total = boxMeta.length;
+    const total = boxMeta.filter((m) => !m.cont).length;
     // Read every box position before adding clones: interleaving forced a layout per box.
     const boxPos = boxMeta.map((m) => ({ left: m.box.offsetLeft, top: m.box.offsetTop }));
-    boxMeta.forEach(({ g, fH, headerEl, footerEl, boundaryEl }, i) => {
-      const cw = g.w - g.ml - g.mr;
-      const box = { offsetLeft: boxPos[i]!.left, offsetTop: boxPos[i]!.top };
-      const left = dx + box.offsetLeft + g.ml;
+    boxMeta.forEach(({ g, hH, fH, headerEl, footerEl, boundaryEl, page: pg, cont }, bi) => {
+      if (cont) return; // the page's header and footer come from the box that starts it
+      const i = pg ?? bi; // the cumulative 0-based page index
+      const { l, r } = sides(g, i);
+      const cw = g.w - l - r;
+      const box = { offsetLeft: boxPos[bi]!.left, offsetTop: boxPos[bi]!.top };
+      const left = dx + box.offsetLeft + l;
       // A section using the document default gets the first/even variant for its page; a section with
-      // its own band keeps it. (i is the cumulative 0-based page index.)
+      // its own band keeps it.
       const hSrc = headerEl === header ? pickHF("header", i) : headerEl;
       const fSrc = footerEl === footer ? pickHF("footer", i) : footerEl;
       if (hSrc && !isBandEmpty(hSrc)) {
-        const top = dy + box.offsetTop + g.mt;
+        const top = dy + box.offsetTop + (g.hdrDist != null && hH ? g.hdrDist : g.mt);
         const hc = mkClone(hSrc, `top:${top}px;left:${left}px;width:${cw}px`, "header", boundaryEl ?? undefined);
         setCloneFields(hc, i + 1, total);
         hflayer.appendChild(hc);
         if (boundaryEl) hflayer.appendChild(mkLinkChip("header", boundaryEl, `top:${top}px;left:${left + cw - 18}px`));
       }
       if (fSrc && !isBandEmpty(fSrc)) {
-        const top = dy + box.offsetTop + g.h - g.mb - fH;
+        const top = dy + box.offsetTop + g.h - (g.ftrDist != null && fH ? g.ftrDist : g.mb) - fH;
         const fc = mkClone(fSrc, `top:${top}px;left:${left}px;width:${cw}px`, "footer", boundaryEl ?? undefined);
         setCloneFields(fc, i + 1, total);
         hflayer.appendChild(fc);
@@ -1619,7 +1771,7 @@ export function createRichEditor(container: HTMLElement, adapter: Adapter, optio
     boxMeta.forEach((m, i) => {
       const refs = footRefs.filter((fr) => m.box.contains(fr.ref));
       if (!refs.length) return;
-      const g = m.g, cw = g.w - g.ml - g.mr, left = dx + boxPos[i]!.left + g.ml, top = boxPos[i]!.top;
+      const g = m.g, sd = sides(g, m.page ?? i), cw = g.w - sd.l - sd.r, left = dx + boxPos[i]!.left + sd.l, top = boxPos[i]!.top;
       const area = document.createElement("div");
       area.className = g.vertical ? "docxedit-fnarea is-vertical" : "docxedit-fnarea";
       area.style.cssText = g.vertical
@@ -1695,7 +1847,10 @@ export function createRichEditor(container: HTMLElement, adapter: Adapter, optio
     if (!paginated || editingBand) return;
     footnotesPerPage = false; // only the single-section path places footnotes per page
     mergeSplitTables(doc); // undo a prior table split so every path measures whole tables
-    if (doc.querySelector("[data-rdoc-secbreak], [data-rdoc-secstart]")) return repaginateSections();
+    // Sections, and pages whose margins or columns differ page to page or column to column, lay out
+    // in per-page boxes.
+    const boxed = !geometry.vertical && (!!geometry.gutter || (!!geometry.mirrorMargins && geometry.margin.left !== geometry.margin.right) || ((geometry.columns ?? 0) > 1 && !!geometry.colWidths));
+    if (boxed || doc.querySelector("[data-rdoc-secbreak], [data-rdoc-secstart]")) return repaginateSections();
     if (isVertical()) return (geometry.columns ?? 0) > 1 ? repaginateVerticalColumns() : repaginateVertical();
     // Unwrap any vertical band wrappers left by a prior vertical-columns layout + reset doc sizing.
     for (const w of Array.from(doc.querySelectorAll<HTMLElement>(`.${VBAND}`))) {
@@ -1703,6 +1858,11 @@ export function createRichEditor(container: HTMLElement, adapter: Adapter, optio
       w.remove();
     }
     doc.style.width = "";
+    // Leaving the per-page boxes (a section or gutter removed): flatten them first.
+    for (const w of Array.from(doc.querySelectorAll<HTMLElement>(`:scope > .${SECPAGE}`))) {
+      while (w.firstChild) doc.insertBefore(w.firstChild, w);
+      w.remove();
+    }
     if ((geometry.columns ?? 0) > 1) return repaginateColumns();
     // Single column: unwrap any column/section wrappers left by a previous layout (e.g. after a
     // page-setup change drops the column count back to 1) so the blocks are flat again.
@@ -2383,7 +2543,8 @@ export function createRichEditor(container: HTMLElement, adapter: Adapter, optio
     redo: () => (undoHandler ? undoHandler.redo() : history.redo()),
     positionCards, addThreadCard, setActiveComment, allocId, freshParaId, insertImage, styleBar: bottomLeft,
     newStyles, newStyleCss, vertical: isVertical(),
-    insertSectionBreak: sectionBreakBtn ? () => sectionBreakBtn.click() : null,
+    insertSectionBreak: sectionBreakBtn ? () => { insertSectionBreak(); reflow(); applyZoom(); mark(); } : null,
+    insertBreakDialog: sectionBreakBtn ? () => sectionBreakBtn.click() : null,
     insertNote: (kind, text) => insertNote(kind, text),
     insertShape: caps.shapes === true ? shapeEdit?.insert : undefined,
     shapeGallery: adapter.shapes?.gallery ? () => adapter.shapes!.gallery!() : undefined,

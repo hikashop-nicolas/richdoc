@@ -167,6 +167,7 @@ export function createDocAdapter(bytes: Uint8Array): Adapter {
       equations: true,
       equationDisplay: true,
       sections: "trailing",
+      pageOptions: { starts: ["nextPage", "continuous", "evenPage", "oddPage"], columnBreak: true, colSep: true, colWidths: true, gutter: true, hfDistance: true, mirror: true, pageColor: false, noteFormat: true },
       pageNumbering: false,
       lineNumbering: false,
       pageVAlign: false,

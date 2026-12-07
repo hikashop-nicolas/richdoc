@@ -124,6 +124,10 @@ function secGeomToPage(json: string): PageGeometry | undefined {
     if (s.cols) { g.columns = s.cols; g.columnGapPx = s.colGap; }
     if (s.vertical) g.vertical = true;
     if (s.rtl) g.rtl = true;
+    const x = s as unknown as Partial<PageGeometry>;
+    for (const k of ["start", "colSep", "colWidths", "colSpaces", "gutter"] as const) if (x[k] != null) (g as unknown as Record<string, unknown>)[k] = x[k];
+    if (s.hdrDist != null) g.headerFromPx = s.hdrDist;
+    if (s.ftrDist != null) g.footerFromPx = s.ftrDist;
     return g;
   } catch {
     return undefined;
@@ -484,6 +488,10 @@ function collectRuns(node: Node, f: Fmt, runs: Run[]): void {
       if (tag === "br") {
         // A line break inside the paragraph is Word's 0x0B; the last <br> of a block only holds it open.
         runs.push({ text: trailingBr(el) ? "" : "\x0b", b: f.b, i: f.i, u: f.u, strike: f.strike, sizeHalf: f.sizeHalf, color: f.color });
+        continue;
+      }
+      if (el.hasAttribute("data-rdoc-colbreak")) {
+        runs.push(mkRun("\x0e", f)); // 0x0E column break
         continue;
       }
       if (el.getAttribute("data-docx-pagebreak") || el.classList.contains("docx-pagebreak")) {
@@ -1754,45 +1762,51 @@ function withStyleLang(std: Uint8Array, cbBase: number, lid: number): Uint8Array
   return grown;
 }
 
-// Build a section-properties exception (SEPX): cb + grpprl of section sprms, from
-// richdoc's page geometry (px). Covers page size/margins, multi-column, vertical
-// (tategaki) and right-to-left flow.
-function buildSepx(page: PageGeometry, titlePage = false, notes?: Uint8Array): Uint8Array {
+// Build a section-properties exception (SEPX): cb + grpprl of section sprms ([MS-DOC] 2.6.4),
+// from richdoc's page geometry (px). The sprms go in ascending sprm index order, as Word writes them.
+const BKC: Record<string, number> = { continuous: 0, evenPage: 3, oddPage: 4 };
+const NFC: Record<string, number> = { decimal: 0, upperRoman: 1, lowerRoman: 2, upperLetter: 3, lowerLetter: 4 };
+function buildSepx(page: PageGeometry, titlePage = false, notes?: Uint8Array, noteFmt?: PageGeometry["noteFmt"]): Uint8Array {
+  const tw = (px: number) => Math.max(0, Math.round(px * 15)); // px @96dpi -> twips
+  const sprms: { op: number; bytes: number[] }[] = [];
+  const u16 = (v: number) => [v & 0xff, (v >> 8) & 0xff];
+  const add = (op: number, bytes: number[]) => { sprms.push({ op, bytes }); };
+  // The source's note numbering (restart, start, format), less any format set here.
+  const own = new Set<number>([...(noteFmt?.footnote ? [0x5040] : []), ...(noteFmt?.endnote ? [0x5042] : [])]);
+  for (let i = 0; notes && i + 2 <= notes.length;) {
+    const op = notes[i]! | (notes[i + 1]! << 8), spra = (op >> 13) & 7, len = [1, 1, 2, 4, 2, 2, 0, 3][spra]!;
+    if (!own.has(op)) add(op, Array.from(notes.subarray(i + 2, i + 2 + len)));
+    i += 2 + len;
+  }
+  if (noteFmt?.footnote) add(0x5040, u16(NFC[noteFmt.footnote] ?? 0)); // sprmSNfcFtnRef
+  if (noteFmt?.endnote) add(0x5042, u16(NFC[noteFmt.endnote] ?? 0)); // sprmSNfcEdnRef
+  const n = page.columns && page.columns > 1 ? page.columns : 1;
+  const unequal = n > 1 && page.colWidths?.length === n;
+  if (unequal) {
+    page.colWidths!.forEach((w, i) => add(0xf203, [i, ...u16(Math.max(718, tw(w)))])); // sprmSDxaColWidth: iCol, width
+    for (let i = 0; i < n - 1; i++) add(0xf204, [i, ...u16(tw(page.colSpaces?.[i] ?? page.columnGapPx ?? 36))]); // sprmSDxaColSpacing
+  }
+  if (n > 1) add(0x3005, [unequal ? 0 : 1]); // sprmSFEvenlySpaced
+  if (page.start && BKC[page.start] != null) add(0x3009, [BKC[page.start]!]); // sprmSBkc
+  if (titlePage) add(0x300a, [1]); // sprmSFTitlePage: the first page has its own header/footer
+  if (n > 1) {
+    add(0x500b, u16(n - 1)); // sprmSCcolumns (cCols - 1)
+    add(0x900c, u16(tw(page.columnGapPx ?? 36))); // sprmSDxaColumns (spacing)
+  }
+  if (page.headerFromPx != null) add(0xb017, u16(tw(page.headerFromPx))); // sprmSDyaHdrTop
+  if (page.footerFromPx != null) add(0xb018, u16(tw(page.footerFromPx))); // sprmSDyaHdrBottom
+  if (n > 1 && page.colSep) add(0x3019, [1]); // sprmSLBetween
+  add(0xb01f, u16(tw(page.widthPx))); // sprmSXaPage
+  add(0xb020, u16(tw(page.heightPx))); // sprmSYaPage
+  add(0xb021, u16(tw(page.margin.left))); // sprmSDxaLeft
+  add(0xb022, u16(tw(page.margin.right))); // sprmSDxaRight
+  add(0x9023, u16(tw(page.margin.top))); // sprmSDyaTop
+  add(0x9024, u16(tw(page.margin.bottom))); // sprmSDyaBottom
+  if (page.gutter) add(0xb025, u16(tw(page.gutter))); // sprmSDzaGutter
+  if (page.rtl && !page.vertical) add(0x3228, [1]); // sprmSFBiDi
+  if (page.vertical) add(0x5033, u16(1)); // sprmSTextFlow: msotxflTtoBA (tategaki)
   const g = new Buf();
-  if (notes) g.bytes(notes); // the source's note numbering (restart, start, format)
-  const tw = (px: number) => Math.round(px * 15); // px @96dpi -> twips
-  g.u16(0xb01f); // sprmSXaPage
-  g.u16(tw(page.widthPx));
-  g.u16(0xb020); // sprmSYaPage
-  g.u16(tw(page.heightPx));
-  g.u16(0xb021); // sprmSDxaLeft
-  g.u16(tw(page.margin.left));
-  g.u16(0xb022); // sprmSDxaRight
-  g.u16(tw(page.margin.right));
-  g.u16(0x9023); // sprmSDyaTop
-  g.u16(tw(page.margin.top));
-  g.u16(0x9024); // sprmSDyaBottom
-  g.u16(tw(page.margin.bottom));
-  if (page.columns && page.columns > 1) {
-    g.u16(0x500b); // sprmSCcolumns (cCols - 1)
-    g.u16(page.columns - 1);
-    g.u16(0x900c); // sprmSDxaColumns (spacing)
-    g.u16(tw(page.columnGapPx ?? 36));
-    g.u16(0x3005); // sprmSFEvenlySpaced
-    g.u8(1);
-  }
-  if (page.vertical) {
-    g.u16(0x5453); // sprmSTextFlow = 1 (top-to-bottom, right-to-left: tategaki)
-    g.u16(1);
-  }
-  if (page.rtl) {
-    g.u16(0x5228); // sprmSFBiDi
-    g.u16(1);
-  }
-  if (titlePage) {
-    g.u16(0x300a); // sprmSFTitlePage: the first page has its own header/footer
-    g.u8(1);
-  }
+  for (const sp of sprms.sort((a, b) => (a.op & 0x1ff) - (b.op & 0x1ff))) { g.u16(sp.op); for (const x of sp.bytes) g.u8(x); }
   const grpprl = g.done();
   const b = new Buf();
   b.u16(grpprl.length); // cb
@@ -2646,7 +2660,7 @@ function writeDoc(bodyHtml: string, page?: PageGeometry, notes?: Note[], comment
   const sepxBlobs: { off: number; bytes: Uint8Array }[] = [];
   const sedFcSepx = sections.map((s, k) => {
     if (!s.geom) return 0xffffffff;
-    const bytes = buildSepx(s.geom, k === 0 && !!hf?.titlePage, noteSprms);
+    const bytes = buildSepx(s.geom, k === 0 && !!hf?.titlePage, noteSprms, page?.noteFmt);
     const off = sepxCursor;
     sepxBlobs.push({ off, bytes });
     sepxCursor += bytes.length;
@@ -2956,6 +2970,11 @@ function writeDoc(bodyHtml: string, page?: PageGeometry, notes?: Note[], comment
   const fcDop = tbl.length;
   const dop = buildDop(opts.source ? docDop(opts.source) : undefined);
   if (opts.facingPages !== undefined) dop[0] = (dop[0]! & ~1) | (opts.facingPages ? 1 : 0); // fFacingPages
+  if (page && (page.mirrorMargins || opts.source)) dop[6] = (dop[6]! & ~0x20) | (page.mirrorMargins ? 0x20 : 0); // fMirrorMargins
+  // Note number formats: DopBase nfcFtnRef (bits 2-5) and nfcEdnRef (bits 6-9) of the word at 0x36.
+  const nfcBits = (v: string | undefined, shift: number) => { if (v && NFC[v] != null) { const w = (dop[0x36]! | (dop[0x37]! << 8)) & ~(15 << shift) | (NFC[v]! << shift); dop[0x36] = w & 0xff; dop[0x37] = w >> 8; } };
+  nfcBits(page?.noteFmt?.footnote, 2);
+  nfcBits(page?.noteFmt?.endnote, 6);
   tbl.bytes(dop);
 
   const table = tbl.done();

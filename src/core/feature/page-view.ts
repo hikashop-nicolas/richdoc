@@ -5,7 +5,8 @@
 // engine; the geometry, layout callbacks and DOM refs come in as deps.
 import { getLocale, rulerUnit, t } from "../i18n";
 import { makeDialogAccessible } from "./dialog-a11y";
-import type { Capabilities, EditorOptions, PageGeometry, SecGeom } from "../types";
+import type { Capabilities, EditorOptions, PageGeometry, SecGeom, SectionStart } from "../types";
+import { columnBreakHtml } from "../page";
 
 export interface PageViewDeps {
   page: HTMLElement;
@@ -30,14 +31,17 @@ export interface PageViewDeps {
   readSectionGeom: () => SecGeom;
   /** Apply a geometry to the caret's section (mutates the model; the caller reflows). */
   writeSectionGeom: (g: SecGeom) => void;
-  /** Insert a next-page section break after the caret's paragraph (mutates the model). */
-  insertSectionBreak: () => void;
+  /** Apply a geometry to every section, each keeping how it starts. */
+  writeAllSectionGeoms: (g: SecGeom) => void;
+  /** Insert a section break after the caret's paragraph (before it with `before`; mutates the model). */
+  insertSectionBreak: (start?: SectionStart, before?: boolean) => void;
   /** Turn the document's first-page / even-odd header & footer variants on or off. */
   toggleHFVariant: (variant: "first" | "even", on: boolean) => void;
 }
 
 export function setupPageView(deps: PageViewDeps) {
-  const { page, pagebox, canvas, leftSpacer, rightArea, scroll, geometry, options, caps, getVertical, applyGeometry, mark, positionCards, reflow, scheduleReflow, markGeometryDirty, readSectionGeom, writeSectionGeom, insertSectionBreak, toggleHFVariant } = deps;
+  const { page, pagebox, canvas, leftSpacer, rightArea, scroll, geometry, options, caps, getVertical, applyGeometry, mark, positionCards, reflow, scheduleReflow, markGeometryDirty, readSectionGeom, writeSectionGeom, writeAllSectionGeoms, insertSectionBreak, toggleHFVariant } = deps;
+  const opts = caps.pageOptions;
   const vertical = () => getVertical();
 
   // --- Tab-stop authoring state ---------------------------------------------
@@ -645,9 +649,20 @@ export function setupPageView(deps: PageViewDeps) {
   const mtIn = fMT.input, mrIn = fMR.input, mbIn = fMB.input, mlIn = fML.input;
   marginCustomRow.append(fMT.wrap, fMR.wrap, fMB.wrap, fML.wrap);
   const { row: colRow, sel: colSel } = mkSelectRow(t("columns"), [["1", "1"], ["2", "2"], ["3", "3"]]);
-  const { row: dirRow, sel: dirSel } = mkSelectRow(t("textDirection"), [["horizontal", t("dirHorizontal")], ["vertical", t("dirVertical")], ["rtl", t("dirRtl")]]);
-  // A checkbox row (used by line numbering and the header/footer variant toggles).
-  const mkCheckRow = (label: string): { row: HTMLElement; input: HTMLInputElement } => {
+  // A small group heading inside the dialog.
+  const mkHead = (label: string): HTMLElement => {
+    const h = document.createElement("div");
+    h.className = "docxedit-pagesetup-head";
+    h.textContent = label;
+    return h;
+  };
+  // Column spacing, a line between, and (where saved) unequal widths with a field per column.
+  const colOptRow = document.createElement("div");
+  colOptRow.className = "docxedit-dialog-row docxedit-pagesetup-custom";
+  const fGap = cmField(t("colSpacingCm"), "0");
+  colOptRow.append(fGap.wrap);
+  // A checkbox row.
+  const mkCheck = (label: string): { row: HTMLElement; input: HTMLInputElement } => {
     const row = document.createElement("label");
     row.className = "docxedit-dialog-row docxedit-pagesetup-check";
     const input = document.createElement("input");
@@ -657,6 +672,58 @@ export function setupPageView(deps: PageViewDeps) {
     row.append(input, span);
     return { row, input };
   };
+  const sepCheck = mkCheck(t("colLineBetween"));
+  const eqCheck = mkCheck(t("colEqualWidth"));
+  const widthRow = document.createElement("div");
+  widthRow.className = "docxedit-dialog-row docxedit-pagesetup-custom";
+  const widthFields = [1, 2, 3].map((n) => cmField(t("colWidthCm", { n }), "0.5"));
+  widthRow.append(...widthFields.map((f) => f.wrap));
+  // How the section starts (only the types the format can save).
+  const START_LABELS: Record<SectionStart, string> = { nextPage: t("sbNextPage"), continuous: t("sbContinuous"), evenPage: t("sbEvenPage"), oddPage: t("sbOddPage") };
+  const starts = opts?.starts ?? ["nextPage"];
+  const { row: startRow, sel: startSel } = mkSelectRow(t("sectionStart"), starts.map((k) => [k, START_LABELS[k]] as [string, string]));
+  // Gutter + mirror margins (page), header / footer distance.
+  const gutterRow = document.createElement("div");
+  gutterRow.className = "docxedit-dialog-row docxedit-pagesetup-custom";
+  const fGutter = cmField(t("gutterCm"), "0");
+  gutterRow.append(fGutter.wrap);
+  const mirrorCheck = mkCheck(t("mirrorMargins"));
+  const hfDistRow = document.createElement("div");
+  hfDistRow.className = "docxedit-dialog-row docxedit-pagesetup-custom";
+  const fHdr = cmField(t("headerDistCm"), "0");
+  const fFtr = cmField(t("footerDistCm"), "0");
+  hfDistRow.append(fHdr.wrap, fFtr.wrap);
+  // Page colour (document-wide).
+  const colorCheck = mkCheck(t("pageColor"));
+  const colorIn = document.createElement("input");
+  colorIn.type = "color"; colorIn.title = t("pageColor"); colorIn.setAttribute("aria-label", t("pageColor"));
+  colorCheck.row.append(colorIn);
+  colorCheck.input.addEventListener("change", () => { colorIn.hidden = !colorCheck.input.checked; });
+  // Footnote / endnote number formats (document-wide).
+  const NOTE_FMTS: [string, string][] = [["decimal", "1, 2, 3"], ["lowerRoman", "i, ii, iii"], ["upperRoman", "I, II, III"], ["lowerLetter", "a, b, c"], ["upperLetter", "A, B, C"]];
+  const { row: fnRow, sel: fnSel } = mkSelectRow(t("footnoteNumbering"), NOTE_FMTS);
+  const { row: enRow, sel: enSel } = mkSelectRow(t("endnoteNumbering"), NOTE_FMTS);
+  // Which sections the dialog changes.
+  const { row: applyRow, sel: applySel } = mkSelectRow(t("applyTo"), [["section", t("applyThisSection")], ["forward", t("applyThisPointForward")], ["all", t("applyWholeDocument")]]);
+  const syncCols = () => {
+    const n = parseInt(colSel.value, 10) || 1;
+    colOptRow.hidden = n < 2;
+    sepCheck.row.hidden = n < 2 || !opts?.colSep;
+    eqCheck.row.hidden = n < 2 || !opts?.colWidths;
+    widthRow.hidden = n < 2 || !opts?.colWidths || eqCheck.input.checked;
+    widthFields.forEach((f, i) => { f.wrap.hidden = i >= n; });
+  };
+  colSel.addEventListener("change", syncCols);
+  eqCheck.input.addEventListener("change", () => {
+    // Seed the width fields with an equal split of the text width.
+    const g = readSectionGeom(), n = parseInt(colSel.value, 10) || 1;
+    const gap = (parseFloat(fGap.input.value) || 0) * CM;
+    const w = (g.w - g.ml - g.mr - (g.gutter ?? 0) - gap * (n - 1)) / n;
+    if (!eqCheck.input.checked) widthFields.forEach((f, i) => { if (i < n && !(parseFloat(f.input.value) > 0)) f.input.value = (w / CM).toFixed(2); });
+    syncCols();
+  });
+  const { row: dirRow, sel: dirSel } = mkSelectRow(t("textDirection"), [["horizontal", t("dirHorizontal")], ["vertical", t("dirVertical")], ["rtl", t("dirRtl")]]);
+  const mkCheckRow = mkCheck; // line numbering and the header/footer variant toggles
   // Page border: a uniform box around the page. Style "none" removes it; width is in points.
   const { row: pbRow, sel: pbStyleSel } = mkSelectRow(t("pageBorder"), [["none", t("none")], ["solid", t("bsSolid")], ["double", t("bsDouble")], ["dashed", t("bsDashed")], ["dotted", t("bsDotted")]]);
   const pbWidth = document.createElement("input");
@@ -705,7 +772,16 @@ export function setupPageView(deps: PageViewDeps) {
   const psActions = document.createElement("div");
   psActions.className = "docxedit-dialog-row docxedit-dialog-actions";
   psActions.append(psCancel, psApply);
-  psPanel.append(psTitle, sizeRow, customRow, orientRow, marginRow, marginCustomRow, colRow, ...(caps.verticalText ? [dirRow] : []), pbRow, ...(caps.pageNumbering ? [pnRow] : []), ...(caps.lineNumbering ? [lnRow] : []), ...(caps.pageVAlign ? [vaRow] : []), firstRow, evenRow, psActions);
+  // Scrolls when taller than the screen (a phone); the title and buttons stay put.
+  const psBody = document.createElement("div");
+  psBody.className = "docxedit-pagesetup-body";
+  psBody.append(
+    sizeRow, customRow, orientRow, marginRow, marginCustomRow, ...(opts?.gutter ? [gutterRow] : []), ...(opts?.mirror ? [mirrorCheck.row] : []),
+    mkHead(t("psLayout")), colRow, colOptRow, sepCheck.row, eqCheck.row, widthRow, ...(caps.sections ? [startRow] : []), ...(caps.verticalText ? [dirRow] : []), ...(caps.pageVAlign ? [vaRow] : []),
+    mkHead(t("psHeadersNumbers")), ...(opts?.hfDistance ? [hfDistRow] : []), firstRow, evenRow, ...(caps.pageNumbering ? [pnRow] : []), ...(caps.lineNumbering ? [lnRow] : []), ...(opts?.noteFormat ? [fnRow, enRow] : []),
+    mkHead(t("psLook")), pbRow, ...(opts?.pageColor ? [colorCheck.row] : []),
+  );
+  psPanel.append(psTitle, psBody, ...(caps.sections ? [applyRow] : []), psActions);
   scroll.appendChild(psOverlay);
   makeDialogAccessible(psOverlay);
   const closePageSetup = () => { psOverlay.hidden = true; };
@@ -735,6 +811,23 @@ export function setupPageView(deps: PageViewDeps) {
     lnRestart.value = g.lineNumberRestart ?? "continuous";
     syncLn();
     vaSel.value = g.pageVAlign ?? "top";
+    const n = g.cols && g.cols > 1 ? g.cols : 1;
+    fGap.input.value = ((g.colGap ?? 36) / CM).toFixed(2);
+    sepCheck.input.checked = !!g.colSep;
+    eqCheck.input.checked = !(g.colWidths && g.colWidths.length === n);
+    widthFields.forEach((f, i) => { f.input.value = g.colWidths?.[i] != null ? (g.colWidths[i]! / CM).toFixed(2) : ""; });
+    syncCols();
+    startSel.value = starts.includes(g.start ?? "nextPage") ? (g.start ?? "nextPage") : "nextPage";
+    fGutter.input.value = ((g.gutter ?? 0) / CM).toFixed(2);
+    mirrorCheck.input.checked = !!geometry.mirrorMargins;
+    fHdr.input.value = ((g.hdrDist ?? 48) / CM).toFixed(2);
+    fFtr.input.value = ((g.ftrDist ?? 48) / CM).toFixed(2);
+    colorCheck.input.checked = !!geometry.pageColor;
+    colorIn.value = `#${geometry.pageColor ?? "FFFFFF"}`.toLowerCase();
+    colorIn.hidden = !geometry.pageColor;
+    fnSel.value = geometry.noteFmt?.footnote ?? "decimal";
+    enSel.value = geometry.noteFmt?.endnote ?? "decimal";
+    applySel.value = "section";
     firstCheck.checked = !!geometry.titlePage; // document-level, not per-section
     evenCheck.checked = !!geometry.evenOdd;
     syncCustom();
@@ -761,7 +854,25 @@ export function setupPageView(deps: PageViewDeps) {
       mt = p.top; mr = p.right; mb = p.bottom; ml = p.left;
     }
     const c = parseInt(colSel.value, 10) || 1;
-    const g: SecGeom = { w, h, mt, mr, mb, ml, cols: c > 1 ? c : undefined, colGap: c > 1 ? (cur.colGap ?? 36) : undefined };
+    const cmOr = (v: string, fallback: number | undefined) => { const x = parseFloat(v); return x >= 0 ? Math.round(x * CM) : fallback; };
+    const gap = cmOr(fGap.input.value, cur.colGap ?? 36) ?? 36;
+    const g: SecGeom = { w, h, mt, mr, mb, ml, cols: c > 1 ? c : undefined, colGap: c > 1 ? gap : undefined };
+    if (c > 1 && opts?.colSep && sepCheck.input.checked) g.colSep = true;
+    if (c > 1 && opts?.colWidths && !eqCheck.input.checked) {
+      // Fit the typed widths to the text width, keeping their proportions.
+      const typed = widthFields.slice(0, c).map((f) => Math.max(0.5 * CM, (parseFloat(f.input.value) || 0) * CM));
+      const avail = w - ml - mr - (opts.gutter ? cmOr(fGutter.input.value, 0) ?? 0 : cur.gutter ?? 0) - gap * (c - 1);
+      const sum = typed.reduce((a, b) => a + b, 0);
+      if (avail > 0 && sum > 0) {
+        g.colWidths = typed.map((x) => Math.round((x * avail) / sum));
+        g.colSpaces = Array.from({ length: c - 1 }, () => gap);
+      }
+    }
+    if (caps.sections) { const st = startSel.value as SectionStart; g.start = st !== "nextPage" ? st : undefined; }
+    else g.start = cur.start;
+    if (opts?.gutter) { const gu = cmOr(fGutter.input.value, 0); g.gutter = gu ? gu : undefined; } else g.gutter = cur.gutter;
+    if (opts?.hfDistance) { g.hdrDist = cmOr(fHdr.input.value, cur.hdrDist); g.ftrDist = cmOr(fFtr.input.value, cur.ftrDist); }
+    else { g.hdrDist = cur.hdrDist; g.ftrDist = cur.ftrDist; }
     if (caps.verticalText) { g.vertical = dirSel.value === "vertical" || undefined; g.rtl = dirSel.value === "rtl" || undefined; }
     if (pbStyleSel.value !== "none") {
       const widthPt = Math.max(0.5, parseFloat(pbWidth.value) || 1);
@@ -779,7 +890,22 @@ export function setupPageView(deps: PageViewDeps) {
       g.lineNumberStart = cur.lineNumberStart; // round-trip the (UI-less) start
     }
     if (caps.pageVAlign) g.pageVAlign = vaSel.value !== "top" ? (vaSel.value as SecGeom["pageVAlign"]) : undefined;
-    writeSectionGeom(g);
+    // This section, a new section from the caret's paragraph on, or every section.
+    if (applySel.value === "all" && caps.sections) writeAllSectionGeoms(g);
+    else {
+      if (applySel.value === "forward" && caps.sections) { insertSectionBreak("nextPage", true); g.start = undefined; }
+      writeSectionGeom(g);
+    }
+    // Document-wide options.
+    let docChanged = false;
+    const setDoc = <K extends keyof PageGeometry>(k: K, v: PageGeometry[K]) => { if (JSON.stringify(geometry[k]) !== JSON.stringify(v)) { geometry[k] = v; docChanged = true; } };
+    if (opts?.mirror) setDoc("mirrorMargins", mirrorCheck.input.checked || undefined);
+    if (opts?.pageColor) setDoc("pageColor", colorCheck.input.checked ? colorIn.value.replace(/^#/, "").toUpperCase() : undefined);
+    if (opts?.noteFormat) {
+      // Explicit once changed, so a writer can tell "back to 1, 2, 3" from "not set".
+      if (fnSel.value !== (geometry.noteFmt?.footnote ?? "decimal") || enSel.value !== (geometry.noteFmt?.endnote ?? "decimal")) setDoc("noteFmt", { footnote: fnSel.value, endnote: enSel.value });
+    }
+    if (docChanged) { markGeometryDirty(); applyGeometry(); }
     // Document-level header/footer variants: only act on a change (so existing bands are kept).
     if (!!geometry.titlePage !== firstCheck.checked) toggleHFVariant("first", firstCheck.checked);
     if (!!geometry.evenOdd !== evenCheck.checked) toggleHFVariant("even", evenCheck.checked);
@@ -800,20 +926,93 @@ export function setupPageView(deps: PageViewDeps) {
   pageSetupBtn.innerHTML = `<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3"><rect x="3" y="1.5" width="10" height="13" rx="1"/><path d="M5 5h6M5 8h6M5 11h4"/></svg>`;
   pageSetupBtn.addEventListener("click", openPageSetup);
 
-  // Insert section break (only when the format supports section authoring).
+  // Insert a break: a section break of a chosen type, or a column break. A small dialog like Page
+  // setup, opened from the bottom bar's section-break button (and the Insert menu).
   let sectionBreakBtn: HTMLButtonElement | null = null;
   if (caps.sections) {
+    const bOverlay = document.createElement("div");
+    bOverlay.className = "docxedit-dialog-overlay";
+    bOverlay.hidden = true;
+    const bPanel = document.createElement("div");
+    bPanel.className = "docxedit-dialog docxedit-breakdlg";
+    bOverlay.appendChild(bPanel);
+    const bTitle = document.createElement("div");
+    bTitle.className = "docxedit-dialog-title";
+    bTitle.textContent = t("insertBreak");
+    const group = document.createElement("div");
+    group.className = "docxedit-breakdlg-list";
+    group.setAttribute("role", "radiogroup");
+    group.setAttribute("aria-label", t("insertBreak"));
+    const kinds: [string, string][] = starts.map((k) => [k, START_LABELS[k]] as [string, string]);
+    if (opts?.columnBreak) kinds.push(["column", t("columnBreak")]);
+    const radios = kinds.map(([v, label]) => {
+      const row = document.createElement("label");
+      row.className = "docxedit-dialog-row docxedit-pagesetup-check";
+      const input = document.createElement("input");
+      input.type = "radio";
+      input.name = "docxedit-break-kind";
+      input.value = v;
+      const span = document.createElement("span");
+      span.textContent = v === "column" ? label : `${t("sectionBreak")}: ${label}`;
+      row.append(input, span);
+      group.appendChild(row);
+      return input;
+    });
+    const bCancel = document.createElement("button");
+    bCancel.type = "button"; bCancel.className = "docxedit-menu-item"; bCancel.textContent = t("cancel");
+    const bOk = document.createElement("button");
+    bOk.type = "button"; bOk.className = "docxedit-menu-item docxedit-dialog-primary"; bOk.textContent = t("insert");
+    const bActions = document.createElement("div");
+    bActions.className = "docxedit-dialog-row docxedit-dialog-actions";
+    bActions.append(bCancel, bOk);
+    bPanel.append(bTitle, group, bActions);
+    scroll.appendChild(bOverlay);
+    makeDialogAccessible(bOverlay);
+    let saved: Range | null = null;
+    const closeBreak = () => { bOverlay.hidden = true; };
+    const insertColumnBreak = (): void => {
+      const sel = window.getSelection();
+      const r = saved ?? (sel && sel.rangeCount ? sel.getRangeAt(0) : null);
+      if (!r || !page.contains(r.startContainer)) return;
+      r.deleteContents();
+      const tmp = document.createElement("div");
+      tmp.innerHTML = columnBreakHtml();
+      const el = tmp.firstChild as HTMLElement;
+      r.insertNode(el);
+      r.setStartAfter(el);
+      r.collapse(true);
+      sel?.removeAllRanges();
+      sel?.addRange(r);
+    };
+    bOk.addEventListener("click", () => {
+      const v = radios.find((r) => r.checked)?.value ?? "nextPage";
+      closeBreak();
+      if (saved) { const sel = window.getSelection(); sel?.removeAllRanges(); sel?.addRange(saved); }
+      if (v === "column") insertColumnBreak();
+      else insertSectionBreak(v as SectionStart);
+      reflow();
+      applyZoom();
+      mark();
+    });
+    bCancel.addEventListener("click", closeBreak);
+    bOverlay.addEventListener("click", (e) => { if (e.target === bOverlay) closeBreak(); });
+    bOverlay.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") { e.preventDefault(); closeBreak(); }
+      else if (e.key === "Enter" && (e.target as HTMLElement).tagName === "INPUT") { e.preventDefault(); bOk.click(); }
+    });
     sectionBreakBtn = document.createElement("button");
     sectionBreakBtn.type = "button";
     sectionBreakBtn.className = "docxedit-pagesetup-btn docxedit-sectionbreak-btn";
     sectionBreakBtn.title = t("insertSectionBreak");
     sectionBreakBtn.setAttribute("aria-label", t("insertSectionBreak"));
+    sectionBreakBtn.setAttribute("aria-haspopup", "dialog");
     sectionBreakBtn.innerHTML = `<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3"><rect x="3" y="1.5" width="10" height="5" rx="1"/><rect x="3" y="9.5" width="10" height="5" rx="1"/><path d="M1 8h2M5 8h2M9 8h2M13 8h2" stroke-dasharray="0"/></svg>`;
     sectionBreakBtn.addEventListener("click", () => {
-      insertSectionBreak();
-      reflow();
-      applyZoom();
-      mark();
+      const sel = window.getSelection();
+      saved = sel && sel.rangeCount && page.contains(sel.getRangeAt(0).startContainer) ? sel.getRangeAt(0).cloneRange() : null;
+      radios[0]!.checked = true;
+      bOverlay.hidden = false;
+      radios[0]!.focus();
     });
   }
 

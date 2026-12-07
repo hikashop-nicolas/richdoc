@@ -173,7 +173,7 @@ describe("docx page-level looks", () => {
       "word/document.xml": strToU8(`<w:document ${NS}><w:background w:color="FFF2CC"/><w:body>${para("", "a")}</w:body></w:document>`),
       "word/_rels/document.xml.rels": strToU8(`<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"></Relationships>`),
     });
-    expect(docxToParts(d).styleCss).toContain(".docxedit-pagecard.docxedit-pagecard{background-color:#FFF2CC}");
+    expect(docxToParts(d).page?.pageColor).toBe("FFF2CC");
   });
 
   it("shows a page break before from the paragraph's style, without adding one on save", () => {

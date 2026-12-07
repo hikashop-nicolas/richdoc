@@ -1,4 +1,9 @@
+import { t } from "./i18n";
 import type { PageGeometry, PageSizeName } from "./types";
+
+/** A column break marker (docx w:br type=column, doc 0x0E, odt fo:break-before=column). */
+export const columnBreakHtml = (): string =>
+  `<span class="docx-colbreak" contenteditable="false" data-rdoc-colbreak="1" data-label="${t("columnBreak").replace(/"/g, "&quot;")}"></span>`;
 
 // Page geometry helpers. All measurements are CSS pixels at 96 dpi (1in = 96px).
 // Pagination is a view concern: these sizes drive how a page is drawn, never what is saved.

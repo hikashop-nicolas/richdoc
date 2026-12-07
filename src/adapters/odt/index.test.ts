@@ -740,13 +740,16 @@ describe("odt page geometry (page-layout)", () => {
     });
 
   it("preserves an unequal / separated column layout when the count is unchanged", () => {
-    const out = htmlToOdt("<p>x</p>", unequalColsOdt(), {
-      page: { widthPx: 794, heightPx: 1123, margin: { top: 48, right: 48, bottom: 48, left: 48 }, columns: 2, columnGapPx: 36 },
-    });
+    // The model reads the widths and the line, so the edited geometry carries them back.
+    const read = odtToParts(unequalColsOdt()).page!;
+    expect(read.colSep).toBe(true);
+    expect(read.colWidths?.length).toBe(2);
+    const out = htmlToOdt("<p>x</p>", unequalColsOdt(), { page: { ...read, margin: { top: 48, right: 48, bottom: 48, left: 48 } } });
     const s = strFromU8(unzipSync(out)["styles.xml"]);
     expect(s).toContain('fo:margin-top="1.27cm"'); // 48px: the unrelated margin edit still applies
-    expect(s).toContain('style:rel-width="3000*"'); // the custom widths survive
-    expect(s).toContain('style:rel-width="6000*"');
+    const rel = [...s.matchAll(/style:rel-width="(\d+)\*"/g)].map((m) => Number(m[1]));
+    expect(rel.length).toBe(2); // the custom widths survive, in proportion
+    expect(rel[1]! / rel[0]!).toBeGreaterThan(1.5);
     expect(s).toContain("style:column-sep"); // the separator line survives
   });
 

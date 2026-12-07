@@ -5,6 +5,7 @@ import { strFromU8, unzipSync } from "fflate";
 import { t } from "../../core/i18n";
 import { bytesToBase64, imageLayoutAttrs, placeholderPictureUrl } from "../../core/util";
 import type { CommentEntry, CommentThread, PageBorder, PageGeometry } from "../../core/types";
+import { columnBreakHtml } from "../../core/page";
 import { W, R, XMLNS, NS_DECLS, IMG_MIME, escapeHtml, escapeAttr, HL_CSS, JC_TO_ALIGN, JC_TO_ALIGN_RTL, RAW_NS, MAX_TABLE_DEPTH, cutDeepTables } from "./shared";
 import { ommlToMathml } from "./omml";
 import { ensureDingsFont } from "./materialdings";
@@ -1064,6 +1065,9 @@ function runToHtml(run: Element): string {
       if (el.getAttribute("w:type") === "page") {
         flush();
         out += pageBreakHtml("manual");
+      } else if (el.getAttribute("w:type") === "column") {
+        flush();
+        out += columnBreakHtml();
       } else text += "<br>";
     } else if (el.tagName === "w:lastRenderedPageBreak") {
       flush();
@@ -1504,7 +1508,7 @@ function paragraphInfo(p: Element, numbering: Map<string, boolean>, numLevels?: 
 function secGeomJson(sectPr: Element): string | undefined {
   const g = parsePageGeometry(sectPr);
   if (!g) return undefined;
-  return JSON.stringify({ w: g.widthPx, h: g.heightPx, mt: g.margin.top, mr: g.margin.right, mb: g.margin.bottom, ml: g.margin.left, cols: g.columns, colGap: g.columnGapPx, vertical: g.vertical, rtl: g.rtl });
+  return JSON.stringify({ w: g.widthPx, h: g.heightPx, mt: g.margin.top, mr: g.margin.right, mb: g.margin.bottom, ml: g.margin.left, cols: g.columns, colGap: g.columnGapPx, vertical: g.vertical, rtl: g.rtl, start: g.start, colSep: g.colSep, colWidths: g.colWidths, colSpaces: g.colSpaces, gutter: g.gutter, hdrDist: g.headerFromPx, ftrDist: g.footerFromPx });
 }
 function blockStyleAttr(info: PInfo): string {
   const parts: string[] = [];
@@ -1972,6 +1976,7 @@ export interface DocxParts {
   notes?: { id: string; kind: "footnote" | "endnote"; html: string }[]; // footnote/endnote bodies by id
   comments: CommentThread[]; // top-level threads in document order, replies nested
   page?: PageGeometry; // page size/margins from w:sectPr, for the paginated view
+  noteFormats?: { footnote?: string; endnote?: string }; // w:footnotePr / w:endnotePr number formats
   paragraphStyles?: { id: string; name: string }[]; // named paragraph styles, for the picker
   characterStyles?: { id: string; name: string }[]; // named character styles, for the picker
   styleDefs?: { id: string; kind: "paragraph" | "character"; css: Record<string, string> }[]; // each style's resolved CSS, for editing
@@ -2050,7 +2055,20 @@ function parsePageGeometry(sectPr: Element | undefined, evenOdd = false): PageGe
   const dgType = dg?.getAttributeNS(W, "type") ?? dg?.getAttribute("w:type") ?? "";
   const pitch = /^(lines|linesAndChars|snapToChars)$/.test(dgType) ? twipToPx(dg?.getAttributeNS(W, "linePitch") ?? dg?.getAttribute("w:linePitch")) : undefined;
   const linePitchPx = pitch && pitch > 4 && pitch < 200 ? Math.round(pitch * 100) / 100 : undefined;
-  return { widthPx: Math.round(w), heightPx: Math.round(h), margin: { top: m("top"), right: m("right"), bottom: m("bottom"), left: m("left") }, headerFromPx: hfFrom("header"), footerFromPx: hfFrom("footer"), vertical, rtl, columns, columnGapPx: columns ? Math.round(colGap ?? 36) : undefined, titlePage: titlePage || undefined, evenOdd: evenOdd || undefined, pageBorder, pageNumStart, pageNumFormat, lineNumbers, lineNumberInterval, lineNumberRestart, lineNumberStart, pageVAlign, linePitchPx };
+  // Section start (w:type), column separator and unequal widths, gutter, header/footer distance.
+  const ty = sectPr.getElementsByTagName("w:type")[0];
+  const tyVal = ty?.getAttributeNS(W, "val") ?? ty?.getAttribute("w:val") ?? "";
+  const start = /^(continuous|evenPage|oddPage)$/.test(tyVal) ? (tyVal as "continuous" | "evenPage" | "oddPage") : undefined;
+  const on = (v: string | null | undefined) => v === "1" || v === "true" || v === "on";
+  const colSep = columns && on(cols?.getAttributeNS(W, "sep") ?? cols?.getAttribute("w:sep")) ? true : undefined;
+  const colEls = cols ? Array.from(cols.getElementsByTagName("w:col")) : [];
+  const eq = cols?.getAttributeNS(W, "equalWidth") ?? cols?.getAttribute("w:equalWidth");
+  const unequal = columns && colEls.length === columns && (eq === "0" || eq === "false" || eq === "off");
+  const colAttr = (c: Element, a: string) => Math.round(twipToPx(c.getAttributeNS(W, a) ?? c.getAttribute("w:" + a)) ?? 0);
+  const colWidths = unequal ? colEls.map((c) => colAttr(c, "w")) : undefined;
+  const colSpaces = unequal ? colEls.slice(0, -1).map((c) => colAttr(c, "space")) : undefined;
+  const gut = twipToPx(pgMar?.getAttributeNS(W, "gutter") ?? pgMar?.getAttribute("w:gutter"));
+  return { widthPx: Math.round(w), heightPx: Math.round(h), margin: { top: m("top"), right: m("right"), bottom: m("bottom"), left: m("left") }, headerFromPx: hfFrom("header"), footerFromPx: hfFrom("footer"), vertical, rtl, columns, columnGapPx: columns ? Math.round(colGap ?? 36) : undefined, titlePage: titlePage || undefined, evenOdd: evenOdd || undefined, pageBorder, pageNumStart, pageNumFormat, lineNumbers, lineNumberInterval, lineNumberRestart, lineNumberStart, pageVAlign, linePitchPx, start, colSep, colWidths, colSpaces, gutter: gut && gut > 0 ? Math.round(gut) : undefined };
 }
 
 /** The archive key for a relationship target relative to word/ (e.g. "header1.xml"). */
@@ -2351,7 +2369,24 @@ export function docxToParts(bytes: Uint8Array, preunzipped?: Record<string, Uint
   const ps = readStyles(files["word/styles.xml"]);
   // The page colour (w:background), shown on the page cards.
   const bg = kid(doc.documentElement ?? undefined, "w:background")?.getAttribute("w:color");
-  const pageCss = (bg && /^[0-9a-f]{6}$/i.test(bg) ? `.docxedit-page:not(.is-paginated),.docxedit-pagecard.docxedit-pagecard{background-color:#${bg}}\n` : "");
+  // A page colour with no section geometry still needs a page to ride on (Word's default Letter).
+  const hasBg = !!bg && /^[0-9a-f]{6}$/i.test(bg);
+  const page = parsePageGeometry(sectPr, evenOdd) ?? (hasBg ? { widthPx: 816, heightPx: 1056, margin: { top: 96, right: 96, bottom: 96, left: 96 } } : undefined);
+  if (page) {
+    if (bg && /^[0-9a-f]{6}$/i.test(bg)) page.pageColor = bg.toUpperCase();
+    const mm = setting("w:mirrorMargins");
+    if (mm && (mm.getAttributeNS(W, "val") ?? mm.getAttribute("w:val") ?? "1") !== "0" && (mm.getAttribute("w:val") ?? "") !== "false") page.mirrorMargins = true;
+  }
+  // Note number formats: the final section's w:footnotePr / w:endnotePr, else settings.xml.
+  const noteFmt = (tag: string): string | undefined => {
+    const own = sectPr ? Array.from(sectPr.children).find((c) => c.tagName === tag) : undefined;
+    for (const pr of [own, setting(tag)]) {
+      const v = pr ? Array.from(pr.children).find((c) => c.tagName === "w:numFmt")?.getAttribute("w:val") : undefined;
+      if (v) return /^(decimal|lowerRoman|upperRoman|lowerLetter|upperLetter)$/.test(v) ? v : undefined;
+    }
+    return undefined;
+  };
+  const fnFmt = noteFmt("w:footnotePr"), enFmt = noteFmt("w:endnotePr");
   return {
     body: html || "<p><br></p>",
     header: renderRefPart(files, headerTarget),
@@ -2365,11 +2400,12 @@ export function docxToParts(bytes: Uint8Array, preunzipped?: Record<string, Uint
     sectionBands,
     notes: [...readNotes(files, "footnotes", "footnote"), ...readNotes(files, "endnotes", "endnote")],
     comments: threads,
-    page: parsePageGeometry(sectPr, evenOdd),
+    page,
+    noteFormats: fnFmt || enFmt ? { footnote: fnFmt, endnote: enFmt } : undefined,
     paragraphStyles: ps.paragraphStyles,
     characterStyles: ps.characterStyles,
     styleDefs: ps.styleDefs,
-    styleCss: pageCss + ps.css + num.css + headingNumberCss(STYLE_NUM, num.levels) + [...TBL_STYLES].filter(([, t]) => t.pCss).map(([id, t]) => `.docxedit-doc table[data-rdoc-tstyle="${cssAttrValue(id)}"] p{${t.pCss}}\n`).join(""),
+    styleCss: ps.css + num.css + headingNumberCss(STYLE_NUM, num.levels) + [...TBL_STYLES].filter(([, t]) => t.pCss).map(([id, t]) => `.docxedit-doc table[data-rdoc-tstyle="${cssAttrValue(id)}"] p{${t.pCss}}\n`).join(""),
     noteCss: ps.noteCss,
   };
 }
