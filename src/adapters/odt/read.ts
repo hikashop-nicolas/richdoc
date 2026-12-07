@@ -45,6 +45,25 @@ const signedPx = (v: string | null | undefined): number | undefined => {
   return px === undefined ? undefined : t.startsWith("-") ? -px : px;
 };
 
+/** Display-only text effects as CSS: letter spacing, shadow, outline, relief; double underline
+    is reported apart since it goes on the <u>. The style stash keeps them on save. */
+function textFx(tp: Element | undefined | null): { css: string[]; double: boolean } {
+  const css: string[] = [];
+  if (!tp) return { css, double: false };
+  const ls = tp.getAttribute("fo:letter-spacing");
+  const lsPx = ls && ls !== "normal" ? signedPx(ls) : undefined;
+  if (lsPx) css.push(`letter-spacing:${Math.round(lsPx * 10) / 10}px`);
+  const sh = (tp.getAttribute("fo:text-shadow") ?? "").trim();
+  // Offsets alone get a soft grey, as LibreOffice draws them.
+  if (sh && sh !== "none") css.push(`text-shadow:${sh.split(/\s+/).every((p) => /^-?[\d.]+[a-z]*$/i.test(p)) ? `${sh} rgba(0,0,0,.35)` : sh}`);
+  if (tp.getAttribute("style:text-outline") === "true") css.push("-webkit-text-stroke:0.6px currentColor", "-webkit-text-fill-color:transparent");
+  const relief = tp.getAttribute("style:font-relief");
+  if (relief === "embossed") css.push("text-shadow:-1px -1px 0 rgba(255,255,255,.8),1px 1px 0 rgba(0,0,0,.35)");
+  else if (relief === "engraved") css.push("text-shadow:1px 1px 0 rgba(255,255,255,.8),-1px -1px 0 rgba(0,0,0,.35)");
+  const double = tp.getAttribute("style:text-underline-type") === "double" || tp.getAttribute("style:text-underline-style") === "double";
+  return { css, double };
+}
+
 /** Paragraph properties beyond the basic model, as CSS: first-line indent, right indent, exact /
     at-least / leading line spacing and direction (start/end alignment follows the direction). */
 function paraExtraCss(pp: Element | undefined | null): { css: string[]; align?: string; rtl?: boolean } {
@@ -137,6 +156,8 @@ interface RCtx {
   controls?: Map<string, Element>; // form controls (office:forms) by id, for draw:control
   dataStyles?: Map<string, string>; // date/time data style name -> Word date pattern
   autoParas?: Set<string>; // automatic paragraph style names (not usable as a parent)
+  textFx?: Map<string, { css: string[]; double: boolean }>; // text style-name -> display-only effects
+  hyph?: (styleName: string) => string | null; // a paragraph style's hyphenation language, when it hyphenates
 }
 
 /** Date and time data styles as Word patterns (dd/MM/yyyy, HH:mm), by style name. */
@@ -551,10 +572,60 @@ function collectParaTextCss(doc: Document, faces: FontFaces): Map<string, string
     if (st.getAttribute("style:family") !== "paragraph") continue;
     const name = st.getAttribute("style:name");
     const tp = Array.from(st.children).find((c) => c.tagName === "style:text-properties");
-    const css = textPropsCss(tp, faces);
+    const css = [...textPropsCss(tp, faces), ...textFx(tp).css];
     if (name && css.length) map.set(name, css);
   }
   return map;
+}
+
+/** Text style-name -> its display-only effects, for the styles that have any. */
+function collectTextFx(doc: Document): Map<string, { css: string[]; double: boolean }> {
+  const map = new Map<string, { css: string[]; double: boolean }>();
+  for (const st of Array.from(doc.getElementsByTagName("style:style"))) {
+    if (st.getAttribute("style:family") !== "text") continue;
+    const fx = textFx(st.getElementsByTagName("style:text-properties")[0]);
+    if (fx.css.length || fx.double) map.set(st.getAttribute("style:name") ?? "", fx);
+  }
+  return map;
+}
+
+/** Whether a paragraph style hyphenates (fo:hyphenate through its parents and the default style),
+    and in which language: Chrome hyphenates only text that carries a lang. */
+function hyphenation(docs: (Document | undefined)[]): (styleName: string) => string | null {
+  type Own = { parent?: string; hyph?: boolean; lang?: string };
+  const own = new Map<string, Own>();
+  let def: Own = {};
+  const read = (st: Element): Own => {
+    const tp = Array.from(st.children).find((c) => c.tagName === "style:text-properties");
+    const h = tp?.getAttribute("fo:hyphenate");
+    const l = tp?.getAttribute("fo:language");
+    const c = tp?.getAttribute("fo:country");
+    return { parent: st.getAttribute("style:parent-style-name") ?? undefined, hyph: h ? h === "true" : undefined, lang: l && l !== "none" ? (c && c !== "none" ? `${l}-${c}` : l) : undefined };
+  };
+  for (const d of docs) {
+    if (!d) continue;
+    for (const st of Array.from(d.getElementsByTagName("style:style"))) if (st.getAttribute("style:family") === "paragraph") own.set(st.getAttribute("style:name") ?? "", read(st));
+    const ds = Array.from(d.getElementsByTagName("style:default-style")).find((x) => x.getAttribute("style:family") === "paragraph");
+    if (ds) def = read(ds);
+  }
+  if (!def.hyph && ![...own.values()].some((o) => o.hyph)) return () => null;
+  const memo = new Map<string, string | null>();
+  return (name) => {
+    if (memo.has(name)) return memo.get(name)!;
+    let hyph: boolean | undefined, lang: string | undefined;
+    const seen = new Set<string>();
+    for (let n: string | undefined = name; n && !seen.has(n); n = own.get(n)?.parent) {
+      seen.add(n);
+      const o = own.get(n);
+      hyph ??= o?.hyph;
+      lang ??= o?.lang;
+    }
+    hyph ??= def.hyph;
+    lang ??= def.lang;
+    const out = hyph ? lang ?? "en" : null;
+    memo.set(name, out);
+    return out;
+  };
 }
 
 /** True when any style sets an East Asian font or size, so East Asian runs need their own span. */
@@ -799,6 +870,9 @@ function readOdtStyles(stylesXml: Uint8Array | undefined, faces: FontFaces = new
     const font = westernFont(tp, faces);
     if (font) out["font-family"] = `'${font.replace(/'/g, "")}'`;
     if (!own) {
+      // Display-only effects (letter spacing, shadow, outline, relief): not editable style props.
+      for (const d of textFx(tp).css) out[d.slice(0, d.indexOf(":"))] = d.slice(d.indexOf(":") + 1);
+      if (tp?.getAttribute("fo:hyphenate") === "true") out["hyphens"] = "auto";
       // East Asian font/size, read by the East Asian script spans (not an editable style prop).
       const ef = asianFont(tp, faces);
       if (ef) out["--rdoc-ea-font"] = eaFontCss(ef);
@@ -978,7 +1052,10 @@ function inlineToHtml(el: Element, ctx: RCtx): string {
         let inner = wrapFmt(inlineToHtml(child, ctx), f);
         // Unmodeled style content (letter spacing, asian fonts, ...) rides along for merge-back.
         const rstash = ctx.textStash.get(sn);
-        if (rstash && inner) inner = `<span data-odt-rpr="${escapeAttr(rstash)}">${inner}</span>`;
+        const fx = ctx.textFx?.get(sn);
+        if (fx?.double && f.u) inner = inner.replace(/^((?:<(?:strong|em)>)*)<u>/, '$1<u style="text-decoration-style:double">');
+        const fxCss = fx?.css.length ? ` style="${escapeAttr(fx.css.join(";"))}"` : "";
+        if (rstash && inner) inner = `<span data-odt-rpr="${escapeAttr(rstash)}"${fxCss}>${inner}</span>`;
         // A named character style behind the span (direct, or the parent of an automatic style).
         const eff = ctx.namedCharStyles.has(sn) ? sn : ctx.namedCharStyles.has(ctx.textAutoParent.get(sn) ?? "") ? ctx.textAutoParent.get(sn)! : "";
         if (eff) inner = `<span data-rdoc-cstyle="${escapeAttr(eff)}">${inner}</span>`;
@@ -1266,7 +1343,11 @@ function blockToHtml(el: Element, ctx: RCtx): string {
     const pf = ctx.paras.get(el.getAttribute("text:style-name") ?? "");
     // The paragraph style's own run font/size (the writer ignores these; the style stash keeps them).
     const css: string[] = [...(ctx.paraText.get(el.getAttribute("text:style-name") ?? "") ?? [])];
-    if (!pf) return css.length ? ` style="${escapeAttr(css.join(";"))}"` : "";
+    // Hyphenation needs the text's language; shown only, the styles keep it.
+    const lang = ctx.hyph?.(el.getAttribute("text:style-name") ?? "Standard");
+    if (lang) css.push("hyphens:auto");
+    const langAttr = lang ? ` lang="${escapeAttr(lang)}"` : "";
+    if (!pf) return (css.length ? ` style="${escapeAttr(css.join(";"))}"` : "") + langAttr;
     if (pf.align && (pf.align !== "left" || pf.extra?.includes("direction:rtl"))) css.push(`text-align:${pf.align}`);
     if (pf.indentPx) css.push(`margin-left:${pf.indentPx}px`);
     if (pf.lineHeight) css.push(`line-height:${pf.lineHeight}`);
@@ -1275,7 +1356,7 @@ function blockToHtml(el: Element, ctx: RCtx): string {
     if (pf.shading) css.push(`background-color:${pf.shading}`);
     if (pf.border) css.push(pf.border);
     if (pf.extra) css.push(pf.extra);
-    return css.length ? ` style="${escapeAttr(css.join(";"))}"` : "";
+    return (css.length ? ` style="${escapeAttr(css.join(";"))}"` : "") + langAttr;
   };
   // The named paragraph style behind this block: a direct reference, or the parent of an
   // automatic style. Recorded as data-rdoc-style so it round-trips and drives the style CSS.
@@ -1402,7 +1483,7 @@ function collectMasterBands(files: Record<string, Uint8Array>): Map<string, { he
   if (!raw) return out;
   const doc = new DOMParser().parseFromString(strFromU8(raw), "application/xml");
   const faces = collectFontFaces(doc);
-  const ctx: RCtx = { files, styles: collectTextStyles(doc, faces), paras: collectParaStyles(doc), cellStyles: collectCellStyles(doc), tableMargins: collectTableMargins(doc), listStyles: collectListStyles(doc), listSpecs: collectListSpecs(doc), namedStyles: new Set(), autoParent: new Map(), namedCharStyles: new Set(), textAutoParent: new Map(), threads: [], rangedNames: new Set(), openComment: new Set(), changes: new Map(), openIns: new Set(), graphicStyles: collectGraphicStyles(doc, lenToPx), paraBreaks: collectParaBreaks(doc), listStarts: collectListStarts(doc), listRun: { last: 0 }, tabStops: collectTabStops(doc, lenToPx), textStash: collectStyleStashes(doc, "text"), paraStash: collectStyleStashes(doc, "paragraph"), masterGeoms: collectMasterGeoms(files["styles.xml"], lenToPx), paraText: collectParaTextCss(doc, faces), eaSplit: hasAsianProps(raw), script: { script: "l" }, shapes: collectShapeStyles([doc], lenToPx), dataStyles: collectDataStyles([doc]), autoParas: collectAutoNames(doc, "paragraph") };
+  const ctx: RCtx = { files, styles: collectTextStyles(doc, faces), paras: collectParaStyles(doc), cellStyles: collectCellStyles(doc), tableMargins: collectTableMargins(doc), listStyles: collectListStyles(doc), listSpecs: collectListSpecs(doc), namedStyles: new Set(), autoParent: new Map(), namedCharStyles: new Set(), textAutoParent: new Map(), threads: [], rangedNames: new Set(), openComment: new Set(), changes: new Map(), openIns: new Set(), graphicStyles: collectGraphicStyles(doc, lenToPx), paraBreaks: collectParaBreaks(doc), listStarts: collectListStarts(doc), listRun: { last: 0 }, tabStops: collectTabStops(doc, lenToPx), textStash: collectStyleStashes(doc, "text"), paraStash: collectStyleStashes(doc, "paragraph"), masterGeoms: collectMasterGeoms(files["styles.xml"], lenToPx), paraText: collectParaTextCss(doc, faces), eaSplit: hasAsianProps(raw), script: { script: "l" }, shapes: collectShapeStyles([doc], lenToPx), dataStyles: collectDataStyles([doc]), autoParas: collectAutoNames(doc, "paragraph"), textFx: collectTextFx(doc), hyph: hyphenation([doc]) };
   const render = (master: Element, tag: string): string => {
     const el = master.getElementsByTagName(tag)[0];
     if (!el) return "";
@@ -1511,7 +1592,7 @@ export function odtToParts(bytes: Uint8Array, preunzipped?: Record<string, Uint8
     for (const [k, v] of collectListStarts(sdoc)) if (!listStarts.has(k)) listStarts.set(k, v);
     for (const [k, v] of collectTabStops(sdoc, lenToPx)) if (!tabStops.has(k)) tabStops.set(k, v);
   }
-  const ctx: RCtx = { files, styles: collectTextStyles(doc, fontFaces), paras: collectParaStyles(doc), cellStyles: collectCellStyles(doc), tableMargins: collectTableMargins(doc), listStyles: collectListStyles(doc), listSpecs: collectListSpecs(doc), namedStyles: ps.namedPara, autoParent: collectAutoParents(doc, "paragraph"), namedCharStyles: ps.namedChar, textAutoParent: collectAutoParents(doc, "text"), threads: [], rangedNames, openComment: new Set(), changes: readChanges(body), openIns: new Set(), graphicStyles, paraBreaks, listStarts, listRun: { last: 0 }, tabStops, textStash: collectStyleStashes(doc, "text"), paraStash: collectStyleStashes(doc, "paragraph"), masterGeoms: collectMasterGeoms(files["styles.xml"], lenToPx), masterBands, notes: [], paraText: collectParaTextCss(doc, fontFaces), eaSplit: hasAsianProps(files["styles.xml"], content), script: { script: "l" }, shapes: collectShapeStyles([doc, stylesDoc], lenToPx), dataStyles: collectDataStyles([doc, stylesDoc]), autoParas: collectAutoNames(doc, "paragraph") };
+  const ctx: RCtx = { files, styles: collectTextStyles(doc, fontFaces), paras: collectParaStyles(doc), cellStyles: collectCellStyles(doc), tableMargins: collectTableMargins(doc), listStyles: collectListStyles(doc), listSpecs: collectListSpecs(doc), namedStyles: ps.namedPara, autoParent: collectAutoParents(doc, "paragraph"), namedCharStyles: ps.namedChar, textAutoParent: collectAutoParents(doc, "text"), threads: [], rangedNames, openComment: new Set(), changes: readChanges(body), openIns: new Set(), graphicStyles, paraBreaks, listStarts, listRun: { last: 0 }, tabStops, textStash: collectStyleStashes(doc, "text"), paraStash: collectStyleStashes(doc, "paragraph"), masterGeoms: collectMasterGeoms(files["styles.xml"], lenToPx), masterBands, notes: [], paraText: collectParaTextCss(doc, fontFaces), eaSplit: hasAsianProps(files["styles.xml"], content), script: { script: "l" }, shapes: collectShapeStyles([doc, stylesDoc], lenToPx), dataStyles: collectDataStyles([doc, stylesDoc]), autoParas: collectAutoNames(doc, "paragraph"), textFx: collectTextFx(doc), hyph: hyphenation([stylesDoc, doc]) };
   ctx.controls = formControls(body);
   let html = "";
   for (const block of Array.from(body.children)) {

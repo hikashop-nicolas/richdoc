@@ -196,3 +196,25 @@ describe("odt picture crop", () => {
     expect(st).toContain('draw:luminance="10%"');
   });
 });
+
+describe("odt text effects", () => {
+  const auto =
+    '<style:style style:name="T1" style:family="text"><style:text-properties fo:letter-spacing="0.1cm" style:text-underline-style="solid" style:text-underline-type="double" fo:text-shadow="1pt 1pt"/></style:style>' +
+    '<style:style style:name="P1" style:family="paragraph"><style:text-properties fo:hyphenate="true" fo:language="de" fo:country="DE"/></style:style>';
+  const src = odt('<text:p text:style-name="P1">Silbentrennung <text:span text:style-name="T1">gesperrt</text:span></text:p>', auto);
+
+  it("shows letter spacing, double underline, shadow and hyphenation", () => {
+    const html = odtToHtml(src);
+    expect(html).toMatch(/<p style="[^"]*hyphens:auto[^"]*" lang="de-DE"/);
+    expect(html).toMatch(/<span data-odt-rpr="[^"]*" style="letter-spacing:3\.8px;text-shadow:1pt 1pt rgba\(0,0,0,\.35\)"><u style="text-decoration-style:double">gesperrt<\/u><\/span>/);
+  });
+
+  it("keeps them on save", () => {
+    const xml = save(odtToHtml(src).replace("Silbentrennung", "Trennung"), src);
+    const name = xml.match(/<text:span text:style-name="([^"]+)">gesperrt/)?.[1] ?? "";
+    const st = xml.match(new RegExp(`<style:style style:name="${name}"[^]*?</style:style>`))?.[0] ?? "";
+    expect(st).toContain('fo:letter-spacing="0.1cm"');
+    expect(st).toContain('style:text-underline-type="double"');
+    expect(st).toContain('fo:text-shadow="1pt 1pt"');
+  });
+});
