@@ -435,7 +435,29 @@ export function setupToolbar(deps: ToolbarDeps) {
   };
   const smallCapsBtn = btn("Aᴀ", t("smallCaps"), () => toggleCaps("fontVariant", "small-caps", "normal"), "docxedit-tb-caps");
   const allCapsBtn = btn("AA", t("allCaps"), () => toggleCaps("textTransform", "uppercase", "none"), "docxedit-tb-caps");
-  const clearBtn = iconBtn(clearFormatIcon, t("clearFormatting"), () => { beginFormatChange(); exec("removeFormat"); exec("unlink"); });
+  // Clear formatting keeps links. Character only (Ctrl+Space), or all: the paragraphs go back to Normal too.
+  const clearCharFormatting = () => {
+    beginFormatChange();
+    exec("removeFormat");
+    const sel = window.getSelection();
+    const range = sel && sel.rangeCount ? sel.getRangeAt(0) : null;
+    if (!range) return;
+    for (const s of Array.from(getActiveEl().querySelectorAll<HTMLElement>("[data-rdoc-cstyle]"))) if (range.intersectsNode(s)) s.removeAttribute("data-rdoc-cstyle");
+    mark();
+  };
+  const clearAllFormatting = () => {
+    clearCharFormatting();
+    const blocks = selectedBlocks();
+    if (blocks.some((b) => /^(H[1-6]|BLOCKQUOTE|PRE)$/.test(b.tagName))) document.execCommand("formatBlock", false, "P");
+    for (const b of selectedBlocks()) {
+      b.removeAttribute("data-rdoc-style");
+      for (const p of ["text-align", "margin-left", "margin-right", "margin-top", "margin-bottom", "text-indent", "line-height", "background-color", "border-top", "border-right", "border-bottom", "border-left", "padding"]) b.style.removeProperty(p);
+      if (!b.getAttribute("style")) b.removeAttribute("style");
+    }
+    mark();
+    syncToolbarState();
+  };
+  const clearBtn = iconBtn(clearFormatIcon, t("clearFormatting"), clearAllFormatting);
   const alignLeftBtn = caps.alignment ? iconBtn(alignIcon([[2, 12], [2, 8], [2, 11]]), withSc(t("alignLeft"), "L"), () => exec("justifyLeft")) : null;
   const alignCenterBtn = caps.alignment ? iconBtn(alignIcon([[2, 12], [4, 8], [3, 10]]), withSc(t("alignCenter"), "E"), () => exec("justifyCenter")) : null;
   const alignRightBtn = caps.alignment ? iconBtn(alignIcon([[2, 12], [6, 8], [3, 11]]), withSc(t("alignRight"), "R"), () => exec("justifyRight")) : null;
@@ -1483,7 +1505,7 @@ export function setupToolbar(deps: ToolbarDeps) {
   const floatBar = setupFloatBar({ wrap, regions, inEditingHost, getActiveEl, beginFormatChange, exec, queryState, withSc, vertical });
   // On touch, the selection gets its own bar; "more" opens the formatting controls.
   // Deferred: the tap that asked for it still has to reach the document click handler, which would close it.
-  const touchBar = setupTouchBar({ wrap, inEditingHost, getActiveEl, beginFormatChange, exec, queryState, insertLink, openMore: () => setTimeout(() => {
+  const touchBar = setupTouchBar({ wrap, inEditingHost, getActiveEl, beginFormatChange, exec, queryState, insertLink, clearFormatting: clearAllFormatting, openMore: () => setTimeout(() => {
     if (overflow.contains(styleGroup.slot) || overflow.contains(boldBtn)) { overflow.style.top = `${toolbar.offsetHeight}px`; overflow.hidden = false; }
     if (styleGroup.slot.contains(styleGroup.btn)) { if (styleGroup.menu.hidden) styleGroup.btn.click(); styleGroup.menu.querySelector<HTMLElement>("button")?.focus(); }
     else boldBtn.focus();

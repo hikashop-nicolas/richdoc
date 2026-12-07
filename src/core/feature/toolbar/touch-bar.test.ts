@@ -88,7 +88,7 @@ describe("touch selection bar", () => {
       m.btn("Bold").click();
       m.btn("Clear formatting").click();
     } finally { document.execCommand = ex; }
-    expect(calls).toEqual(["bold", "removeFormat", "unlink"]);
+    expect(calls).toEqual(["bold", "removeFormat"]); // clearing keeps links
     vi.useRealTimers();
     const xml = strFromU8(unzipSync(await m.ed.getBytes())["word/document.xml"]!);
     expect(xml).toMatch(/<w:b\/>[\s\S]*hello/);

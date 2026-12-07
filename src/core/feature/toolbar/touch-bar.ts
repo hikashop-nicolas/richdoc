@@ -14,6 +14,8 @@ export interface TouchBarDeps {
   exec: (cmd: string, val?: string) => void;
   queryState: (cmd: string) => boolean;
   insertLink: () => void;
+  /** Clear the selection's formatting (links stay). */
+  clearFormatting: () => void;
   /** Open the full character formatting controls. */
   openMore: () => void;
   /** Force touch mode (tests); else from the pointer media query. */
@@ -29,7 +31,7 @@ const ICONS = {
 };
 
 export function setupTouchBar(deps: TouchBarDeps) {
-  const { wrap, inEditingHost, getActiveEl, beginFormatChange, exec, queryState, insertLink, openMore } = deps;
+  const { wrap, inEditingHost, getActiveEl, beginFormatChange, exec, queryState, insertLink, clearFormatting, openMore } = deps;
   const coarse = deps.coarse ?? (typeof window.matchMedia === "function" && window.matchMedia("(pointer: coarse)").matches);
   const bar = document.createElement("div");
   bar.className = "docxedit-imgbar docxedit-touchbar";
@@ -59,7 +61,7 @@ export function setupTouchBar(deps: TouchBarDeps) {
   for (const b of [bold, italic, underline]) b.setAttribute("aria-pressed", "false");
   const colorBtn = btn(`${ICONS.color}<span class="rdoc-colorbar"></span>`, t("textColor"), undefined, "rdoc-color-btn");
   const link = btn(linkIcon, t("linkAria"), () => { hide(); insertLink(); });
-  const clear = btn(ICONS.clear, t("clearFormatting"), () => { beginFormatChange(); exec("removeFormat"); exec("unlink"); });
+  const clear = btn(ICONS.clear, t("clearFormatting"), clearFormatting);
   const more = btn(ICONS.more, t("moreFormatting"), () => { hide(); openMore(); });
   bar.append(bold, italic, underline, colorBtn, link, clear, more);
   wrap.appendChild(bar);
