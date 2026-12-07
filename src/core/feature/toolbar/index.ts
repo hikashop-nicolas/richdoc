@@ -4,6 +4,7 @@
 // sync, then lays the row out with progressive grouping + an overflow popover. Named styles,
 // the floating bar, the keyboard shortcuts and the icons each live in a sibling module.
 import { t } from "../../i18n";
+import { fieldLang } from "../../fieldfmt";
 import { makeDialogAccessible } from "../dialog-a11y";
 import { firstFontFamily, fontSizeToHalfPt } from "../../util";
 import { setupTrackChanges } from "../track-changes";
@@ -352,7 +353,7 @@ export function setupToolbar(deps: ToolbarDeps) {
     const sel = window.getSelection();
     if (!sel || !sel.rangeCount || sel.isCollapsed) return;
     const id = allocId();
-    const author = options.author || "Author";
+    const author = options.author || t("defaultAuthor");
     const date = options.now || new Date().toISOString();
     const paraId = freshParaId();
     const { start, end, ref } = adapter.newCommentMarkers({ id, author, date, text, paraId });
@@ -1479,8 +1480,8 @@ export function setupToolbar(deps: ToolbarDeps) {
     { label: t("fieldPageNumber"), fn: () => insertField("PAGE") },
     { label: t("fieldPageCount"), fn: () => insertField("NUMPAGES") },
     { label: t("fieldPageXofY"), fn: insertPageXofY },
-    { label: t("fieldDate"), fn: () => insertInfoField("DATE", fieldNow().toLocaleDateString()) },
-    { label: t("fieldTime"), fn: () => insertInfoField("TIME", fieldNow().toLocaleTimeString()) },
+    { label: t("fieldDate"), fn: () => insertInfoField("DATE", fieldNow().toLocaleDateString(fieldLang(parts.lang))) },
+    { label: t("fieldTime"), fn: () => insertInfoField("TIME", fieldNow().toLocaleTimeString(fieldLang(parts.lang))) },
     { label: t("fieldAuthor"), fn: () => insertInfoField("AUTHOR", options.author || t("fieldAuthor")) },
     { label: t("fieldFileName"), fn: () => insertInfoField("FILENAME", options.fileName || t("fieldFileName")) },
     { label: t("fieldToc"), fn: insertTOC },
@@ -1952,8 +1953,8 @@ export function setupToolbar(deps: ToolbarDeps) {
         [fieldIcon, t("fieldPageNumber"), () => insertField("PAGE")],
         [fieldIcon, t("fieldPageCount"), () => insertField("NUMPAGES")],
         [fieldIcon, t("fieldPageXofY"), insertPageXofY],
-        [fieldIcon, t("fieldDate"), () => insertInfoField("DATE", fieldNow().toLocaleDateString())],
-        [fieldIcon, t("fieldTime"), () => insertInfoField("TIME", fieldNow().toLocaleTimeString())],
+        [fieldIcon, t("fieldDate"), () => insertInfoField("DATE", fieldNow().toLocaleDateString(fieldLang(parts.lang)))],
+        [fieldIcon, t("fieldTime"), () => insertInfoField("TIME", fieldNow().toLocaleTimeString(fieldLang(parts.lang)))],
         [fieldIcon, t("fieldAuthor"), () => insertInfoField("AUTHOR", options.author || t("fieldAuthor"))],
         [fieldIcon, t("fieldFileName"), () => insertInfoField("FILENAME", options.fileName || t("fieldFileName"))],
         updateAllFields && [fieldIcon, t("fieldUpdateAll"), updateAllFields],

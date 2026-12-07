@@ -26,7 +26,7 @@ export function setupTrackChanges(deps: TrackChangesDeps) {
 
   // --- Suggestion mode (track changes) ---------------------------------------
   let suggesting = false;
-  const sugAuthor = () => options.author || "Author";
+  const sugAuthor = () => options.author || t("defaultAuthor");
   const sugDate = () => options.now || new Date().toISOString();
   const blockOf = (n: Node | null): HTMLElement | null => {
     const start = n && (n.nodeType === 3 ? n.parentElement : (n as Element));

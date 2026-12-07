@@ -2,7 +2,7 @@
 // name, table of contents) shows a small bar to update it, change its format, turn it into
 // plain text or delete it. The format is kept as Word's switch in data-field-fmt.
 import { t } from "../i18n";
-import { DATE_PATTERNS, NUM_FORMATS, TIME_PATTERNS, applyCase, dateSwitch, datePatternOf, fileNameValue, formatDateTime, numFmtOf, numSwitch } from "../fieldfmt";
+import { DATE_PATTERNS, NUM_FORMATS, TIME_PATTERNS, applyCase, dateSwitch, datePatternOf, fieldLang, fileNameValue, formatDateTime, numFmtOf, numSwitch } from "../fieldfmt";
 import { formatPageNumber } from "../util";
 import { setupPopovers } from "./popover";
 import { setTocOptions, tocOptions } from "../toc";
@@ -14,6 +14,7 @@ export interface FieldBarDeps {
   mark: () => void;
   now: () => Date;
   author: () => string;
+  lang?: () => string | undefined; // the document's language, for date names
   fileName: () => string;
   /** Lay the pages out again (a TOC or page number recomputes then). */
   reflow: () => void;
@@ -46,6 +47,7 @@ export function withFormat(sw: string, next: string): string {
 
 export function setupFieldBar(deps: FieldBarDeps) {
   const { wrap, inDoc, mark, now, author, fileName, reflow } = deps;
+  const lang = () => fieldLang(deps.lang?.());
   let field: HTMLElement | null = null;
   const bar = document.createElement("div");
   bar.className = "docxedit-imgbar docxedit-shapebar rdoc-docfieldbar";
@@ -86,8 +88,8 @@ export function setupFieldBar(deps: FieldBarDeps) {
   const valueOf = (el: HTMLElement): string | null => {
     // A field kept as read takes its switches from its own instruction.
     const k = kind(el), sw = el.getAttribute("data-field-fmt") ?? el.getAttribute("data-field-instr")?.trim().replace(/^\S+\s*/, "") ?? null, pat = datePatternOf(sw);
-    if (k === "DATE") return pat ? formatDateTime(now(), pat) : now().toLocaleDateString();
-    if (k === "TIME") return pat ? formatDateTime(now(), pat) : now().toLocaleTimeString();
+    if (k === "DATE") return pat ? formatDateTime(now(), pat, lang()) : now().toLocaleDateString(lang());
+    if (k === "TIME") return pat ? formatDateTime(now(), pat, lang()) : now().toLocaleTimeString(lang());
     if (k === "AUTHOR") return author() ? applyCase(author(), sw) : el.textContent;
     if (k === "FILENAME") return fileName() ? applyCase(fileNameValue(fileName(), sw, el.textContent ?? ""), sw) : el.textContent;
     return null; // page numbers and the TOC are recomputed by the layout
@@ -110,7 +112,7 @@ export function setupFieldBar(deps: FieldBarDeps) {
     if (k === "DATE" || k === "TIME") {
       const cur = datePatternOf(sw);
       opts.push({ label: t("docFieldDefault"), sw: "", on: !cur });
-      for (const p of k === "DATE" ? DATE_PATTERNS : TIME_PATTERNS) opts.push({ label: formatDateTime(now(), p), sw: dateSwitch(p), on: cur === p });
+      for (const p of k === "DATE" ? DATE_PATTERNS : TIME_PATTERNS) opts.push({ label: formatDateTime(now(), p, lang()), sw: dateSwitch(p), on: cur === p });
     } else {
       const cur = numFmtOf(sw);
       opts.push({ label: t("docFieldDefault"), sw: "", on: !cur });

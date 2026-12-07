@@ -33,6 +33,7 @@ const LOADERS: Record<string, () => Promise<{ default: Dict }>> = {
 const loaded: Record<string, Dict> = { en };
 let active: Dict = en;
 let activeCode = "en";
+let activeTag = "en"; // the tag the host asked for, region included
 
 /** The locale codes this build can serve (English plus every lazy-loadable language). */
 export function availableLocales(): string[] {
@@ -57,6 +58,7 @@ export function detectLocale(): string {
 /** Force a locale (host escape hatch). Loads the language chunk if needed; unknown codes and
     failed loads fall back to English. Resolves once the active dict is in place. */
 export async function setLocale(code: string): Promise<void> {
+  activeTag = code;
   await applyLocale(code);
   setFontLocale(activeCode); // the font picker and its dialogs follow
 }
@@ -79,6 +81,18 @@ async function applyLocale(code: string): Promise<void> {
   }
   active = loaded[base]!;
   activeCode = base;
+}
+
+/** The ruler unit for the active locale: inches where the region measures in inches (US, LR,
+    MM), from the tag set or else the browser's first tag of the same language; cm otherwise. */
+export function rulerUnit(): "cm" | "in" {
+  const region = (tag: string) => tag.split(/[-_]/).slice(1).find((p) => /^[A-Za-z]{2}$/.test(p))?.toUpperCase();
+  let r = activeTag.toLowerCase().split("-")[0] === activeCode ? region(activeTag) : undefined;
+  if (!r) {
+    const prefs = (typeof navigator !== "undefined" && navigator.languages) || [];
+    r = prefs.filter((p) => p.toLowerCase().split("-")[0] === activeCode).map(region).find(Boolean);
+  }
+  return r === "US" || r === "LR" || r === "MM" ? "in" : "cm";
 }
 
 /** Detect the browser locale and load it. Hosts call this once at startup, before mounting. */

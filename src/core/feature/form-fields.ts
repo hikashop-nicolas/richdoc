@@ -2,6 +2,7 @@
 // tapped, a dropdown or date opens a small list or picker, a text field is typed into. A small
 // bar on the selected field opens its properties (name, options, default, checked state).
 import { t } from "../i18n";
+import { dateName, fieldLang } from "../fieldfmt";
 import { setupPopovers } from "./popover";
 
 export type FieldKind = "checkbox" | "dropdown" | "combo" | "text" | "date";
@@ -113,24 +114,27 @@ export function newFieldEl(kind: FieldKind): HTMLElement {
   return tmp.firstElementChild as HTMLElement;
 }
 
-const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
-/** An ISO date (yyyy-mm-dd) shown in a Word date pattern (d, dd, ddd, dddd, M, MM, MMM, MMMM, yy, yyyy). */
-export function formatDate(iso: string, pattern: string): string {
+/** An ISO date (yyyy-mm-dd) shown in a Word date pattern (d, dd, ddd, dddd, M, MM, MMM, MMMM, yy, yyyy),
+ *  month and day names in lang. */
+export function formatDate(iso: string, pattern: string, lang = "en"): string {
   const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(iso);
   if (!m) return iso;
   const y = Number(m[1]), mo = Number(m[2]), d = Number(m[3]);
-  const day = new Date(Date.UTC(y, mo - 1, d)).toLocaleDateString("en-US", { weekday: "long", timeZone: "UTC" });
+  const date = new Date(y, mo - 1, d);
+  date.setFullYear(y); // years below 100
+  const pat = pattern || "yyyy-MM-dd";
+  const withDay = /(^|[^d])d{1,2}(?!d)/.test(pat);
   const pad = (v: number) => String(v).padStart(2, "0");
-  return (pattern || "yyyy-MM-dd").replace(/yyyy|yy|MMMM|MMM|MM|M|dddd|ddd|dd|d/g, (tok) => {
+  return pat.replace(/yyyy|yy|MMMM|MMM|MM|M|dddd|ddd|dd|d/g, (tok) => {
     switch (tok) {
       case "yyyy": return String(y);
       case "yy": return pad(y % 100);
-      case "MMMM": return MONTHS[mo - 1]!;
-      case "MMM": return MONTHS[mo - 1]!.slice(0, 3);
+      case "MMMM":
+      case "MMM": return dateName(date, tok, lang, withDay);
       case "MM": return pad(mo);
       case "M": return String(mo);
-      case "dddd": return day;
-      case "ddd": return day.slice(0, 3);
+      case "dddd":
+      case "ddd": return dateName(date, tok, lang);
       case "dd": return pad(d);
       default: return String(d);
     }
@@ -142,6 +146,7 @@ export interface FormFieldDeps {
   regions: HTMLElement[];
   mark: () => void;
   getActiveEl: () => HTMLElement;
+  lang?: () => string | undefined; // the document's language, for date names
 }
 
 const ICON = {
@@ -154,6 +159,7 @@ const ICON = {
 
 export function setupFormFields(deps: FormFieldDeps) {
   const { wrap, regions, mark, getActiveEl } = deps;
+  const lang = () => fieldLang(deps.lang?.());
   const inDoc = (n: Node | null) => !!n && regions.some((r) => r.contains(n));
   let field: HTMLElement | null = null;
 
@@ -234,7 +240,7 @@ export function setupFormFields(deps: FormFieldDeps) {
   dateIn.addEventListener("change", () => {
     if (!field || !dateIn.value) return;
     const f = fieldOf(field);
-    setField(field, { date: dateIn.value, value: formatDate(dateIn.value, f.format) });
+    setField(field, { date: dateIn.value, value: formatDate(dateIn.value, f.format, lang()) });
     changed(field, "value");
     pops.close();
     place();
@@ -300,7 +306,7 @@ export function setupFormFields(deps: FormFieldDeps) {
     if (f.kind === "checkbox") patch.def = chkIn.checked ? "1" : "";
     if (f.kind === "date") {
       patch.format = fmtIn.value.trim();
-      if (f.date) patch.value = formatDate(f.date, patch.format);
+      if (f.date) patch.value = formatDate(f.date, patch.format, lang());
     }
     setField(field, patch);
     changed(field, "props");
