@@ -449,9 +449,13 @@ export function setupPageView(deps: PageViewDeps) {
   // The unscaled x where a segment of width segW (decimal point at `dec`) must start to satisfy a stop.
   const alignStart = (val: string, pos: number, segW: number, dec: number): number =>
     val === "right" ? pos - segW : val === "center" ? pos - segW / 2 : val === "decimal" ? pos - dec : pos;
+  // What each paragraph looked like when its tabs were last laid out: an unchanged one is skipped,
+  // since laying out one tab paragraph costs a document layout (thousands in a long TOC).
+  const tabsLaid = new WeakMap<HTMLElement, string>();
   const layoutTabs = () => {
     const z = effectiveZoom();
     if (!(z > 0)) return;
+    const env = `${z}|${page.style.cssText}`;
     // Paragraphs with their own tab stops, plus styled paragraphs whose named style defines them
     // (a style's stops ride a --rdoc-tabstops custom property that the injected style CSS sets).
     const targets = new Map<HTMLElement, string>();
@@ -461,9 +465,12 @@ export function setupPageView(deps: PageViewDeps) {
       const cv = getComputedStyle(b).getPropertyValue("--rdoc-tabstops").trim();
       if (cv) targets.set(b, cv);
     }
+    const widths = new Map([...targets.keys()].map((b) => [b, b.offsetWidth])); // all reads before any write
     for (const [block, raw] of targets) {
       const tabs = Array.from(block.querySelectorAll<HTMLElement>(".docx-tab"));
       if (!tabs.length) continue;
+      const sig = `${env}|${widths.get(block)}|${raw}|${block.outerHTML}`;
+      if (tabsLaid.get(block) === sig) continue;
       // The tab stops run along the paragraph's inline axis: x in horizontal text, y (top-down) in
       // vertical (tategaki) text, where an inline-block's advance is its height, not its width.
       const vert = getComputedStyle(block).writingMode.startsWith("vertical");
@@ -516,6 +523,7 @@ export function setupPageView(deps: PageViewDeps) {
         tab.classList.toggle("docx-tab-leader", !!leader && !vert);
         tab.classList.toggle("docx-tab-leader-v", !!leader && vert);
       }
+      tabsLaid.set(block, `${env}|${widths.get(block)}|${raw}|${block.outerHTML}`);
     }
   };
 
