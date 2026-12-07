@@ -97,6 +97,13 @@ describe("paginate block splits", () => {
     expect(r.splits.map((s) => s.spacer)).toEqual([20, 20]);
     expect(r.cardCount).toBe(3);
   });
+  it("runs a flow-over block taller than a page on from where it starts", () => {
+    const r = paginate([30, 150, 20], { pageStep: 120, contentHeight: 100, splitAt: () => null, flowOver: new Set([1]) });
+    expect(r.spacerBefore.has(1)).toBe(false);
+    expect(r.pageOfBlock).toEqual([0, 0, 1]);
+    expect(r.spacerBefore.get(2)).toBe(20); // its 80px spill sits below page 1's top, past the 20px gap
+    expect(r.cardCount).toBe(2);
+  });
   it("moves the block whole when it cannot break", () => {
     const r = paginate([60, 80], { pageStep: 100, contentHeight: 100, splitAt: () => null });
     expect(r.splits).toEqual([]);

@@ -1769,6 +1769,9 @@ export function createRichEditor(container: HTMLElement, adapter: Adapter, optio
     }
     const forceBreakBefore = forceBreaksOf(kids);
     const keepWithNext = keepSet(kids);
+    // A table still taller than a page is one row Word would split: it runs on from where it starts.
+    const flowOver = new Set<number>();
+    kids.forEach((k, i) => { if (k.tagName === "TABLE" && heights[i]! > contentHeight + 2) flowOver.add(i); });
 
     // Footnotes: measure each referenced footnote body at content width, then reserve that space at
     // the bottom of the page its reference lands on (paginate accounts for it). Endnotes go to the
@@ -1783,8 +1786,8 @@ export function createRichEditor(container: HTMLElement, adapter: Adapter, optio
     const zoomNow = page.offsetWidth ? page.getBoundingClientRect().width / page.offsetWidth : 1;
     const splitter = createSplitter(kids, zoomNow || 1);
     const splitAt = splitter.splitAt;
-    let reserve = footRefs.length ? reserveFor(paginate(heights, { pageStep, contentHeight, keepWithNext, splitAt }, forceBreakBefore).pageOfBlock) : [];
-    const { spacerBefore, cardCount, pageOfBlock, splits, usedOfPage, pageStart } = paginate(heights, { pageStep, contentHeight, keepWithNext, splitAt, reserveOf: (p) => reserve[p] || 0 }, forceBreakBefore);
+    let reserve = footRefs.length ? reserveFor(paginate(heights, { pageStep, contentHeight, keepWithNext, splitAt, flowOver }, forceBreakBefore).pageOfBlock) : [];
+    const { spacerBefore, cardCount, pageOfBlock, splits, usedOfPage, pageStart } = paginate(heights, { pageStep, contentHeight, keepWithNext, splitAt, flowOver, reserveOf: (p) => reserve[p] || 0 }, forceBreakBefore);
     reserve = footRefs.length ? reserveFor(pageOfBlock) : [];
     // Page vertical alignment (centre / bottom): each page's content moves down by its share of
     // the room left, through the spacer that starts the page ("both" stays top in the preview).
