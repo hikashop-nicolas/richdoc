@@ -2,6 +2,7 @@ import { beforeAll, describe, expect, it } from "vitest";
 import { strFromU8, strToU8, unzipSync, zipSync } from "fflate";
 import { createDocxAdapter, createDocxEditor } from "../../adapters/docx/index";
 import { createOdtEditor } from "../../adapters/odt/index";
+import { createDocAdapter, createDocEditor, htmlToDoc } from "../../adapters/doc/index";
 import type { RichDoc } from "../types";
 
 beforeAll(() => {
@@ -69,6 +70,39 @@ describe("shape options", () => {
     expect(box.style.transform).toContain("rotate(30deg)");
     expect(box.style.borderTopStyle || box.style.borderStyle).toBe("dashed");
     expect(box.style.backgroundColor).toMatch(/rgba\(.*0\.5\)/);
+    m.done();
+  });
+
+  it("doc: rotation, dashes, transparency, text options and position are saved", { timeout: 30000 }, async () => {
+    const m = mount((h) => createDocEditor(h, htmlToDoc("<p>Body text</p>")));
+    expect(m.optsBtn.hidden).toBe(false);
+    m.optsBtn.click();
+    const panel = m.host.querySelector<HTMLElement>(".rdoc-shape-opts")!;
+    const field = (label: string) => Array.from(panel.querySelectorAll("label")).find((l) => l.querySelector(".rdoc-pop-label")!.textContent === label)!.querySelector<HTMLInputElement & HTMLSelectElement>("input, select")!;
+    const set = (label: string, v: string, ev = "change") => { const f = field(label); f.value = v; f.dispatchEvent(new Event(ev)); };
+    set("Rotation", "30");
+    set("Outline style", "dotted");
+    set("Fill transparency", "40", "input");
+    set("Text margin left and right", "0.5");
+    Array.from(panel.querySelectorAll<HTMLButtonElement>("button")).find((b) => b.getAttribute("aria-label") === "Align bottom")!.click();
+    // In front of the text, then placed by number.
+    Array.from(m.host.querySelectorAll<HTMLButtonElement>(".docxedit-shapebar button")).find((b) => b.getAttribute("aria-label") === "Layout")?.click();
+    Array.from(m.host.querySelectorAll<HTMLButtonElement>(".rdoc-pop button")).find((b) => b.getAttribute("aria-label") === "In front of text")!.click();
+    m.optsBtn.click();
+    set("Across from its reference", "2");
+    set("Down from its reference", "1");
+    const back = new DOMParser().parseFromString((createDocAdapter(await m.ed.getBytes()).read() as RichDoc).body, "text/html");
+    const shape = back.querySelector<HTMLElement>(".docx-shape")!;
+    const box = back.querySelector<HTMLElement>(".docx-shape-box")!;
+    const body = box.querySelector<HTMLElement>(".docx-shape-body")!;
+    expect(box.style.transform).toContain("rotate(30deg)");
+    expect(box.style.borderTopStyle || box.style.borderStyle).toBe("dotted");
+    expect(box.style.backgroundColor).toMatch(/rgba\(.*0\.6\)/);
+    expect(Math.round(parseFloat(body.style.paddingLeft))).toBe(19);
+    expect(body.style.justifyContent).toBe("flex-end");
+    expect(shape.getAttribute("data-shape-wrap")).toBe("front");
+    expect(Math.round(Number(shape.getAttribute("data-shape-x")))).toBe(76);
+    expect(Math.round(Number(shape.getAttribute("data-shape-y")))).toBe(38);
     m.done();
   });
 
