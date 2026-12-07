@@ -38,6 +38,9 @@ export interface PageMetrics {
       most `room` px: the offset where the rest starts (> from), or null when it cannot break there
       (a single line, widow/orphan control, an indivisible block). */
   splitAt?: (i: number, from: number, room: number) => number | null;
+  /** Blocks that, taller than a page and unbreakable here, run on from where they are instead of
+      starting a new page (a table row Word would split across the pages). */
+  flowOver?: ReadonlySet<number>;
 }
 
 /** A block broken across a page boundary: the part from `at` (px from its top) starts the next
@@ -91,8 +94,10 @@ export function paginate(heights: number[], m: PageMetrics, forceBreakBefore?: R
 
   let localY = 0; // doc-local y where the next block goes (y=0 is page 0 content top)
   let page = 0;
+  let carry = 0; // a flow-over block's spill: its spacer-free end lies this far above localY
   for (let i = 0; i < heights.length; i++) {
     const h = heights[i] ?? 0;
+    if (carry) { spacerBefore.set(i, carry); carry = 0; }
     const pageBottom = page * m.pageStep + m.contentHeight - (m.reserveOf?.(page) ?? 0);
     const pageTop = page * m.pageStep;
     let forced = forceBreakBefore?.has(i) ?? false;
@@ -121,13 +126,14 @@ export function paginate(heights: number[], m: PageMetrics, forceBreakBefore?: R
         from = at;
       }
     }
-    if (from === 0 && localY > pageTop && (forced || localY + h > pageBottom + EPS)) {
+    const runOn = !forced && h > m.contentHeight + EPS && !!m.flowOver?.has(i);
+    if (from === 0 && localY > pageTop && !runOn && (forced || localY + h > pageBottom + EPS)) {
       // Start a new page: a forced break always advances; otherwise only when the block
       // does not fit. Advance to the next card boundary at or below the current y (covers
       // a prior oversized block that overran).
       const nextPage = Math.max(page + 1, Math.ceil(localY / m.pageStep));
       const spacer = nextPage * m.pageStep - localY;
-      if (spacer > 0) { spacerBefore.set(i, spacer); pageStart[nextPage] = { block: i }; }
+      if (spacer > 0) { spacerBefore.set(i, (spacerBefore.get(i) ?? 0) + spacer); pageStart[nextPage] = { block: i }; }
       page = nextPage;
       localY = page * m.pageStep;
     }
@@ -149,6 +155,15 @@ export function paginate(heights: number[], m: PageMetrics, forceBreakBefore?: R
     }
     localY += h - from;
     reach(page, localY);
+    // What a flow-over block shows past its page foot continues on the next pages, as a split row would.
+    let over = runOn ? localY - bottomOf(page) : 0;
+    if (over > EPS) {
+      const end = localY;
+      for (page++; over > m.contentHeight; page++) over -= m.contentHeight;
+      localY = page * m.pageStep + over;
+      carry = localY - end;
+      reach(page, localY);
+    }
   }
   const cardCount = Math.max(page + 1, Math.ceil(localY / m.pageStep) || 1);
   return { spacerBefore, cardCount, pageOfBlock, offsetInPage, splits, usedOfPage, pageStart };

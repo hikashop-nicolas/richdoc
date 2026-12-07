@@ -599,8 +599,8 @@ function cellMargins(mar: Element | undefined, base: { top?: number; right?: num
 }
 
 // A floating table (w:tblpPr), placed in the flow at its side and offset: not a CSS float, so the
-// paginator can still break it between rows (text does not wrap around it).
-function floatingTable(pp: Element | undefined): { side: "left" | "right" | "center"; css: string[] } | undefined {
+// paginator can still break it between rows. One inside a cell never breaks, so it floats there.
+function floatingTable(pp: Element | undefined, nested = false): { side: "left" | "right" | "center"; css: string[] } | undefined {
   if (!pp) return undefined;
   const px = (a: string) => Math.max(0, Math.round(twipToPx(pp.getAttribute(a)) ?? 0));
   const xs = pp.getAttribute("w:tblpXSpec") ?? "";
@@ -609,6 +609,10 @@ function floatingTable(pp: Element | undefined): { side: "left" | "right" | "cen
   const vAnchor = pp.getAttribute("w:vertAnchor") ?? "margin";
   const y = vAnchor === "text" && !pp.getAttribute("w:tblpYSpec") ? Math.round(twipToPx(pp.getAttribute("w:tblpY")) ?? 0) : 0;
   const top = Math.max(0, y), bottom = px("w:bottomFromText");
+  if (nested && side !== "center") {
+    const x = side === "left" && !xs && (pp.getAttribute("w:horzAnchor") ?? "text") !== "page" ? px("w:tblpX") : 0;
+    return { side, css: side === "right" ? ["float:right", `margin:${top}px 0 ${bottom}px ${px("w:leftFromText")}px`] : ["float:left", `margin:${top}px ${px("w:rightFromText")}px ${bottom}px ${x}px`] };
+  }
   if (side !== "left") return { side, css: [`margin:${top}px ${side === "center" ? "auto" : "0"} ${bottom}px auto`] };
   const x = !xs && (pp.getAttribute("w:horzAnchor") ?? "text") !== "page" ? px("w:tblpX") : 0;
   return { side, css: [`margin:${top}px 0 ${bottom}px ${x}px`] };
@@ -731,7 +735,7 @@ function tableHtml(tbl: Element, ctxIn: RenderCtx): string {
   const tblInd = kid(tblPr, "w:tblInd");
   const indPx = twipToPx(tblInd?.getAttributeNS(W, "w") ?? tblInd?.getAttribute("w:w"));
   const tStyle: string[] = [];
-  const float = floatingTable(kid(tblPr, "w:tblpPr"));
+  const float = floatingTable(kid(tblPr, "w:tblpPr"), depth > 1);
   const tJc = kid(tblPr, "w:jc")?.getAttribute("w:val") ?? "";
   if (float) tStyle.push(...float.css);
   else if (/^(center)$/.test(tJc)) tStyle.push("margin-left:auto;margin-right:auto");
@@ -2000,6 +2004,7 @@ function parsePageGeometry(sectPr: Element | undefined, evenOdd = false): PageGe
   if (!w || !h) return undefined; // no usable size; let the engine apply its default
   const pgMar = sectPr.getElementsByTagName("w:pgMar")[0];
   const m = (a: string) => Math.max(0, twipToPx(pgMar?.getAttributeNS(W, a) ?? pgMar?.getAttribute("w:" + a)) ?? 96);
+  const hfFrom = (a: string) => { const v = twipToPx(pgMar?.getAttributeNS(W, a) ?? pgMar?.getAttribute("w:" + a)); return v === undefined ? undefined : Math.max(0, v); };
   // East-Asian vertical text: w:sectPr/w:textDirection @w:val starting "tbRl" (tbRl, tbRlV).
   const td = sectPr.getElementsByTagName("w:textDirection")[0];
   const dir = td?.getAttributeNS(W, "val") ?? td?.getAttribute("w:val") ?? "";
@@ -2053,7 +2058,7 @@ function parsePageGeometry(sectPr: Element | undefined, evenOdd = false): PageGe
   const dgType = dg?.getAttributeNS(W, "type") ?? dg?.getAttribute("w:type") ?? "";
   const pitch = /^(lines|linesAndChars|snapToChars)$/.test(dgType) ? twipToPx(dg?.getAttributeNS(W, "linePitch") ?? dg?.getAttribute("w:linePitch")) : undefined;
   const linePitchPx = pitch && pitch > 4 && pitch < 200 ? Math.round(pitch * 100) / 100 : undefined;
-  return { widthPx: Math.round(w), heightPx: Math.round(h), margin: { top: m("top"), right: m("right"), bottom: m("bottom"), left: m("left") }, vertical, rtl, columns, columnGapPx: columns ? Math.round(colGap ?? 36) : undefined, titlePage: titlePage || undefined, evenOdd: evenOdd || undefined, pageBorder, pageNumStart, pageNumFormat, lineNumbers, lineNumberInterval, lineNumberRestart, lineNumberStart, pageVAlign, linePitchPx };
+  return { widthPx: Math.round(w), heightPx: Math.round(h), margin: { top: m("top"), right: m("right"), bottom: m("bottom"), left: m("left") }, headerFromPx: hfFrom("header"), footerFromPx: hfFrom("footer"), vertical, rtl, columns, columnGapPx: columns ? Math.round(colGap ?? 36) : undefined, titlePage: titlePage || undefined, evenOdd: evenOdd || undefined, pageBorder, pageNumStart, pageNumFormat, lineNumbers, lineNumberInterval, lineNumberRestart, lineNumberStart, pageVAlign, linePitchPx };
 }
 
 /** The archive key for a relationship target relative to word/ (e.g. "header1.xml"). */
