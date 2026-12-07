@@ -20,7 +20,7 @@ import type { FieldKind } from "../form-fields";
 import { LIST_PRESETS, applyListPreset, customPreset, labelStyledLists, matchLevelIndent, shiftItemLevel, styleNewSublist, type ListPreset, type LvlFmt } from "../../liststyle";
 import {
   alignIcon, indentIcon, bulletIcon, numberIcon, linkIcon, pbIcon, imgIcon, cmtIcon,
-  supIcon, subIcon, lineSpacingIcon, textOptionsIcon, tableIcon, fieldIcon, furiganaIcon, footnoteIcon, bookmarkIcon, xrefIcon, captionIcon, equationIcon, symbolIcon, borderIcon, undoIcon, redoIcon, caret, styleGroupSvg, insertGroupSvg, INSERT_ICONS, clearFormatIcon,
+  supIcon, subIcon, lineSpacingIcon, textOptionsIcon, formatPainterIcon, clipboardIcon, tableIcon, fieldIcon, furiganaIcon, footnoteIcon, bookmarkIcon, xrefIcon, captionIcon, equationIcon, symbolIcon, borderIcon, undoIcon, redoIcon, caret, styleGroupSvg, insertGroupSvg, INSERT_ICONS, clearFormatIcon,
 } from "./icons";
 import type { Adapter, Capabilities, CommentThread, EditorOptions, NewStyle, RichDoc } from "../../types";
 
@@ -650,6 +650,126 @@ export function setupToolbar(deps: ToolbarDeps) {
     e.stopPropagation();
     if (!textPop.el.hidden) return textPop.close();
     textPop.open(textBtn);
+  });
+  // Format painter: copy the caret's character formatting, then paint it on the next selection.
+  // A double click keeps it on until Escape or another click on the button.
+  let painter: { css: Record<string, string>; cstyle: string | null; sticky: boolean } | null = null;
+  const painterBtn = iconBtn(formatPainterIcon, t("formatPainter"), () => {});
+  painterBtn.setAttribute("aria-pressed", "false");
+  const setPainter = (p: typeof painter): void => {
+    painter = p;
+    painterBtn.classList.toggle("is-on", !!p);
+    painterBtn.setAttribute("aria-pressed", String(!!p));
+    wrap.classList.toggle("rdoc-painting", !!p);
+  };
+  const capturePainter = (): typeof painter => {
+    const el = caretEl();
+    if (!el || !inEditingHost(el)) return null;
+    const cs = getComputedStyle(el);
+    const css: Record<string, string> = {
+      "font-weight": parseInt(cs.fontWeight, 10) >= 600 || cs.fontWeight === "bold" ? "bold" : "normal",
+      "font-style": cs.fontStyle === "italic" ? "italic" : "normal",
+    };
+    const deco = [queryState("underline") && "underline", queryState("strikeThrough") && "line-through"].filter(Boolean).join(" ");
+    if (deco) css["text-decoration"] = deco;
+    if (cs.color) css["color"] = cs.color;
+    const fam = firstFontFamily(cs.fontFamily);
+    if (fam && caps.fontControls) css["font-family"] = `'${fam}'`;
+    const hp = fontSizeToHalfPt(cs.fontSize);
+    if (hp && caps.fontControls) css["font-size"] = `${hp / 2}pt`;
+    for (let a: HTMLElement | null = el; a && inEditingHost(a); a = a.parentElement) {
+      if (a.style.backgroundColor) { css["background-color"] = a.style.backgroundColor; break; }
+      if (/^(P|LI|H[1-6]|TD)$/.test(a.tagName)) break;
+    }
+    return { css, cstyle: el.closest("[data-rdoc-cstyle]")?.getAttribute("data-rdoc-cstyle") ?? null, sticky: false };
+  };
+  painterBtn.addEventListener("click", (e) => {
+    if (e.detail >= 2) { if (painter) painter.sticky = true; return; } // double click: keep painting
+    setPainter(painter ? null : capturePainter());
+  });
+  const paint = (): void => {
+    if (!painter) return;
+    const sel = window.getSelection();
+    if (!sel || !sel.rangeCount || sel.isCollapsed || !inEditingHost(caretEl())) return;
+    const p = painter;
+    beginFormatChange();
+    document.execCommand("removeFormat");
+    wrapSel((sp) => {
+      for (const [k, v] of Object.entries(p.css)) sp.style.setProperty(k, v);
+      if (p.cstyle) sp.setAttribute("data-rdoc-cstyle", p.cstyle);
+    });
+    mark();
+    syncToolbarState();
+    if (!p.sticky) setPainter(null);
+  };
+  const onPaintUp = (): void => { if (painter) setTimeout(paint, 0); };
+  const onPaintKey = (e: KeyboardEvent): void => { if (painter && e.key === "Escape") setPainter(null); };
+  for (const r of regions) r.addEventListener("pointerup", onPaintUp);
+  wrap.addEventListener("keydown", onPaintKey);
+
+  // Cut, copy, paste and paste as plain text, for when the keys are not known (no context menu here).
+  const clipMenu = document.createElement("div");
+  clipMenu.className = "docxedit-menu";
+  clipMenu.setAttribute("role", "menu");
+  clipMenu.setAttribute("aria-label", t("clipboard"));
+  clipMenu.hidden = true;
+  const pasteFrom = async (plain: boolean): Promise<void> => {
+    const host = getActiveEl();
+    let html = "", text = "";
+    try {
+      if (!plain && navigator.clipboard?.read) {
+        for (const item of await navigator.clipboard.read()) {
+          if (item.types.includes("text/html")) html = await (await item.getType("text/html")).text();
+          if (item.types.includes("text/plain")) text = await (await item.getType("text/plain")).text();
+        }
+      } else text = (await navigator.clipboard?.readText?.()) ?? "";
+    } catch {
+      return; // no clipboard access: the keys still work
+    }
+    host.focus({ preventScroll: true });
+    restoreSel();
+    if (html) {
+      const dt = new DataTransfer();
+      dt.setData("text/html", html);
+      dt.setData("text/plain", text);
+      const ev = new ClipboardEvent("paste", { clipboardData: dt, bubbles: true, cancelable: true });
+      host.dispatchEvent(ev);
+      if (ev.defaultPrevented) return;
+      document.execCommand("insertHTML", false, html);
+    } else if (text) document.execCommand("insertText", false, text);
+    mark();
+  };
+  for (const [key, run] of [
+    ["cut", () => { restoreSel(); document.execCommand("cut"); mark(); }],
+    ["copy", () => { restoreSel(); document.execCommand("copy"); }],
+    ["paste", () => void pasteFrom(false)],
+    ["pastePlain", () => void pasteFrom(true)],
+  ] as const) {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "docxedit-menu-item";
+    b.setAttribute("role", "menuitem");
+    b.textContent = t(key);
+    b.addEventListener("mousedown", (e) => e.preventDefault());
+    b.addEventListener("click", (e) => { e.stopPropagation(); clipMenu.hidden = true; clipBtn.setAttribute("aria-expanded", "false"); run(); });
+    clipMenu.appendChild(b);
+  }
+  const clipBtn = iconBtn(clipboardIcon, t("clipboard"), () => {});
+  clipBtn.setAttribute("aria-haspopup", "menu");
+  clipBtn.setAttribute("aria-expanded", "false");
+  clipBtn.addEventListener("mousedown", captureSel);
+  clipBtn.addEventListener("click", (e) => {
+    e.stopPropagation();
+    captureSel();
+    const r = clipBtn.getBoundingClientRect(), wr = wrap.getBoundingClientRect();
+    clipMenu.hidden = !clipMenu.hidden;
+    clipBtn.setAttribute("aria-expanded", String(!clipMenu.hidden));
+    clipMenu.style.top = `${r.bottom - wr.top + 2}px`;
+    fitX(clipMenu, wrap, r.left - wr.left);
+    if (!clipMenu.hidden && e.detail === 0) clipMenu.querySelector<HTMLElement>("button")?.focus();
+  });
+  clipMenu.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); clipMenu.hidden = true; clipBtn.setAttribute("aria-expanded", "false"); clipBtn.focus(); }
   });
   // Clear formatting keeps links. Character only (Ctrl+Space), or all: the paragraphs go back to Normal too.
   const clearCharFormatting = () => {
@@ -1637,7 +1757,7 @@ export function setupToolbar(deps: ToolbarDeps) {
     const setOn = (b: HTMLElement | null, on: boolean) => b?.classList.toggle("is-on", on);
     setOn(boldBtn, queryState("bold"));
     setOn(italicBtn, queryState("italic"));
-    setOn(underlineBtn, queryState("underline"));
+    setOn(underlineBtn, queryState("underline") && !insUnderlineOnly(el));
     setOn(strikeBtn, queryState("strikeThrough"));
     setOn(supBtn, queryState("superscript"));
     setOn(subBtn, queryState("subscript"));
@@ -1647,6 +1767,15 @@ export function setupToolbar(deps: ToolbarDeps) {
     setOn(alignCenterBtn, queryState("justifyCenter"));
     setOn(alignRightBtn, queryState("justifyRight"));
     setOn(alignJustifyBtn, queryState("justifyFull"));
+  };
+  // A tracked insertion is drawn underlined: that alone is not underline formatting.
+  const insUnderlineOnly = (el: HTMLElement): boolean => {
+    if (!el.closest(".docx-ins")) return false;
+    for (let a: HTMLElement | null = el; a && inEditingHost(a); a = a.parentElement) {
+      if (a.classList.contains("docx-ins")) continue;
+      if (a.tagName === "U" || a.hasAttribute("data-rdoc-u") || /underline/.test(a.style.textDecoration || a.style.textDecorationLine || "")) return false;
+    }
+    return true;
   };
   // Coalesce bursts of selectionchange (e.g. during a drag-select) with a short timer.
   // setTimeout (not rAF) so it still fires when the tab is in the background.
@@ -1881,7 +2010,7 @@ export function setupToolbar(deps: ToolbarDeps) {
 
   // Two clusters collapse into a single dropdown button when the toolbar runs out of room:
   // the character-formatting controls ("style"), and the insert controls.
-  const styleSrc: (HTMLElement | null)[] = [boldBtn, italicBtn, underlineBtn, strikeBtn, supBtn, subBtn, smallCapsBtn, allCapsBtn, textBtn, clearBtn, caps.textColor ? colorInput : null, caps.textColor ? bgWrap : null, caps.fontControls ? fontSel : null, caps.fontControls ? sizeSel : null];
+  const styleSrc: (HTMLElement | null)[] = [boldBtn, italicBtn, underlineBtn, strikeBtn, supBtn, subBtn, smallCapsBtn, allCapsBtn, textBtn, painterBtn, clearBtn, caps.textColor ? colorInput : null, caps.textColor ? bgWrap : null, caps.fontControls ? fontSel : null, caps.fontControls ? sizeSel : null];
   const styleControls = styleSrc.filter((n): n is HTMLElement => n != null);
   // A collapsible cluster: a slot that holds the controls inline or a group button + a popover.
   const makeGroup = (controls: HTMLElement[], svg: string, title: string) => {
@@ -1924,6 +2053,7 @@ export function setupToolbar(deps: ToolbarDeps) {
   const items: (Node | null)[] = [
     iconBtn(undoIcon, withSc(t("undo"), "Z"), undo),
     iconBtn(redoIcon, withSc(t("redo"), "Y"), redo),
+    clipBtn,
     sep(),
     styleGroup.has ? styleGroup.slot : null,
     styleGroup.has ? sep() : null,
@@ -1977,10 +2107,11 @@ export function setupToolbar(deps: ToolbarDeps) {
     if (!borderMenu.hidden && !borderMenu.contains(e.target as Node) && !borderBtn.contains(e.target as Node)) borderMenu.hidden = true;
     if (!paraPop.el.hidden && !paraPop.el.contains(e.target as Node)) paraPop.close();
     if (!textPop.el.hidden && !textPop.el.contains(e.target as Node) && !textBtn.contains(e.target as Node)) textPop.close();
+    if (!clipMenu.hidden && !clipMenu.contains(e.target as Node) && !clipBtn.contains(e.target as Node)) { clipMenu.hidden = true; clipBtn.setAttribute("aria-expanded", "false"); }
   };
   document.addEventListener("click", closeOverflow);
   toolbar.append(...toolbarItems, moreBtn);
-  wrap.append(sizeList, overflow, styleGroup.menu, insert.menu, tablePicker, lineSpacingMenu, fieldsMenu, shapesMenu, listMenu, borderMenu);
+  wrap.append(sizeList, clipMenu, overflow, styleGroup.menu, insert.menu, tablePicker, lineSpacingMenu, fieldsMenu, shapesMenu, listMenu, borderMenu);
 
   const fits = () => toolbar.scrollWidth <= toolbar.clientWidth + 1;
   // The editor's own print button. A host usually has one of its own, and on a phone the second
@@ -2048,6 +2179,8 @@ export function setupToolbar(deps: ToolbarDeps) {
     toolbarObserver.disconnect();
     narrow?.removeEventListener("change", layoutToolbar);
     document.removeEventListener("click", closeOverflow);
+    for (const r of regions) r.removeEventListener("pointerup", onPaintUp);
+    wrap.removeEventListener("keydown", onPaintKey);
     document.removeEventListener("selectionchange", scheduleSync);
     floatBar.teardown();
     touchBar.teardown();

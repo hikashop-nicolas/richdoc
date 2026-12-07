@@ -862,3 +862,4 @@
 .docxedit-table-size .docxedit-dialog-num input { width: 56px; }
 .docxedit-table-grid:focus-visible { outline: 2px solid var(--rdoc-accent, #6e7bff); outline-offset: 3px; }
 @media (pointer: coarse) { .docxedit-table-grid { grid-template-columns: repeat(10, 24px); grid-auto-rows: 24px; gap: 3px; } }
+.rdoc-painting .docxedit-doc, .rdoc-painting .docxedit-doc * { cursor: copy; }

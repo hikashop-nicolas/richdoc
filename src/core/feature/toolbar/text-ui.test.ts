@@ -394,3 +394,56 @@ describe("table picker", () => {
     m.done();
   });
 });
+
+describe("misc tools", () => {
+  it("format painter copies the caret's formatting onto the next selection", () => {
+    const m = mount();
+    const p = m.doc.querySelector("p")!;
+    p.innerHTML = 'one <span style="color: rgb(255, 0, 0); font-style: italic">two</span> three';
+    m.select("two", true);
+    const r = getSelection()!.getRangeAt(0);
+    r.setStart(p.querySelector("span")!.firstChild!, 1);
+    r.collapse(true);
+    const painter = m.btn("Format painter (double click to keep it on)");
+    painter.click();
+    expect(painter.getAttribute("aria-pressed")).toBe("true");
+    m.select("three");
+    p.dispatchEvent(new Event("pointerup", { bubbles: true }));
+    return new Promise<void>((done) => setTimeout(() => {
+      const span = Array.from(m.doc.querySelectorAll<HTMLElement>("span")).find((s) => s.textContent === "three")!;
+      expect(span.style.color).toBe("rgb(255, 0, 0)");
+      expect(span.style.fontStyle).toBe("italic");
+      expect(painter.getAttribute("aria-pressed")).toBe("false");
+      m.done();
+      done();
+    }, 10));
+  });
+
+  it("has a clipboard menu and a Delete on the form field bar", () => {
+    const m = mount();
+    m.btn("Cut, copy and paste").click();
+    const labels = Array.from(m.host.querySelectorAll('[role="menu"][aria-label="Cut, copy and paste"] button')).map((b) => b.textContent);
+    expect(labels).toEqual(["Cut", "Copy", "Paste", "Paste as plain text"]);
+    expect(m.host.querySelector('.rdoc-fieldbar button[aria-label="Delete field"]')).toBeTruthy();
+    m.done();
+  });
+
+  it("does not show underline as on inside a tracked insertion", () => {
+    const m = mount();
+    const p = m.doc.querySelector("p")!;
+    p.innerHTML = 'one <span class="docx-ins">two</span> three';
+    const d = document as unknown as { queryCommandState?: (c: string) => boolean };
+    const orig = d.queryCommandState;
+    d.queryCommandState = (c: string) => c === "underline";
+    try {
+      m.select("two", true);
+      document.dispatchEvent(new Event("selectionchange"));
+      return new Promise<void>((done) => setTimeout(() => {
+        expect(m.btn("Underline (Ctrl+U)").classList.contains("is-on")).toBe(false);
+        d.queryCommandState = orig;
+        m.done();
+        done();
+      }, 40));
+    } catch (e) { d.queryCommandState = orig; throw e; }
+  });
+});
