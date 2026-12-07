@@ -138,7 +138,7 @@ describe("docx table display properties", () => {
       "<w:p/>",
     );
     const { body } = docxToParts(d);
-    expect(body).toMatch(/<table class="docx-table" contenteditable="false" data-rdoc-float="left"[^>]*style="float:left;margin:76px 12px 0px 0px"/);
+    expect(body).toMatch(/<table class="docx-table" contenteditable="false" data-rdoc-float="left"[^>]*style="margin:76px 0 0px 0px"/);
     expect(body).toContain('<tr style="height:121px"');
     expect(body).toMatch(/style="margin-left:auto;margin-right:auto"/);
     expect(body).toContain('<tr style="height:20px" class="docx-row-ins"');

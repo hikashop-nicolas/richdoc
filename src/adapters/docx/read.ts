@@ -577,26 +577,20 @@ function cellMargins(mar: Element | undefined, base: { top?: number; right?: num
   return out;
 }
 
-// A floating table (w:tblpPr): floated to its side with its distance from the text, offset by its
-// position when that is relative to the text around it (page-relative offsets are not shown).
+// A floating table (w:tblpPr), placed in the flow at its side and offset: not a CSS float, so the
+// paginator can still break it between rows (text does not wrap around it).
 function floatingTable(pp: Element | undefined): { side: "left" | "right" | "center"; css: string[] } | undefined {
   if (!pp) return undefined;
   const px = (a: string) => Math.max(0, Math.round(twipToPx(pp.getAttribute(a)) ?? 0));
   const xs = pp.getAttribute("w:tblpXSpec") ?? "";
   const side = /^(right|outside)$/.test(xs) ? "right" : xs === "center" ? "center" : "left";
-  const css: string[] = [];
-  const gapL = px("w:leftFromText"), gapR = px("w:rightFromText"), gapB = px("w:bottomFromText");
+  // A vertical offset from the text above it shows as space before; page-relative ones are not shown.
   const vAnchor = pp.getAttribute("w:vertAnchor") ?? "margin";
   const y = vAnchor === "text" && !pp.getAttribute("w:tblpYSpec") ? Math.round(twipToPx(pp.getAttribute("w:tblpY")) ?? 0) : 0;
-  const top = `${Math.max(0, y) + px("w:topFromText")}px`;
-  if (side === "center") css.push(`margin:${top} auto ${gapB}px`);
-  else if (side === "right") css.push("float:right", `margin:${top} 0 ${gapB}px ${gapL}px`);
-  else {
-    const hAnchor = pp.getAttribute("w:horzAnchor") ?? "text";
-    const x = !xs && hAnchor !== "page" ? px("w:tblpX") : 0;
-    css.push("float:left", `margin:${top} ${gapR}px ${gapB}px ${x}px`);
-  }
-  return { side, css };
+  const top = Math.max(0, y), bottom = px("w:bottomFromText");
+  if (side !== "left") return { side, css: [`margin:${top}px ${side === "center" ? "auto" : "0"} ${bottom}px auto`] };
+  const x = !xs && (pp.getAttribute("w:horzAnchor") ?? "text") !== "page" ? px("w:tblpX") : 0;
+  return { side, css: [`margin:${top}px 0 ${bottom}px ${x}px`] };
 }
 
 function tableHtml(tbl: Element, ctxIn: RenderCtx): string {

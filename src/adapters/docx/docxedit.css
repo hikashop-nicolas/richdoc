@@ -600,6 +600,8 @@
 .docx-ins[data-docx-move] { color: #2e7d32; text-decoration: underline double; }
 /* A paragraph whose properties changed: a change bar in the left margin. */
 [data-rev-ppr] { box-shadow: -10px 0 0 -8px #b25b00; }
+/* A floating table's offset from the text above it belongs to its first page only. */
+.docxedit-pagespacer + .docx-table[data-rdoc-float][data-rdoc-tsplit] { margin-top: 0 !important; }
 /* Inserted / deleted table rows and cells. */
 .docx-table tr.docx-row-ins > td, .docx-table td.docx-cell-ins { background-color: rgba(10, 125, 40, .12); }
 .docx-table tr.docx-row-del > td, .docx-table td.docx-cell-del { background-color: rgba(179, 38, 30, .12); text-decoration: line-through; }
