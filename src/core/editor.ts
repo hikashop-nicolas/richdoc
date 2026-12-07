@@ -1056,7 +1056,8 @@ export function createRichEditor(container: HTMLElement, adapter: Adapter, optio
     const colHeight = geometry.heightPx - contentTop - contentBottomInset;
     const footRefs = footnoteRefs();
     footnotesPerPage = true;
-    const kidIndexOf = (ref: HTMLElement) => kids.findIndex((k) => k.contains(ref));
+    const kidIdx = new Map(kids.map((k, i) => [k as Node, i]));
+    const kidIndexOf = (ref: HTMLElement) => { let n: Node | null = ref; while (n && n.parentNode !== doc) n = n.parentNode; return n ? kidIdx.get(n) ?? -1 : -1; };
     const { fnRow, fnSize } = measureFootnotes(footRefs, true, colHeight);
     const reserveFor = (pob: number[]): number[] => footnoteReserve(footRefs, fnSize, (ref) => { const ki = kidIndexOf(ref); return ki < 0 ? -1 : pob[ki]!; });
     let reserve = footRefs.length ? reserveFor(paginate(sizes, { pageStep, contentHeight: contentExtent }, manualBreaks(kids)).pageOfBlock) : [];
@@ -1839,6 +1840,14 @@ export function createRichEditor(container: HTMLElement, adapter: Adapter, optio
 
   let afterReflow = () => {}; // assigned once the toolbar exists (toggles change buttons)
   let destroyed = false; // set on destroy: late timers, frames and load events then do nothing
+  // What the last reflow left: the body's size and any body mutation since. A settle-time pass
+  // (first frame, font or picture load) is skipped when neither moved, which on a long
+  // document saves whole layouts at open.
+  let laidOut = "";
+  let bodyMutated = true;
+  const bodyWatch = typeof MutationObserver === "undefined" ? null : new MutationObserver(() => { bodyMutated = true; });
+  bodyWatch?.observe(doc, { childList: true, subtree: true, characterData: true, attributes: true });
+  const layoutKey = () => `${doc.offsetWidth}x${doc.offsetHeight}|${scroll.clientWidth}`;
   const reflow = () => {
     if (destroyed || editingBand) return; // don't yank the band currently being edited
     repaginate();
@@ -1847,11 +1856,24 @@ export function createRichEditor(container: HTMLElement, adapter: Adapter, optio
     positionCards();
     afterReflow();
     peerCarets.reposition(); // the text moved, so the carets drawn over it did too
+    bodyWatch?.takeRecords(); // our own spacers and fields are not edits
+    bodyMutated = false;
+    laidOut = layoutKey();
+  };
+  const settleReflow = () => {
+    if (destroyed) return;
+    if (!bodyMutated && !(bodyWatch?.takeRecords().length) && laidOut === layoutKey()) return;
+    reflow();
   };
   let reflowTimer = 0;
   const scheduleReflow = () => {
     window.clearTimeout(reflowTimer);
     reflowTimer = window.setTimeout(reflow, 150);
+  };
+  let settleTimer = 0;
+  const scheduleSettle = () => {
+    window.clearTimeout(settleTimer);
+    settleTimer = window.setTimeout(settleReflow, 150);
   };
 
   // Undo/redo over the logical body. A restore swaps the body wholesale and re-runs
@@ -2067,8 +2089,8 @@ export function createRichEditor(container: HTMLElement, adapter: Adapter, optio
   // background tabs, so also use a timeout), and again whenever heights can shift: after
   // fonts and images load, on container width change, and (debounced) on every edit.
   reflow();
-  const firstFrame = requestAnimationFrame(reflow);
-  reflowTimer = window.setTimeout(reflow, 150);
+  const firstFrame = requestAnimationFrame(settleReflow);
+  settleTimer = window.setTimeout(settleReflow, 150);
   // Vertical reads right-to-left, so start scrolled to the rightmost page (page 1).
   if (isVertical()) {
     const scrollRight = () => { scroll.scrollLeft = scroll.scrollWidth; };
@@ -2076,8 +2098,8 @@ export function createRichEditor(container: HTMLElement, adapter: Adapter, optio
     setTimeout(scrollRight, 200);
   }
   // Debounced: a document with hundreds of pictures would otherwise lay out once per picture.
-  if (document.fonts?.ready) document.fonts.ready.then(scheduleReflow).catch(() => {});
-  for (const img of Array.from(doc.querySelectorAll("img"))) img.addEventListener("load", scheduleReflow);
+  if (document.fonts?.ready) document.fonts.ready.then(scheduleSettle).catch(() => {});
+  for (const img of Array.from(doc.querySelectorAll("img"))) img.addEventListener("load", scheduleSettle);
   let lastWidth = scroll.clientWidth;
   const repositionObserver = new ResizeObserver(() => {
     const w = scroll.clientWidth;
@@ -2443,6 +2465,8 @@ export function createRichEditor(container: HTMLElement, adapter: Adapter, optio
       for (const u of fontUrls) URL.revokeObjectURL(u);
       window.clearTimeout(reflowTimer);
       repositionObserver.disconnect();
+      bodyWatch?.disconnect();
+      window.clearTimeout(settleTimer);
       history.teardown();
       teardownToolbar();
       tableEdit?.teardown();
