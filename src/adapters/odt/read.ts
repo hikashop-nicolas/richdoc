@@ -12,6 +12,8 @@ import { fieldHtml } from "../../core/feature/form-fields";
 import { ODF_ALIGN, escapeHtml, escapeAttr, inlinePass, blockPass, passthroughAttr, serializePassthrough, FMT0, IMG_MIME, odtTableRows } from "./shared";
 import type { Fmt, PFmt } from "./shared";
 import { collectGraphicStyles, readOdtLayout } from "./image-layout";
+import { odtChartSvgUrl, readOdtChart } from "./chart";
+import { chartXmlIn, objectDir } from "./chart-hooks";
 import type { GraphicStyleInfo } from "./image-layout";
 import { EA_ATTR, asianFont, asianSizePt, collectFontFaces, eaFontCss, leadingScript, odtBaseCss, readOdtDefaults, splitScripts, textPropsCss, westernFont } from "./fonts";
 import type { FontFaces } from "./fonts";
@@ -318,8 +320,11 @@ function imageHtml(frame: Element, ctx: RCtx): string {
   const alt = frame.getElementsByTagName("svg:desc")[0]?.textContent ?? frame.getElementsByTagName("svg:title")[0]?.textContent ?? "";
   // An embedded object: its replacement picture (or a labelled box) for the bar to size and wrap.
   if (obj && w && h) {
-    const src = (bytes && previewUrl(bytes)) || placeholderPictureUrl(t("embeddedObject"), w, h);
-    return `<img src="${escapeAttr(src)}" alt="${escapeAttr(alt)}" data-rdoc-ole="" contenteditable="false"${passthroughAttr(frame)}${dims}${lay}>`;
+    // A chart: editable, drawn from its data when its replacement cannot be shown.
+    const chartXml = obj.tagName === "draw:object" ? chartXmlIn(ctx.files, objectDir(obj.getAttribute("xlink:href"))) : undefined;
+    const chart = chartXml ? readOdtChart(chartXml) : undefined;
+    const src = (bytes && previewUrl(bytes)) || (chart && odtChartSvgUrl(chart, w, h)) || placeholderPictureUrl(t("embeddedObject"), w, h);
+    return `<img${chart ? ' class="docx-chart"' : ""} src="${escapeAttr(src)}" alt="${escapeAttr(alt)}" data-rdoc-ole="" contenteditable="false"${passthroughAttr(frame)}${dims}${lay}>`;
   }
   // A linked picture: a labelled box standing for the file, which only the link names.
   if (!bytes && imgEl && w && h && /^(?:[a-z][\w+.-]*:|\.\.\/|\/)/i.test(rawHref) && !imgEl.getElementsByTagName("office:binary-data").length) {
