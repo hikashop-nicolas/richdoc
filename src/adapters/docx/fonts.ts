@@ -102,6 +102,7 @@ export function readDocDefaults(files: Record<string, Uint8Array>, theme: ThemeF
     chain.unshift(st);
   }
   for (const st of chain) apply(childEl(st, "w:rPr"));
+  out.sizeHalfPt ??= 20; // no w:sz anywhere in the style hierarchy: 10 pt (ECMA-376 17.3.2.38)
   return out;
 }
 
