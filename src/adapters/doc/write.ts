@@ -1890,7 +1890,7 @@ function picfData(blip: { rec: Uint8Array; bt: number; mac?: number } | null, wT
   const sp = new Buf();
   const spContentLen = 16 + optRec.length + 12; // Sp(8+8) + OPT + ClientAnchor(8+4)
   escherHeader(sp, 0, 0xf, 0xf004, spContentLen);
-  escherHeader(sp, 0x4b2, 2, 0xf00a, 8); // Sp: picture-frame shape type 0x4b
+  escherHeader(sp, 0x4b, 2, 0xf00a, 8); // Sp: picture-frame shape type 0x4b
   sp.u32(0x401); // spid
   sp.u32(0x00000a00); // fHaveShapeType | fHaveAnchor
   sp.bytes(optRec);
@@ -1999,6 +1999,18 @@ function renumberSpids(c: Uint8Array, next: number): number {
   return n;
 }
 
+// Point a top-level shape's ClientAnchor at its FSPA: [MS-DOC] makes it an index into PlcfSpa.
+function setClientAnchor(c: Uint8Array, index: number): void {
+  const dv = new DataView(c.buffer, c.byteOffset, c.byteLength);
+  let o = 0;
+  if (c.length >= 16 && dv.getUint16(2, true) === 0xf003) o = 8; // a group: its first shape holds the anchor
+  if (o + 8 > c.length || dv.getUint16(o + 2, true) !== 0xf004) return;
+  const end = Math.min(c.length, o + 8 + dv.getUint32(o + 4, true));
+  for (let k = o + 8; k + 8 <= end; k += 8 + dv.getUint32(k + 4, true)) {
+    if (dv.getUint16(k + 2, true) === 0xf010 && dv.getUint32(k + 4, true) === 4) dv.setUint32(k + 8, index, true);
+  }
+}
+
 // Blip record type -> BSE blip type (EMF, WMF, PICT, JPEG, PNG, DIB, TIFF, CMYK JPEG).
 const BLIP_BT: Record<number, number> = { 0xf01a: 2, 0xf01b: 3, 0xf01c: 4, 0xf01d: 5, 0xf01e: 6, 0xf01f: 7, 0xf029: 17, 0xf02a: 5 };
 
@@ -2096,16 +2108,17 @@ function buildFloats(anchors: FloatAnchor[], ccpText: number, delayBase: number,
     const base = dgid * 1024;
     const txidSpid = new Map<number, number>();
     let nextSpid = base + 1;
-    const shapes = list.map((a) => {
+    const shapes = list.map((a, i) => {
       const spid = nextSpid;
-      if (a.float) { for (const t of a.txids ?? []) txidSpid.set(t, spid); nextSpid++; return { spid, pib: a.float.blip ? addBlip(a.float.blip.rec, a.float.blip.bt) : 0, behind: (a.float.fl & 0x4000) !== 0, float: a.float, body: null as Uint8Array | null }; }
+      if (a.float) { for (const t of a.txids ?? []) txidSpid.set(t, spid); nextSpid++; return { idx: i, spid, pib: a.float.blip ? addBlip(a.float.blip.rec, a.float.blip.bt) : 0, behind: (a.float.fl & 0x4000) !== 0, float: a.float, body: null as Uint8Array | null }; }
       const cLen = 8 + new DataView(a.shape!.buffer, a.shape!.byteOffset + 26 + 4, 4).getUint32(0, true);
       const body = a.shape!.slice(26, 26 + cLen);
       const carried = blipRecords(a.shape!.subarray(26 + cLen));
       if (carried.length) patchPibs(body, carried.map((b) => addBlip(b, BLIP_BT[new DataView(b.buffer, b.byteOffset).getUint16(2, true)] ?? 0)));
       nextSpid += Math.max(1, renumberSpids(body, spid));
       if (a.txids?.length) for (const [t, sp] of patchTxids(body, a.txids)) txidSpid.set(t, sp);
-      return { spid, pib: 0, body };
+      setClientAnchor(body, i);
+      return { idx: i, spid, pib: 0, body };
     });
     // FSPA plcf: CP array (n anchors + terminator) then a 26-byte FSPA per float.
     const fspa = new Buf();
@@ -2125,7 +2138,7 @@ function buildFloats(anchors: FloatAnchor[], ccpText: number, delayBase: number,
     const spgr = new Buf();
     // The group patriarch shape (bounds 0, fGroup | fPatriarch).
     const grp = new Buf();
-    grp.bytes(escherRec(0, 0, 0xf009, (() => { const g = new Buf(); g.u32(0); g.u32(0); g.u32(0); g.u32(0); return g.done(); })()));
+    grp.bytes(escherRec(0, 1, 0xf009, (() => { const g = new Buf(); g.u32(0); g.u32(0); g.u32(0); g.u32(0); return g.done(); })()));
     grp.bytes(escherRec(0, 2, 0xf00a, (() => { const g = new Buf(); g.u32(base); g.u32(0x5); return g.done(); })()));
     spgr.bytes(escherRec(0, 0xf, 0xf004, grp.done()));
     // One picture-frame shape per picture float; a carried shape goes in as stored. Restacked
@@ -2137,7 +2150,7 @@ function buildFloats(anchors: FloatAnchor[], ccpText: number, delayBase: number,
       const fl = "float" in sh ? sh.float : undefined;
       sp.bytes(escherRec(0x4b, 2, 0xf00a, (() => { const g = new Buf(); g.u32(sh.spid); g.u32(fl?.ole !== undefined ? 0xa10 : 0xa00); return g.done(); })())); // FSP: picture frame, fHaveSpt | fHaveAnchor (| fOleShape)
       sp.bytes(buildFopt(sh.pib, "behind" in sh && !!sh.behind, { ole: fl?.ole, link: fl?.link }));
-      sp.bytes(escherRec(0, 0, 0xf010, (() => { const g = new Buf(); g.u32(0x80000000); return g.done(); })())); // ClientAnchor
+      sp.bytes(escherRec(0, 0, 0xf010, (() => { const g = new Buf(); g.u32(sh.idx); return g.done(); })())); // ClientAnchor: its FSPA's index
       spgr.bytes(escherRec(0, 0xf, 0xf004, sp.done()));
     });
     const dgInner = new Buf();
@@ -2268,7 +2281,8 @@ function writeDoc(bodyHtml: string, page?: PageGeometry, notes?: Note[], comment
     if (reg) { regionStartIdx.set(reg.kind, paras.length); paras.push(...reg.paras); }
   };
   pushRegion(mkRegion("footnote"));
-  if (hddParas.length) { hddStartIdx = paras.length; paras.push(...hddParas); }
+  // The header document ends with a mark past its last story ([MS-DOC] Plcfhdd).
+  if (hddParas.length) { hddStartIdx = paras.length; paras.push(...hddParas, { align: 0, runs: [], istd: 0 }); }
   pushRegion(mkRegion("comment"));
   pushRegion(mkRegion("endnote"));
   // Text boxes kept with their shape: their stories, then the closing mark, after the endnotes.
@@ -2361,7 +2375,9 @@ function writeDoc(bodyHtml: string, page?: PageGeometry, notes?: Note[], comment
   }
 
   // Revision (tracked-change) authors -> SttbfRMark, with an author->index resolver.
-  const rmAuthorList: string[] = [];
+  // The table's first entry must be "Unknown" (an author-less mark points at it).
+  const rmAuthorList: string[] = ["Unknown"];
+  const anyRev = paras.some((p) => p.runs.some((r) => r.rev));
   for (const p of paras) for (const r of p.runs) if (r.rev && r.rmAuthor && !rmAuthorList.includes(r.rmAuthor)) rmAuthorList.push(r.rmAuthor);
   const rmIbst = (author: string) => Math.max(0, rmAuthorList.indexOf(author));
 
@@ -2432,10 +2448,11 @@ function writeDoc(bodyHtml: string, page?: PageGeometry, notes?: Note[], comment
   // Each slot starts where it was written, or (empty) where the next written one starts.
   const slotCp: number[] = [];
   const nSlots = 6 * (secKeys.length + 1);
-  for (let k = nSlots - 1, next = ccpHdd; k >= 0; k--) { if (storyCp[k] != null) next = storyCp[k]! - hddBaseCp; slotCp[k] = next; }
+  for (let k = nSlots - 1, next = ccpHdd - 1; k >= 0; k--) { if (storyCp[k] != null) next = storyCp[k]! - hddBaseCp; slotCp[k] = next; }
   // PlcfHdd: 6 footnote/endnote separator stories (empty) + six stories per section; the primary
-  // header is the odd-header (index 7), the primary footer the odd-footer (index 9).
-  const plcfHdd = ccpHdd ? [0, 0, 0, 0, 0, 0, ...slotCp, ccpHdd, ccpHdd] : [];
+  // header is the odd-header (index 7), the primary footer the odd-footer (index 9). The last
+  // story ends at ccpHdd - 1, before the closing mark; the final CP is ignored.
+  const plcfHdd = ccpHdd ? [0, 0, 0, 0, 0, 0, ...slotCp, ccpHdd - 1, ccpHdd] : [];
   // Field boundaries in the main document, so Word recognises PAGE/NUMPAGES/HYPERLINK/EQ fields
   // (the inline 0x13/0x14/0x15 chars alone are not enough).
   const mainFields = fieldChars.filter((fc) => fc.cp < ccpText);
@@ -2634,8 +2651,8 @@ function writeDoc(bodyHtml: string, page?: PageGeometry, notes?: Note[], comment
     tbl.u16(10); // cbExtra: an ATNBE per entry
     for (let i = 0; i < rangedComments.length; i++) {
       tbl.u16(0); // an empty name
-      tbl.u16(1); // bmc
-      tbl.u32(0); // lTag
+      tbl.u16(0x0100); // bmc: an annotation bookmark
+      tbl.u32(i); // lTag: the ATRD lTagBkmk of its comment
       tbl.u32(0xffffffff); // lTagOld
     }
     return { fc, lcb: tbl.length - fc };
@@ -2739,7 +2756,7 @@ function writeDoc(bodyHtml: string, page?: PageGeometry, notes?: Note[], comment
   const hdrTxbxBkd = txbxPlc(true, 1);
   // SttbfRMark: revision author names as an extended Sttbf (double-byte, no extra data).
   const rmSttb = ((): { fc: number; lcb: number } => {
-    if (!rmAuthorList.length) return { fc: 0, lcb: 0 };
+    if (!anyRev) return { fc: 0, lcb: 0 };
     const fc = tbl.length;
     tbl.u16(0xffff); // fExtend
     tbl.u16(rmAuthorList.length); // cData
