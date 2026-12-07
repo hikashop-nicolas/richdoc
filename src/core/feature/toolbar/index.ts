@@ -17,7 +17,7 @@ import { setupFontPicker } from "./font-picker";
 import { setupTouchBar } from "./touch-bar";
 import { askText, caretRect, fitX } from "../popover";
 import type { FieldKind } from "../form-fields";
-import { LIST_PRESETS, applyListPreset, labelStyledLists, shiftItemLevel, styleNewSublist, type ListPreset } from "../../liststyle";
+import { LIST_PRESETS, applyListPreset, customPreset, labelStyledLists, matchLevelIndent, shiftItemLevel, styleNewSublist, type ListPreset, type LvlFmt } from "../../liststyle";
 import {
   alignIcon, indentIcon, bulletIcon, numberIcon, linkIcon, pbIcon, imgIcon, cmtIcon,
   supIcon, subIcon, lineSpacingIcon, textOptionsIcon, tableIcon, fieldIcon, furiganaIcon, footnoteIcon, bookmarkIcon, xrefIcon, captionIcon, equationIcon, symbolIcon, borderIcon, undoIcon, redoIcon, caret, styleGroupSvg, insertGroupSvg, INSERT_ICONS, clearFormatIcon,
@@ -721,6 +721,7 @@ export function setupToolbar(deps: ToolbarDeps) {
     }
     sub.appendChild(li);
     shiftItemLevel(li, 1);
+    matchLevelIndent(li);
   };
   const outdentLi = (li: HTMLElement) => {
     const parentList = li.parentElement as HTMLElement | null;
@@ -741,6 +742,7 @@ export function setupToolbar(deps: ToolbarDeps) {
     outerList.insertBefore(li, grandLi.nextElementSibling);
     if (!parentList.children.length) parentList.remove();
     shiftItemLevel(li, -1);
+    matchLevelIndent(li);
   };
   const adjustIndent = (dir: 1 | -1) => {
     getActiveEl().focus();
@@ -1501,6 +1503,26 @@ export function setupToolbar(deps: ToolbarDeps) {
   });
   startRow.append(startLabel, startIn);
   listMenu.appendChild(startRow);
+  // Define a new bullet (any symbol) or number format (its label, %1 = the number).
+  const defHead = document.createElement("div");
+  defHead.className = "docxedit-list-head";
+  defHead.textContent = t("listDefine");
+  const defRow = document.createElement("div");
+  defRow.className = "docxedit-list-start";
+  const defFmt = document.createElement("select");
+  defFmt.setAttribute("aria-label", t("listDefineFormat"));
+  for (const [v, label] of [["bullet", t("listBullets")], ["decimal", "1, 2, 3"], ["lowerLetter", "a, b, c"], ["upperLetter", "A, B, C"], ["lowerRoman", "i, ii, iii"], ["upperRoman", "I, II, III"]]) defFmt.add(new Option(label, v));
+  const defText = document.createElement("input");
+  defText.type = "text";
+  defText.size = 5;
+  defText.value = "★";
+  defText.setAttribute("aria-label", t("listDefineText"));
+  defFmt.addEventListener("change", () => { defText.value = defFmt.value === "bullet" ? "★" : "%1)"; });
+  const applyDef = () => { pickStyle(customPreset(defFmt.value as LvlFmt, defText.value)); closeListMenu(true); };
+  defText.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); applyDef(); } });
+  const defOk = menuItem(t("apply"), applyDef);
+  defRow.append(defFmt, defText, defOk);
+  listMenu.append(defHead, defRow);
   listMenu.addEventListener("keydown", (e) => {
     if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); closeListMenu(true); }
   });

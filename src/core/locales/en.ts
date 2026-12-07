@@ -534,6 +534,9 @@ const dict: Dict = {
   listNumbers: "Numbers",
   listMultilevel: "Multilevel",
   listStartAtLabel: "Start at",
+  listDefine: "Define new",
+  listDefineFormat: "Bullet or number format",
+  listDefineText: "Symbol or label (%1 = number)",
   // Touch selection bar.
   touchBar: "Selection formatting",
   clearFormatting: "Clear formatting",

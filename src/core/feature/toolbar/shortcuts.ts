@@ -160,6 +160,20 @@ export function setupShortcuts(deps: ShortcutDeps) {
     before.setEnd(range.startContainer, range.startOffset);
     return before.toString().replace(/\u200b/g, "") === "" ? li : null;
   };
+  // Enter on an empty nested item promotes it one level, as in Word, instead of leaving the list.
+  const onEnter = (e: KeyboardEvent) => {
+    if (e.key !== "Enter" || e.shiftKey || e.metaKey || e.ctrlKey || e.altKey || e.isComposing) return;
+    if (!inEditingHost(e.target as HTMLElement | null)) return;
+    const li = itemAtStart();
+    if (!li || li.parentElement?.parentElement?.tagName !== "LI") return;
+    const own = Array.from(li.childNodes).filter((n) => !(n.nodeType === 1 && /^(UL|OL)$/.test((n as Element).tagName)));
+    if (own.some((n) => (n.textContent ?? "").replace(/\u200b/g, "") !== "" || (n.nodeType === 1 && (n as Element).querySelector("img, .docx-shape")))) return;
+    e.preventDefault();
+    listIndent(li, -1);
+    mark();
+    syncToolbarState();
+  };
+  wrap.addEventListener("keydown", onEnter);
   const onTab = (e: KeyboardEvent) => {
     if (e.key !== "Tab" || e.metaKey || e.ctrlKey || e.altKey) return;
     if (!inEditingHost(e.target as HTMLElement | null)) return;
@@ -195,6 +209,7 @@ export function setupShortcuts(deps: ShortcutDeps) {
     wrap.removeEventListener("keydown", onShortcut);
     wrap.removeEventListener("keydown", onFnKey);
     wrap.removeEventListener("keydown", onTab);
+    wrap.removeEventListener("keydown", onEnter);
   };
   return { teardown };
 }

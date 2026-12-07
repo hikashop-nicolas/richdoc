@@ -305,3 +305,46 @@ describe("Word shortcuts", () => {
     }
   });
 });
+
+describe("lists", () => {
+  const LIST = '<ul><li style="margin-left:38px">a</li><li style="margin-left:38px">b<ul><li style="margin-left:57px">b1</li></ul></li><li style="margin-left:38px">c</li><li style="margin-left:38px">d</li></ul>';
+  const withList = () => {
+    const m = mount();
+    m.doc.innerHTML = LIST;
+    return m;
+  };
+  it("Tab lines a demoted item up with the existing level-2 items", () => {
+    const m = withList();
+    m.select("c", true);
+    m.key("Tab");
+    const c = Array.from(m.doc.querySelectorAll("li")).find((l) => l.firstChild?.textContent === "c")!;
+    expect(c.parentElement!.parentElement!.tagName).toBe("LI");
+    expect(c.style.marginLeft).toBe("57px");
+    m.done();
+  });
+  it("Enter on an empty nested item promotes it one level", () => {
+    const m = withList();
+    const b1 = Array.from(m.doc.querySelectorAll("li")).find((l) => l.textContent === "b1")!;
+    b1.innerHTML = "<br>";
+    const r = document.createRange();
+    r.setStart(b1, 0);
+    getSelection()!.removeAllRanges();
+    getSelection()!.addRange(r);
+    const e = new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true });
+    b1.dispatchEvent(e);
+    expect(e.defaultPrevented).toBe(true);
+    expect(b1.parentElement).toBe(m.doc.querySelector("ul"));
+    expect(b1.style.marginLeft).toBe("38px");
+    m.done();
+  });
+  it("defines a custom bullet from the list menu", () => {
+    const m = withList();
+    m.select("a", true);
+    m.btn("List styles and numbering").click();
+    const text = m.host.querySelector<HTMLInputElement>('input[aria-label="Symbol or label (%1 = number)"]')!;
+    text.value = "→";
+    text.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    expect(m.doc.querySelector("ul")!.getAttribute("data-rdoc-ltext")).toBe("→");
+    m.done();
+  });
+});
