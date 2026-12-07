@@ -224,4 +224,22 @@ describe("doc structures Word for the web requires", () => {
     const w2 = readCfb(eq).get("WordDocument")!;
     expect(w2.some((_, i) => [0x03, 0x24, 0x01, 0x61, 0x24, 0x01].every((b, k) => w2[i + k] === b))).toBe(true);
   });
+
+  it("keeps every style's bchUpe equal to its cbStd, a resave's Normal included", () => {
+    // A resave sets the Normal style's language (both lid sprms), growing its STD.
+    const out = htmlToDoc("<p>x</p>", undefined, [], [], undefined, { source: htmlToDoc("<p>x</p>") });
+    for (const doc of [htmlToDoc("<p>x</p>"), out]) {
+      const { fib } = open(doc);
+      const s = readCfb(doc), tbl = s.get(fib.tableStream)!, p = fib.fc(FC.stshf), st = tbl.subarray(p.fc, p.fc + p.lcb);
+      const dv = new DataView(st.buffer, st.byteOffset, st.byteLength);
+      const cstd = dv.getUint16(4, true);
+      let i = 2 + dv.getUint16(0, true), seen = 0;
+      for (let k = 0; k < cstd; k++) {
+        const cb = dv.getUint16(i, true);
+        if (cb) { expect(dv.getUint16(i + 2 + 6, true)).toBe(cb); seen++; }
+        i += 2 + cb;
+      }
+      expect(seen).toBeGreaterThan(5);
+    }
+  });
 });

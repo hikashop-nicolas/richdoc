@@ -1783,6 +1783,7 @@ function withStyleChpx(std: Uint8Array, cbBase: number, set: Map<number, number[
   grown.set(add, end);
   grown.set(out.subarray(end), end + add.length);
   new DataView(grown.buffer).setUint16(p, cbChpx + add.length, true);
+  new DataView(grown.buffer).setUint16(6, grown.length, true); // bchUpe must stay equal to cbStd
   return grown;
 }
 
