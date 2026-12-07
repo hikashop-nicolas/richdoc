@@ -5,6 +5,27 @@
 
 import type { BlockSplit } from "./page";
 
+/** Fragments of one table split across pages share this group id (merged back before measuring). */
+export const TSPLIT_ATTR = "data-rdoc-tsplit";
+export const SPLITCOL_ATTR = "data-rdoc-splitcol"; // marks a colgroup added only to lock split-table widths
+
+// Freeze a table's rendered column widths so its row heights survive being split across fragments.
+export function readTableLock(t: HTMLTableElement, rows: HTMLElement[]): { widths: number[]; width: number } | undefined {
+  const bodyRow = rows.find((r) => r.children.length) ?? rows[0];
+  if (!bodyRow) return undefined;
+  return { widths: Array.from(bodyRow.children).map((c) => (c as HTMLElement).getBoundingClientRect().width), width: t.getBoundingClientRect().width };
+}
+export function applyTableLock(t: HTMLTableElement, lock: { widths: number[]; width: number }): void {
+  if (t.dataset.rdocSplitw === undefined) t.dataset.rdocSplitw = t.style.width;
+  t.style.width = `${lock.width}px`;
+  t.style.tableLayout = "fixed";
+  const cg = document.createElement("colgroup");
+  cg.setAttribute(SPLITCOL_ATTR, "1");
+  for (const w of lock.widths) { const col = document.createElement("col"); col.style.width = `${w}px`; cg.appendChild(col); }
+  t.insertBefore(cg, t.firstChild);
+}
+
+
 const INNER = "is-inner";
 const SPLITTABLE = new Set(["P", "UL", "OL", "BLOCKQUOTE", "PRE", "H1", "H2", "H3", "H4", "H5", "H6"]);
 const CONTAINER = new Set(["UL", "OL", "BLOCKQUOTE", "LI", "DIV"]);
@@ -31,9 +52,9 @@ export function removeInnerSpacers(root: HTMLElement): void {
   }
 }
 
-function spacerEl(tag: "div" | "span", h: number): HTMLElement {
+function spacerEl(tag: "div" | "span", h: number, inner = true): HTMLElement {
   const sp = document.createElement(tag);
-  sp.className = `docxedit-pagespacer ${INNER}`;
+  sp.className = inner ? `docxedit-pagespacer ${INNER}` : "docxedit-pagespacer";
   sp.contentEditable = "false";
   sp.setAttribute("aria-hidden", "true");
   sp.style.cssText = tag === "span" ? `display:inline-block;width:100%;height:${h}px;vertical-align:top` : `height:${h}px`;
@@ -99,6 +120,38 @@ export function createSplitter(kids: HTMLElement[], z: number) {
     }
   };
 
+  // Candidate breaks between the rows of a table: the rows from the break on move to a new
+  // fragment (same split group, columns locked to their measured widths).
+  const tableCands = (t: HTMLTableElement, base: number, out: Cand[]): void => {
+    const rc = (t.tBodies[0] as HTMLElement | undefined) ?? t;
+    const rows = Array.from(rc.children).filter((r) => r.tagName === "TR") as HTMLTableRowElement[];
+    if (rows.length < 2) return;
+    // A row spanned into from above cannot start a fragment.
+    const spannedTo = rows.map(() => 0);
+    rows.forEach((r, k) => { for (const c of Array.from(r.cells)) for (let d = 1; d < c.rowSpan && k + d < rows.length; d++) spannedTo[k + d] = 1; });
+    let lock: ReturnType<typeof readTableLock> | null = null;
+    rows.forEach((row, k) => {
+      if (k === 0 || spannedTo[k]) return;
+      const y = (row.getBoundingClientRect().top - base) / z;
+      out.push({
+        y, fit: y,
+        point: () => { if (!t.querySelector(`:scope > colgroup[${SPLITCOL_ATTR}]`)) lock ??= readTableLock(t, rows) ?? null; },
+        insert: (h) => {
+          if (lock && !t.querySelector(`:scope > colgroup[${SPLITCOL_ATTR}]`)) applyTableLock(t, lock);
+          const gid = t.getAttribute(TSPLIT_ATTR) ?? "ts" + Math.random().toString(36).slice(2, 9);
+          t.setAttribute(TSPLIT_ATTR, gid);
+          const frag = t.cloneNode(false) as HTMLElement; // shell only (attrs + style)
+          const cg = t.querySelector(`:scope > colgroup[${SPLITCOL_ATTR}]`);
+          if (cg) frag.appendChild(cg.cloneNode(true));
+          let dst: HTMLElement = frag;
+          if (t.tBodies[0]) { dst = document.createElement("tbody"); frag.appendChild(dst); }
+          for (let n: Element | null = row; n; ) { const next: Element | null = n.nextElementSibling; dst.appendChild(n); n = next; }
+          t.after(spacerEl("div", h, false), frag);
+        },
+      });
+    });
+  };
+
   const isContainer = (el: Element): boolean => {
     if (!CONTAINER.has(el.tagName) || el.classList.length && el.tagName === "DIV") return false;
     const kids = Array.from(el.children);
@@ -127,7 +180,8 @@ export function createSplitter(kids: HTMLElement[], z: number) {
     if (!c) {
       c = [];
       const el = kids[i];
-      if (el && SPLITTABLE.has(el.tagName) && el.getAttribute("contenteditable") !== "false" && !el.classList.contains("docx-pagebreak")) {
+      if (el?.tagName === "TABLE") tableCands(el as HTMLTableElement, el.getBoundingClientRect().top, c);
+      else if (el && SPLITTABLE.has(el.tagName) && el.getAttribute("contenteditable") !== "false" && !el.classList.contains("docx-pagebreak")) {
         cands(el, el.getBoundingClientRect().top, c);
         c.sort((a, b) => a.y - b.y);
       }

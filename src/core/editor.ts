@@ -7,7 +7,7 @@ import { t, getLocale } from "./i18n";
 import { numFmtOf } from "./fieldfmt";
 import { formatPageNumber, firstFontFamily, fontSizeToHalfPt } from "./util";
 import { defaultPageGeometry, paginate } from "./page";
-import { createSplitter, removeInnerSpacers } from "./page-split";
+import { SPLITCOL_ATTR, TSPLIT_ATTR, applyTableLock, createSplitter, readTableLock, removeInnerSpacers } from "./page-split";
 import type { Adapter, BlockChanges, BlockPosition, DocExtra, EditorOptions, RichEditor, RichDoc, SecGeom, Note, UndoHandler } from "./types";
 import { setupComments } from "./feature/comments";
 import { setupImages } from "./feature/images";
@@ -38,11 +38,9 @@ import "../adapters/docx/docxedit.css";
 // fragments (each at most one content page), which the block-level paginator then places
 // cleanly. Fragments of one original table share a data-rdoc-tsplit group id; they are merged
 // back before every measurement and before saving so the model always sees one whole table.
-const TSPLIT_ATTR = "data-rdoc-tsplit";
 function tableRowContainer(t: HTMLTableElement): HTMLElement {
   return (t.tBodies[0] as HTMLElement | undefined) ?? t;
 }
-const SPLITCOL_ATTR = "data-rdoc-splitcol"; // marks a colgroup added only to lock split-table widths
 const TOC_SEL = ".docx-field-toc";
 // The row container and per-row list differ between a table (rows in the tbody) and a TOC field
 // (its entry rows are direct children); everything else about splitting is shared.
@@ -131,22 +129,6 @@ function splitTallTables(parent: HTMLElement, contentHeight: number, firstBudget
     });
   }
 }
-// Freeze a table's rendered column widths so its row heights survive being split across fragments.
-function readTableLock(t: HTMLTableElement, rows: HTMLElement[]): { widths: number[]; width: number } | undefined {
-  const bodyRow = rows.find((r) => r.children.length) ?? rows[0];
-  if (!bodyRow) return undefined;
-  return { widths: Array.from(bodyRow.children).map((c) => (c as HTMLElement).getBoundingClientRect().width), width: t.getBoundingClientRect().width };
-}
-function applyTableLock(t: HTMLTableElement, lock: { widths: number[]; width: number }): void {
-  if (t.dataset.rdocSplitw === undefined) t.dataset.rdocSplitw = t.style.width;
-  t.style.width = `${lock.width}px`;
-  t.style.tableLayout = "fixed";
-  const cg = document.createElement("colgroup");
-  cg.setAttribute(SPLITCOL_ATTR, "1");
-  for (const w of lock.widths) { const col = document.createElement("col"); col.style.width = `${w}px`; cg.appendChild(col); }
-  t.insertBefore(cg, t.firstChild);
-}
-
 // Greedy fill of page boxes: each box takes as many blocks as fit (`full(box)` says it overflowed;
 // a lone oversized block stays). The fitting count is searched (gallop from the previous box's
 // count, then bisect), so a box costs a few layouts instead of one per block. A block for which
