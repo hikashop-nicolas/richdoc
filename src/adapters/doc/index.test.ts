@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import type { Note } from "../../core/types";
 import { isCfb, readCfb, writeCfb } from "./cfb";
 import { FC, parseFib, parsePieceTable, readPieceText } from "./fib";
-import { docHeadingStyles, docToHtml, docToParts, parseSepx } from "./read";
+import { docDefaultLang, docHeadingStyles, docToHtml, docToParts, parseSepx } from "./read";
 import { EQUATION_DOC_GZ_B64, HEADER_TEXTBOX_DOC_GZ_B64, SHAPE_DOC_GZ_B64, STYLE_ALIGN_DOC_GZ_B64, TEXTBOX_DOC_GZ_B64 } from "./textbox.fixture";
 import { htmlToDoc } from "./write";
 import { createDocAdapter } from "./index";
@@ -915,5 +915,38 @@ describe("picture layout and size", () => {
     const a = Uint8Array.from(atob(raw0), (c) => c.charCodeAt(0)), b = Uint8Array.from(atob(after.getAttribute("data-doc-pic")!), (c) => c.charCodeAt(0));
     expect(b.length).toBe(a.length);
     expect(Array.from(b.subarray(68))).toEqual(Array.from(a.subarray(68))); // the picture itself
+  });
+});
+
+describe("document properties and language kept from the source", () => {
+  // A source .doc of ours, with its Normal style's language and its SummaryInformation changed.
+  const source = (lid: number, marker: number[]) => {
+    const s = readCfb(htmlToDoc('<p>Date: <span class="docx-field" data-field="DATE" contenteditable="false">19/11/2010</span></p>'));
+    const table = s.get("1Table")!.slice();
+    const at = table.findIndex((_, i) => table[i] === 0x6d && table[i + 1] === 0x48); // sprmCRgLid0_80
+    table[at + 2] = lid & 0xff;
+    table[at + 3] = lid >> 8;
+    const si = s.get("\x05SummaryInformation")!.slice();
+    si.set(marker, 4000);
+    return writeCfb([
+      { name: "WordDocument", data: s.get("WordDocument")! },
+      { name: "1Table", data: table },
+      { name: "\x05SummaryInformation", data: si },
+      { name: "\x05DocumentSummaryInformation", data: s.get("\x05DocumentSummaryInformation")! },
+    ]);
+  };
+
+  it("keeps the source's SummaryInformation (dates, editing time) on a resave", () => {
+    const src = source(0x0409, [0x52, 0x44, 0x4f, 0x43]);
+    const out = htmlToDoc(docToParts(src).body, undefined, [], [], undefined, { source: src });
+    expect(Array.from(readCfb(out).get("\x05SummaryInformation")!.subarray(4000, 4004))).toEqual([0x52, 0x44, 0x4f, 0x43]);
+  });
+
+  it("keeps the source's default language, which a reader formats recomputed dates by", () => {
+    const src = source(0x0809, []);
+    expect(docDefaultLang(src)).toBe(0x0809);
+    const out = htmlToDoc(docToParts(src).body, undefined, [], [], undefined, { source: src });
+    expect(docDefaultLang(out)).toBe(0x0809);
+    expect(docDefaultLang(htmlToDoc("<p>x</p>"))).toBe(0x0409);
   });
 });
