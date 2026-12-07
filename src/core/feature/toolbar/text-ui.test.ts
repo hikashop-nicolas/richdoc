@@ -71,3 +71,54 @@ describe("clear formatting", () => {
     m.done();
   });
 });
+
+describe("paragraph styles", () => {
+  const styleSel = (m: ReturnType<typeof mount>) => m.host.querySelector<HTMLSelectElement>('select[aria-label="Paragraph style"]')!;
+  const pick = (sel: HTMLSelectElement, v: string) => { sel.value = v; sel.dispatchEvent(new Event("change")); };
+
+  it("offers Heading 4-6, Title, Subtitle and Quote", () => {
+    const m = mount();
+    const vals = Array.from(styleSel(m).options).map((o) => o.value);
+    for (const v of ["H4", "H5", "H6", "b:Title", "b:Subtitle", "b:Quote"]) expect(vals).toContain(v);
+    m.done();
+  });
+
+  it("applies a built-in Title as a saved named style, with Normal after it", async () => {
+    const m = mount();
+    m.select("two", true);
+    pick(styleSel(m), "b:Title");
+    const p = m.doc.querySelector("p")!;
+    expect(p.getAttribute("data-rdoc-style")).toBe("Title");
+    const { unzipSync, strFromU8 } = await import("fflate");
+    const files = unzipSync(await m.ed.getBytes());
+    const styles = strFromU8(files["word/styles.xml"]!);
+    expect(styles).toMatch(/w:styleId="Title"/);
+    expect(styles).toMatch(/<w:name w:val="Title"\/>/);
+    expect(strFromU8(files["word/document.xml"]!)).toMatch(/<w:pStyle w:val="Title"\/>/);
+    // Title shows once: now under the document styles.
+    expect(Array.from(styleSel(m).options).find((o) => o.value === "b:Title")!.hidden).toBe(true);
+    m.done();
+  });
+
+  it("updates a style to match the paragraph and can rename it", async () => {
+    const m = mount();
+    m.select("two", true);
+    pick(styleSel(m), "b:Quote");
+    const p = m.doc.querySelector("p")!;
+    p.style.textAlign = "center";
+    m.select("two", true);
+    pick(styleSel(m), "__updatepara__");
+    expect(p.style.textAlign).toBe("");
+    m.select("two", true);
+    pick(styleSel(m), "__editpara__");
+    const name = m.host.querySelector<HTMLInputElement>('input[aria-label="Style name"]')!;
+    expect(name.disabled).toBe(false);
+    name.value = "Pull quote";
+    name.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    const { unzipSync, strFromU8 } = await import("fflate");
+    const styles = strFromU8(unzipSync(await m.ed.getBytes())["word/styles.xml"]!);
+    expect(styles).toMatch(/<w:name w:val="Pull quote"\/>/);
+    expect(styles).toMatch(/w:styleId="Quote"[\s\S]*<w:jc w:val="center"\/>/);
+    m.done();
+  });
+});

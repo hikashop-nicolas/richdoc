@@ -1865,6 +1865,14 @@ function addOdtStyles(files: Record<string, Uint8Array>, styles: NewStyle[]): vo
       st.setAttributeNS(NS.style, "style:display-name", s.name);
       st.setAttributeNS(NS.style, "style:family", s.kind === "paragraph" ? "paragraph" : "text");
     }
+    else if (st.hasAttribute("style:display-name") || s.name !== s.id) st.setAttributeNS(NS.style, "style:display-name", s.name); // renamed
+    if (s.kind === "paragraph") {
+      for (const [attr, v] of [["style:parent-style-name", s.basedOn], ["style:next-style-name", s.next]] as const) {
+        if (v === undefined) continue;
+        if (v && v !== s.id) st.setAttributeNS(NS.style, attr, v);
+        else st.removeAttributeNS(NS.style, attr.slice(6)); // "" = the default style
+      }
+    }
     if (s.kind === "paragraph") {
       const a = ODF_ALIGN[c["text-align"] ?? ""];
       const align = a && a !== "left" ? (a === "right" ? "end" : a === "center" ? "center" : "justify") : undefined;

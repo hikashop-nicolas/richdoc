@@ -256,6 +256,9 @@ export interface NewStyle {
   name: string;
   kind: "paragraph" | "character";
   css: Record<string, string>;
+  /** Paragraph styles: the style it is based on and the next paragraph's style (ids, "" = Normal); unset = unchanged. */
+  basedOn?: string;
+  next?: string;
 }
 
 /** The document-wide default run font and size, as the editor applies them to the page. */

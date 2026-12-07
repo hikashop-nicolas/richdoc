@@ -2586,6 +2586,7 @@ function addNewStyles(files: Record<string, Uint8Array>, styles: NewStyle[]): vo
   const SIDES = ["top", "right", "bottom", "left"] as const;
   const RPR_MODELED = new Set(["w:rFonts", "w:b", "w:i", "w:u", "w:strike", "w:color", "w:sz", "w:shd"]);
   const directChild = (parent: Element, tag: string): Element | undefined => Array.from(parent.children).find((c) => c.tagName === tag);
+  const defaultParaId = Array.from(doc.getElementsByTagName("w:style")).find((st) => (st.getAttributeNS(W, "type") ?? st.getAttribute("w:type")) === "paragraph" && /^(1|true|on)$/.test(st.getAttributeNS(W, "default") ?? st.getAttribute("w:default") ?? ""))?.getAttributeNS(W, "styleId") ?? (existingById.has("Normal") ? "Normal" : "");
   for (const s of styles) {
     const c = s.css;
     const prev = existingById.get(s.id);
@@ -2594,6 +2595,19 @@ function addNewStyles(files: Record<string, Uint8Array>, styles: NewStyle[]): vo
       st.setAttributeNS(W, "w:type", s.kind === "paragraph" ? "paragraph" : "character");
       st.setAttributeNS(W, "w:styleId", s.id);
       valEl(st, "w:name", s.name);
+    }
+    else directChild(st, "w:name")?.setAttributeNS(W, "w:val", s.name); // renamed
+    // Based on / next style, right after w:name in schema order; "" = the default paragraph style.
+    for (const [tag, v] of [["w:basedOn", s.basedOn], ["w:next", s.next]] as const) {
+      if (v === undefined || s.kind !== "paragraph") continue;
+      const old = directChild(st, tag);
+      if (old) st.removeChild(old);
+      const id = v || defaultParaId;
+      if (!id || id === s.id && tag === "w:basedOn") continue;
+      const e = el(tag);
+      e.setAttributeNS(W, "w:val", id);
+      const after = tag === "w:next" ? directChild(st, "w:basedOn") ?? directChild(st, "w:aliases") ?? directChild(st, "w:name") : directChild(st, "w:aliases") ?? directChild(st, "w:name");
+      st.insertBefore(e, after ? after.nextSibling : st.firstChild);
     }
     if (s.kind === "paragraph") {
       const hasBorder = SIDES.some((s) => parseCssBorder(c[`border-${s}`]));

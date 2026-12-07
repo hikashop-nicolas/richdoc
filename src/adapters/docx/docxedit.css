@@ -844,3 +844,7 @@
 .rdoc-docfield-fmt .docxedit-menu-item[aria-pressed="true"] { font-weight: 600; }
 .rdoc-docfield-fmt .docxedit-menu-item[aria-pressed="true"]::before { content: "✓ "; }
 .docx-fnref.is-selected { outline: 1px solid #4472c4; outline-offset: 1px; border-radius: 2px; }
+/* Numeric fields and selects with a caption inside dialogs and popovers. */
+.docxedit-dialog-num { display: inline-flex; flex-direction: column; gap: 3px; font-size: 12px; color: var(--rdoc-muted, #aeb4bd); }
+.docxedit-dialog-num input, .docxedit-dialog-num select { width: 84px; padding: 5px 7px; border: 1px solid var(--rdoc-btn-border, #4a4f57); border-radius: 6px; background: var(--rdoc-chrome2, #1f2329); color: var(--rdoc-canvas, #e6e8ec); font: 13px system-ui, sans-serif; }
+.docxedit-dialog-num select { width: 132px; }
