@@ -17,6 +17,7 @@ const ALL: ShapeWrap[] = ["inline", "square", "tight", "topbottom", "behind", "f
 function create(id: string): HTMLElement | undefined {
   const el = docxShapeHooks.create!(id);
   if (!el) return el;
+  el.setAttribute("data-doc-upright", ""); // a .doc keeps the text upright when the shape turns
   const e = galleryPreset(id);
   if (e.prst !== id && el.hasAttribute("data-shape-prst")) {
     el.setAttribute("data-shape-prst", e.prst);

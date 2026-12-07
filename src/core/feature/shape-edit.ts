@@ -299,7 +299,7 @@ export function setupShapeEdit(deps: ShapeEditDeps) {
   };
   rotIn.addEventListener("change", () => {
     const d = ((parseFloat(rotIn.value) || 0) % 360 + 360) % 360;
-    if (!modelOpts({ rot: d })) extra((b) => { b.style.transform = d ? `rotate(${d}deg)` : ""; });
+    if (!modelOpts({ rot: d })) extra((b) => { b.style.transform = d ? `rotate(${d}deg)` : ""; if (d) b.style.setProperty("--rdoc-rot", `${d}deg`); else b.style.removeProperty("--rdoc-rot"); });
   });
   dashSel.addEventListener("change", () => {
     if (!modelOpts({ dash: dashSel.value as "solid" | "dashed" | "dotted" })) extra((b) => { if (b.style.borderTopStyle && b.style.borderTopStyle !== "none") b.style.borderStyle = dashSel.value; });
