@@ -74,6 +74,10 @@ export function createDocAdapter(bytes: Uint8Array): Adapter {
         comments: parts.comments ?? [],
         page: sourcePage,
         notes: parts.notes,
+        sectionBands: parts.sectionBands,
+        paragraphStyles: parts.paragraphStyles,
+        styleDefs: parts.styleDefs,
+        styleCss: parts.styleCss,
       };
     },
     // The .doc writer regenerates the whole file from the edited body HTML plus the footnote /
@@ -92,6 +96,7 @@ export function createDocAdapter(bytes: Uint8Array): Adapter {
         header: partBy("header"), footer: partBy("footer"), titlePage: first,
         firstHeader: pick("header:first", x.firstHeader, first), firstFooter: pick("footer:first", x.firstFooter, first),
         evenHeader: pick("header:even", x.evenHeader, even), evenFooter: pick("footer:even", x.evenFooter, even),
+        bands: Object.fromEntries(editedParts.filter((p) => /^(header|footer)@\d+$/.test(p.path)).map((p) => [p.path, p.html])),
       };
       return htmlToDoc(bodyHtml, geom, notes, comments, hf, { source: original, facingPages: even });
     },

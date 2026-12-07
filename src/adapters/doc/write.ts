@@ -1,6 +1,6 @@
 import { readCfb, readCfbStorage, writeCfb, type CfbStorage } from "./cfb";
 import { FC } from "./fib";
-import { docDefaultLang, docDop, docHeadingStyles, docListSource, type ListSource } from "./read";
+import { docDefaultLang, docDop, docHeadingStyles, docListSource, docParaStyles, type DocParaStyle, type ListSource } from "./read";
 import { B64, b64 } from "./templates";
 import type { Note, PageGeometry } from "../../core/types";
 import { blockBorders, imageSizePx, type BlockBorderSide } from "../../core/util";
@@ -97,6 +97,18 @@ interface Para {
   frame?: Uint8Array; // positioned-frame sprms carried from the source
   tocTab?: boolean; // a TOC entry: right tab with dot leader at the text edge for its page number
   secBreak?: PageGeometry; // this paragraph ends a section with this geometry
+  secBands?: { header?: string; footer?: string }; // ...and its own header / footer keys
+  styleName?: string; // a named paragraph style of the source (data-rdoc-style)
+  firstLineTw?: number; // first-line indent (negative = hanging) -> sprmPDxaLeft1
+  rightTw?: number; // right indent -> sprmPDxaRight
+  line?: { dya: number; mult: boolean }; // line spacing -> sprmPDyaLine
+  shd?: string; // paragraph shading "rrggbb" -> sprmPShd80 + sprmPShd
+  keep?: boolean; // keep lines together -> sprmPFKeep
+  keepNext?: boolean; // keep with next -> sprmPFKeepFollow
+  widowOff?: boolean; // widow control switched off -> sprmPFWidowControl 0
+  bidi?: boolean; // right-to-left paragraph -> sprmPFBiDi
+  bidiJc?: number; // its logical alignment (0 start, 1 centre, 2 end, 3 justify) -> sprmPJc
+  tabs?: { pos: number; jc: number; tlc: number }[]; // custom tab stops (twips) -> sprmPChgTabsPapx
 }
 
 // The engine's SecGeom JSON (px) on a section-boundary paragraph -> a PageGeometry for buildSepx.
@@ -390,7 +402,7 @@ type HeadingStyle = { sizeHalf?: number; b?: boolean; i?: boolean };
 // listDefs: one nine-level list per list tree that needs its own (numbered or styled).
 // colW: the text column's width in px; storyDepth > 0 inside a story that holds no text boxes;
 // reorder: a shape was brought forward or sent back, so the drawing follows the shapes' z.
-const writeCtx: { ole: (id: number) => CfbStorage | null; used: Set<number>; eqs: Map<number, CfbStorage>; poolIds: Set<number>; headings: Map<number, HeadingStyle>; listDefs: ListDef[]; colW: number; storyDepth: number; reorder: boolean } = { ole: () => null, used: new Set(), eqs: new Map(), poolIds: new Set(), headings: new Map(), listDefs: [], colW: 624, storyDepth: 0, reorder: false };
+const writeCtx: { ole: (id: number) => CfbStorage | null; used: Set<number>; eqs: Map<number, CfbStorage>; poolIds: Set<number>; headings: Map<number, HeadingStyle>; listDefs: ListDef[]; colW: number; storyDepth: number; reorder: boolean; paraStyles: Map<string, DocParaStyle> } = { ole: () => null, used: new Set(), eqs: new Map(), poolIds: new Set(), headings: new Map(), listDefs: [], colW: 624, storyDepth: 0, reorder: false, paraStyles: new Map() };
 
 // A shape of the editor's (a carried .doc shape, or a new one): its anchor run, its text box
 // story with it. Untouched, it keeps its source bytes; edited or new, its records are rebuilt.
@@ -830,6 +842,37 @@ function formFieldRuns(el: HTMLElement, f: Fmt): Run[] {
 const frameShape = (el: Element): HTMLElement | null =>
   /^(P|H[1-6])$/.test(el.tagName) ? el.querySelector<HTMLElement>(":scope > .docx-shape[data-doc-frame]") : null;
 
+const TAB_JC: Record<string, number> = { left: 0, start: 0, center: 1, right: 2, end: 2, decimal: 3, bar: 4 };
+const TAB_TLC: Record<string, number> = { dot: 1, hyphen: 2, underscore: 3, heavy: 4, middleDot: 5 };
+// A block's first-line and right indents, line spacing, shading, tab stops, keep options and direction.
+function paraProps(el: HTMLElement): Partial<Para> {
+  const st = el.style, out: Partial<Para> = {};
+  const tw = (v: string) => { const n = parseFloat(v); return Number.isFinite(n) && /px$|^0$/.test(v.trim()) ? Math.round(n * 15) : /pt$/.test(v.trim()) ? Math.round(n * 20) : undefined; };
+  const ti = tw(st.textIndent);
+  if (ti) out.firstLineTw = Math.max(-31680, Math.min(31680, ti));
+  const mr = tw(st.marginRight);
+  if (mr && mr > 0) out.rightTw = mr;
+  const lh = st.lineHeight.trim();
+  if (/^[\d.]+$/.test(lh) && parseFloat(lh) > 0) out.line = { dya: Math.round(parseFloat(lh) * 240), mult: true };
+  else if (/^[\d.]+(px|pt)$/.test(lh)) { const v = tw(lh) ?? 0; if (v > 0) out.line = { dya: el.getAttribute("data-rdoc-linerule") === "atLeast" ? v : -v, mult: false }; }
+  else if (/^[\d.]+%$/.test(lh)) out.line = { dya: Math.round(parseFloat(lh) * 2.4), mult: true };
+  const bg = st.backgroundColor ? parseColor(st.backgroundColor) : undefined;
+  if (bg !== undefined) out.shd = [bg & 0xff, (bg >>> 8) & 0xff, (bg >>> 16) & 0xff].map((x) => x.toString(16).padStart(2, "0")).join("");
+  if (el.hasAttribute("data-rdoc-keepnext")) out.keepNext = true;
+  if (el.hasAttribute("data-rdoc-keeplines")) out.keep = true;
+  if (el.getAttribute("data-doc-widow") === "0") out.widowOff = true;
+  if ((el.getAttribute("dir") || "").toLowerCase() === "rtl") {
+    out.bidi = true;
+    const a = st.textAlign.toLowerCase();
+    out.bidiJc = a === "left" || a === "end" ? 2 : a === "center" ? 1 : a === "justify" ? 3 : 0;
+  }
+  try {
+    const stops = JSON.parse(el.getAttribute("data-rdoc-tabstops") || "[]") as { pos: number; val?: string; leader?: string }[];
+    if (Array.isArray(stops) && stops.length) out.tabs = stops.filter((x) => x.pos > 0).map((x) => ({ pos: Math.round(x.pos * 15), jc: TAB_JC[x.val ?? "left"] ?? 0, tlc: TAB_TLC[x.leader ?? ""] ?? 0 }));
+  } catch { /* malformed stops are dropped */ }
+  return out;
+}
+
 function parseHtml(bodyHtml: string, txbx = false): Para[] {
   const doc = new DOMParser().parseFromString(`<body>${bodyHtml}</body>`, "text/html");
   const paras: Para[] = [];
@@ -915,7 +958,7 @@ function parseHtml(bodyHtml: string, txbx = false): Para[] {
         const st = (child as HTMLElement).style;
         const fr = child.getAttribute("data-doc-frame");
         const frame = fr ? Uint8Array.from(atob(fr), (ch) => ch.charCodeAt(0)) : undefined;
-        paras.push({ align: blockAlign(child), runs, istd: level, list: listInfo, indentTwips: indent, spaceBeforeTw: px2tw(st.marginTop), spaceAfterTw: px2tw(st.marginBottom), secBreak, endChar: secBreak ? 0x0c : undefined, frame, borders: blockBorders(child as HTMLElement) });
+        paras.push({ align: blockAlign(child), runs, istd: level, list: listInfo, indentTwips: indent || (tag !== "li" && !srcIlfo ? px2tw(st.marginLeft) : undefined), spaceBeforeTw: px2tw(st.marginTop), spaceAfterTw: px2tw(st.marginBottom), secBreak, endChar: secBreak ? 0x0c : undefined, frame, borders: blockBorders(child as HTMLElement), ...paraProps(child as HTMLElement), styleName: level ? undefined : child.getAttribute("data-rdoc-style") || undefined, secBands: secBreak ? { header: child.getAttribute("data-rdoc-secheaderkey") || undefined, footer: child.getAttribute("data-rdoc-secfooterkey") || undefined } : undefined });
         for (const sub of subs) walk(sub, { ordered: sub.tagName === "OL", depth: (list?.depth ?? -1) + 1, def: list?.def });
       }
     }
@@ -1071,12 +1114,30 @@ function papxGrpprl(p: Para, textTw = 8640): Uint8Array {
   const sprms: { op: number; write: (b: Buf) => void }[] = [];
   const add = (op: number, write: (b: Buf) => void): void => { sprms.push({ op, write }); };
 
-  if (p.align) add(0x2403, (b) => b.u8(p.align));
+  // A right-to-left paragraph names start / end (sprmPJc): right is its start, left its end.
+  if (p.bidi) { if (p.bidiJc) add(0x2461, (b) => b.u8(p.bidiJc!)); }
+  else if (p.align) add(0x2403, (b) => b.u8(p.align));
   if (p.list && !p.list.viaStyle) {
     add(0x260a, (b) => b.u8(Math.min(p.list!.ilvl, LIST_LEVELS - 1))); // sprmPIlvl: which level
     add(0x460b, (b) => b.u16(p.list!.ilfo ?? (p.list!.ordered ? 2 : 1))); // sprmPIlfo: which list (1-based)
   }
-  if (p.indentTwips) add(0x840f, (b) => b.u16(p.indentTwips!)); // sprmPDxaLeft
+  if (p.indentTwips) add(0x840f, (b) => b.u16(p.indentTwips! & 0xffff)); // sprmPDxaLeft
+  if (p.rightTw) add(0x840e, (b) => b.u16(p.rightTw! & 0xffff)); // sprmPDxaRight
+  if (p.firstLineTw) add(0x8411, (b) => b.u16(p.firstLineTw! & 0xffff)); // sprmPDxaLeft1
+  if (p.line) add(0x6412, (b) => { b.u16(p.line!.dya & 0xffff); b.u16(p.line!.mult ? 1 : 0); }); // sprmPDyaLine
+  if (p.keep) add(0x2405, (b) => b.u8(1)); // sprmPFKeep
+  if (p.keepNext) add(0x2406, (b) => b.u8(1)); // sprmPFKeepFollow
+  if (p.widowOff) add(0x2431, (b) => b.u8(0)); // sprmPFWidowControl
+  if (p.bidi) add(0x2441, (b) => b.u8(1)); // sprmPFBiDi
+  if (p.shd) {
+    const hex = p.shd;
+    add(0x442d, (b) => b.u16(nearestIco(hex) << 5)); // sprmPShd80: the palette form
+    add(0xc64d, (b) => { b.u8(10); b.u8(0); b.u8(0); b.u8(0); b.u8(0xff); b.u8(parseInt(hex.slice(0, 2), 16)); b.u8(parseInt(hex.slice(2, 4), 16)); b.u8(parseInt(hex.slice(4, 6), 16)); b.u8(0); b.u16(0); }); // sprmPShd
+  }
+  if (p.tabs?.length && !p.tocTab) {
+    const t = p.tabs.slice(0, 64);
+    add(0xc60d, (b) => { b.u8(2 + t.length * 3); b.u8(0); b.u8(t.length); for (const x of t) b.u16(x.pos); for (const x of t) b.u8((x.jc & 7) | ((x.tlc & 7) << 3)); }); // sprmPChgTabsPapx
+  }
   if (p.spaceBeforeTw) add(0xa413, (b) => b.u16(p.spaceBeforeTw!)); // sprmPDyaBefore
   if (p.spaceAfterTw) add(0xa414, (b) => b.u16(p.spaceAfterTw!)); // sprmPDyaAfter
   // Paragraph borders: the Word 97 form (palette colour) for every reader, then the full colour.
@@ -1512,12 +1573,24 @@ function buildHeadingStd(n: number, list?: { ilfo: number; ilvl: number }, src?:
 }
 
 /** Lists the source gave through paragraph styles: per heading level, and extra list styles. */
-interface StyleLists { headings: Map<number, { ilfo: number; ilvl: number }>; extra: { ilfo: number; ilvl: number }[]; src?: Map<number, { sizeHalf?: number; b?: boolean; i?: boolean }> }
+interface StyleLists { headings: Map<number, { ilfo: number; ilvl: number }>; extra: { ilfo: number; ilvl: number }[]; src?: Map<number, { sizeHalf?: number; b?: boolean; i?: boolean }>; named?: { name: string; style: DocParaStyle }[] }
 const TEMPLATE_CSTD = (() => { const t = b64(B64.STSH); return new DataView(t.buffer, t.byteOffset, t.byteLength).getUint16(2, true); })();
+
+const hexPacked = (h: string) => { const n = parseInt(h.slice(1), 16); return ((n >> 16) & 0xff) | (n & 0xff00) | ((n & 0xff) << 16); };
+// A source style's paragraph and character sprms, as the writer writes them for a paragraph and a run.
+function styleParaPapx(st: DocParaStyle): Uint8Array {
+  const p = st.pap;
+  return papxGrpprl({ align: p.align ?? 0, runs: [], istd: 0, indentTwips: p.indentTwips, rightTw: p.rightTw, firstLineTw: p.firstLineTw, spaceBeforeTw: p.spaceBeforeTw, spaceAfterTw: p.spaceAfterTw, line: p.line, shd: p.shd?.slice(1), keep: p.keep, keepNext: p.keepNext, bidi: p.bidi, bidiJc: p.bidi && p.jcLogical ? p.align : undefined, tabs: p.tabAdd });
+}
+function styleParaChpx(st: DocParaStyle, ftc: (name: string) => number): Uint8Array {
+  const c = st.chp;
+  const hi = c.highlight ? HIGHLIGHT_PALETTE.find(([, v]) => v === parseInt(c.highlight!.slice(1), 16))?.[0] : undefined;
+  return chpxGrpprl({ text: "", b: !!c.b, i: !!c.i, u: !!c.u, strike: !!c.strike, caps: c.caps, smallCaps: c.smallCaps, sizeHalf: c.sizeHalf, color: c.color ? hexPacked(c.color) : undefined, font: c.font, highlight: hi, shd: c.shd ? hexPacked(c.shd) : undefined, iss: c.iss, vanish: c.vanish, dstrike: c.dstrike, kul: c.kul, dxaSpace: c.dxaSpace }, ftc);
+}
 
 // Rebuild the stylesheet, filling the template's empty istd 1..6 slots with Heading 1..6, then
 // one list style per list a source paragraph style carried (istd from TEMPLATE_CSTD up).
-function buildStshWithHeadings(lists: StyleLists = { headings: new Map(), extra: [] }, lang?: number): Uint8Array {
+function buildStshWithHeadings(lists: StyleLists = { headings: new Map(), extra: [] }, lang?: number, ftc: (name: string) => number = () => -1): Uint8Array {
   const tpl = b64(B64.STSH);
   const dv = new DataView(tpl.buffer, tpl.byteOffset, tpl.byteLength);
   const cbStshi = dv.getUint16(0, true);
@@ -1537,6 +1610,13 @@ function buildStshWithHeadings(lists: StyleLists = { headings: new Map(), extra:
   if (lang && stds[0]) stds[0] = withStyleLang(stds[0], cbBase, lang);
   for (let n = 1; n <= 9; n++) if (n <= 6 || lists.headings.has(n)) stds[n] = buildHeadingStd(n, lists.headings.get(n), lists.src?.get(n));
   lists.extra.forEach((l, k) => stds.push(buildParaStd(0x0ffe, cstd + k, `List Style ${k + 1}`, listPapx(l), new Uint8Array(0))));
+  // A source style keeps its built-in sti unless the template already has that one.
+  const stis = new Set(stds.map((d) => (d ? new DataView(d.buffer, d.byteOffset, d.byteLength).getUint16(0, true) & 0xfff : -1)));
+  for (const { name, style } of lists.named ?? []) {
+    const sti = style.sti !== 0x0ffe && !stis.has(style.sti) ? style.sti : 0x0ffe;
+    stis.add(sti);
+    stds.push(buildParaStd(sti, stds.length, name, styleParaPapx(style), styleParaChpx(style, ftc)));
+  }
   const out = new Buf();
   const head = tpl.slice(0, 2 + cbStshi);
   new DataView(head.buffer).setUint16(2, stds.length, true); // cstd
@@ -1653,16 +1733,27 @@ function buildCommentParas(text: string): Para[] {
 // story lengths for PlcfHdd. Empty when there is neither a header nor a footer.
 // Section 0's six stories in CP order: even header, odd (primary) header, even footer, odd
 // footer, first-page header, first-page footer.
-function buildHddParas(hf?: HeaderFooter): Para[] {
+// Six stories per section; a later section writes only the header / footer that differ from the
+// section before it (an empty story continues the previous one).
+function buildHddParas(hf?: HeaderFooter, secKeys: ({ header?: string; footer?: string } | undefined)[] = []): Para[] {
   const trail = (): Para => ({ align: 0, runs: [], istd: 0 });
   const story = (html?: string): Para[] => (html && html.trim() ? [...parseHtml(html, true), trail()] : []);
-  const slots = [hf?.evenHeader, hf?.header, hf?.evenFooter, hf?.footer, hf?.firstHeader, hf?.firstFooter];
+  const n = secKeys.length + 1;
+  const own = (s: number, band: "header" | "footer"): string | undefined => {
+    const key = s < n - 1 ? secKeys[s]?.[band] : undefined;
+    return key && hf?.bands?.[key] !== undefined ? hf.bands[key] : hf?.[band];
+  };
   const out: Para[] = [];
-  slots.forEach((html, k) => {
-    const paras = story(html);
-    if (paras[0]) paras[0].hddStory = k;
-    out.push(...paras);
-  });
+  for (let s = 0; s < n; s++) {
+    const h = own(s, "header"), f = own(s, "footer");
+    const slots = s === 0 ? [hf?.evenHeader, h, hf?.evenFooter, f, hf?.firstHeader, hf?.firstFooter]
+      : [undefined, h !== own(s - 1, "header") ? h || "<p><br></p>" : undefined, undefined, f !== own(s - 1, "footer") ? f || "<p><br></p>" : undefined, undefined, undefined];
+    slots.forEach((html, k) => {
+      const paras = story(html);
+      if (paras[0]) paras[0].hddStory = s * 6 + k;
+      out.push(...paras);
+    });
+  }
   return out;
 }
 
@@ -2100,6 +2191,8 @@ export interface HeaderFooter {
   firstHeader?: string;
   firstFooter?: string;
   titlePage?: boolean; // sprmSFTitlePage: the first page uses the first-page stories
+  /** Earlier sections' own header / footer, by the key their boundary paragraph carries. */
+  bands?: Record<string, string>;
 }
 
 export interface DocWriteOptions {
@@ -2122,6 +2215,7 @@ export function htmlToDoc(bodyHtml: string, page?: PageGeometry, notes?: Note[],
   writeCtx.poolIds = new Set();
   if (src) { try { for (const c of readCfbStorage(src, ["ObjectPool"])?.children ?? []) writeCtx.poolIds.add(Number(c.name.slice(1))); } catch { /* no pool */ } }
   writeCtx.headings = src ? docHeadingStyles(src) : new Map();
+  writeCtx.paraStyles = src ? docParaStyles(src) : new Map();
   writeCtx.colW = page ? page.widthPx - page.margin.left - page.margin.right : 624;
   writeCtx.storyDepth = 0;
   writeCtx.reorder = false;
@@ -2135,6 +2229,7 @@ export function htmlToDoc(bodyHtml: string, page?: PageGeometry, notes?: Note[],
     writeCtx.eqs = new Map();
     writeCtx.poolIds = new Set();
     writeCtx.headings = new Map();
+    writeCtx.paraStyles = new Map();
     writeCtx.listDefs = [];
   }
 }
@@ -2159,7 +2254,8 @@ function writeDoc(bodyHtml: string, page?: PageGeometry, notes?: Note[], comment
     return groups.length ? { kind, paras: [...groups.flat(), { align: 0, runs: [], istd: 0, noteBoundary: kind }] } : null;
   };
   // Subdocuments in Word's CP order: main, footnote, header/footer, comment, endnote.
-  const hddParas = buildHddParas(hf);
+  const secKeys = mainParas.filter((p) => p.secBreak).map((p) => p.secBands);
+  const hddParas = buildHddParas(hf, secKeys);
   const paras = [...mainParas];
   const regionStartIdx = new Map<SubKind, number>();
   let hddStartIdx = -1;
@@ -2219,8 +2315,20 @@ function writeDoc(bodyHtml: string, page?: PageGeometry, notes?: Note[], comment
     p.istd = TEMPLATE_CSTD + k;
   }
 
+  // Named paragraph styles of the source go after the list styles, one style each.
+  const namedStyles: { name: string; style: DocParaStyle }[] = [];
+  for (const p of paras) {
+    const st = p.styleName && p.istd === 0 ? writeCtx.paraStyles.get(p.styleName) : undefined;
+    if (!st) continue;
+    let k = namedStyles.findIndex((x) => x.name === p.styleName);
+    if (k < 0) k = namedStyles.push({ name: p.styleName!, style: st }) - 1;
+    p.istd = TEMPLATE_CSTD + styleLists.extra.length + k;
+  }
+  styleLists.named = namedStyles;
+
   // Collect fonts (base four match the template order) + any run fonts, build the table.
   const fontNames = ["Times New Roman", "Symbol", "Arial", "Times"];
+  for (const n of namedStyles) if (n.style.chp.font && !fontNames.some((f) => f.toLowerCase() === n.style.chp.font!.toLowerCase())) fontNames.push(n.style.chp.font);
   for (const p of paras) for (const r of p.runs) {
     if (r.font && !fontNames.some((n) => n.toLowerCase() === r.font!.toLowerCase())) fontNames.push(r.font);
   }
@@ -2318,8 +2426,9 @@ function writeDoc(bodyHtml: string, page?: PageGeometry, notes?: Note[], comment
   const ccpFtn = ccpOf("ftn"), ccpHdd = ccpOf("hdd"), ccpAtn = ccpOf("atn"), ccpEdn = ccpOf("edn"), ccpTxbx = ccpOf("txbx"), ccpHdrTxbx = ccpOf("hdrtxbx");
   // Each slot starts where it was written, or (empty) where the next written one starts.
   const slotCp: number[] = [];
-  for (let k = 5, next = ccpHdd; k >= 0; k--) { if (storyCp[k] != null) next = storyCp[k]! - hddBaseCp; slotCp[k] = next; }
-  // PlcfHdd: 6 footnote/endnote separator stories (empty) + section 0's six stories; the primary
+  const nSlots = 6 * (secKeys.length + 1);
+  for (let k = nSlots - 1, next = ccpHdd; k >= 0; k--) { if (storyCp[k] != null) next = storyCp[k]! - hddBaseCp; slotCp[k] = next; }
+  // PlcfHdd: 6 footnote/endnote separator stories (empty) + six stories per section; the primary
   // header is the odd-header (index 7), the primary footer the odd-footer (index 9).
   const plcfHdd = ccpHdd ? [0, 0, 0, 0, 0, 0, ...slotCp, ccpHdd, ccpHdd] : [];
   // Field boundaries in the main document, so Word recognises PAGE/NUMPAGES/HYPERLINK/EQ fields
@@ -2402,7 +2511,7 @@ function writeDoc(bodyHtml: string, page?: PageGeometry, notes?: Note[], comment
   if (floats) wd.set(floats.delay, delayBase);
 
   // 3. 1Table = STSH + PlcfSed + PlcfBteChpx + PlcfBtePapx + Clx + Sttbfffn.
-  const stsh = buildStshWithHeadings(styleLists, opts.source ? docDefaultLang(opts.source) : undefined);
+  const stsh = buildStshWithHeadings(styleLists, opts.source ? docDefaultLang(opts.source) : undefined, fontTable.ftc);
   const sttb = fontTable.bytes;
   const tbl = new Buf();
   const fcStshf = 0;
