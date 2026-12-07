@@ -2,7 +2,8 @@
 // piece table (Clx) that maps logical character positions to byte offsets. We parse only
 // the fields the reader needs; the writer builds a matching FIB in write.ts.
 
-import { decode16, decode8, isWw6Fib, ww6DbcsEncoding, ww6Encoding, ww6Fc, type Ww6Info } from "./ww6";
+import { ww2Fc } from "./word2";
+import { decode16, decode8, isWw6Fib, ww6DbcsEncoding, ww6Encoding, ww6Fc, ww6Olst, type Ww6Info } from "./ww6";
 
 // Indices into FibRgFcLcb97 (each entry is an fc/lcb pair of two uint32s).
 export const FC = {
@@ -106,33 +107,39 @@ export function parseFib(wd: Uint8Array): Fib {
 // Word 6 fc/lcb pairs this reader can use as they are (same layout as Word 97).
 const WW6_PAIRS = new Set([FC.stshf, FC.plcffndRef, FC.plcffndTxt, FC.plcfSed, FC.plcfHdd, FC.plcfBteChpx, FC.plcfBtePapx,
   FC.sttbfffn, FC.plcffldMom, FC.plcffldHdr, FC.plcffldFtn, FC.sttbfBkmk, FC.plcfBkf, FC.plcfBkl, FC.clx,
-  FC.plcfandRef, FC.plcfandTxt, FC.plcffldAtn, FC.plcfendRef, FC.plcfendTxt, FC.plcffldEdn]);
+  FC.plcfandRef, FC.plcfandTxt, FC.plcffldAtn, FC.plcfendRef, FC.plcfendTxt, FC.plcffldEdn, FC.dop]);
 
-/** A Word for Windows 1.x / 2.0 file: no compound file, the FIB at byte 0. */
+/** A Word for Windows 1.x / 2.0 file (wIdent 0xA59B / 0xA5DB): no compound file, the FIB at byte 0. */
 export function isWord2(b: Uint8Array): boolean {
-  return b.length >= 0x80 && b[0] === 0xdb && b[1] === 0xa5 && (b[2]! | (b[3]! << 8)) < 101;
+  return b.length >= 0x80 && (b[0] === 0xdb || b[0] === 0x9b) && b[1] === 0xa5 && (b[2]! | (b[3]! << 8)) < 101;
 }
 
-/** A Word 6 / Word 95 FIB: fixed offsets, fc/lcb pairs from 0x58 in the Word 97 order. With
-    `textOnly` (Word 1.x / 2.0, whose tables differ), only the text range and counts are used. */
-function parseFib6(wd: Uint8Array, textOnly = false): Fib {
+// Word 2 fc/cb pairs read as Word 6's (the same index): the text tables and the style sheet.
+const WW2_PAIRS = new Set([FC.stshf, FC.plcffndRef, FC.plcffndTxt, FC.plcfSed, FC.plcfHdd, FC.plcfBteChpx, FC.plcfBtePapx,
+  FC.sttbfffn, FC.plcffldMom, FC.plcffldHdr, FC.plcffldFtn, FC.clx]);
+
+/** A Word 6 / Word 95 FIB: fixed offsets, fc/lcb pairs from 0x58 in the Word 97 order. A Word 1.x /
+    2.0 FIB (`word2`) has the same counts, 6-byte pairs and its FKP page fields at 0x13e. */
+function parseFib6(wd: Uint8Array, word2 = false): Fib {
   const dv = new DataView(wd.buffer, wd.byteOffset, wd.byteLength);
   const u16 = (o: number) => (o + 2 <= wd.length ? dv.getUint16(o, true) : 0);
   const lw = (o: number) => dv.getInt32(o, true);
   const flags = u16(10);
+  const fcMin = dv.getUint32(0x18, true);
+  const w2 = (o: number) => (word2 && o + 2 <= fcMin ? u16(o) : 0); // a short Word 1 FIB lacks them
   const ww6: Ww6Info = {
-    extChar: !textOnly && ((flags >> 12) & 1) === 1,
-    textOnly,
+    extChar: !word2 && ((flags >> 12) & 1) === 1,
+    word2,
     // 16-bit text holds double-byte codes: their code page comes from the fonts' character sets
-    encoding: (!textOnly && ((flags >> 12) & 1) === 1 && ww6DbcsEncoding(wd, dv.getUint32(0x58 + FC.sttbfffn * 8, true), dv.getUint32(0x5c + FC.sttbfffn * 8, true))) || ww6Encoding(u16(6), u16(0x14)),
-    complex: !textOnly && ((flags >> 2) & 1) === 1,
-    fcMin: dv.getUint32(0x18, true),
+    encoding: (!word2 && ((flags >> 12) & 1) === 1 && ww6DbcsEncoding(wd, dv.getUint32(0x58 + FC.sttbfffn * 8, true), dv.getUint32(0x5c + FC.sttbfffn * 8, true))) || ww6Encoding(u16(6), word2 ? 0 : u16(0x14)),
+    complex: ((flags >> 2) & 1) === 1,
+    fcMin,
     fcMac: dv.getUint32(0x1c, true),
-    pnChpFirst: u16(0x18a),
-    cpnBteChp: u16(0x18e),
-    pnPapFirst: u16(0x18c),
-    cpnBtePap: u16(0x190),
-    num: { keys: new Map(), entries: [] },
+    pnChpFirst: word2 ? w2(0x13e) : u16(0x18a),
+    cpnBteChp: word2 ? w2(0x142) : u16(0x18e),
+    pnPapFirst: word2 ? w2(0x140) : u16(0x18c),
+    cpnBtePap: word2 ? w2(0x144) : u16(0x190),
+    num: { keys: new Map(), entries: [], olst: word2 ? undefined : ww6Olst(wd) },
   };
   return {
     tableStream: "WordDocument",
@@ -147,7 +154,8 @@ function parseFib6(wd: Uint8Array, textOnly = false): Fib {
     blobOffset: 0x58,
     wd,
     fc(index: number) {
-      return textOnly || !WW6_PAIRS.has(index as never) ? { fc: 0, lcb: 0 } : ww6Fc(wd, index);
+      if (word2) return WW2_PAIRS.has(index as never) ? ww2Fc(wd, index) : { fc: 0, lcb: 0 };
+      return !WW6_PAIRS.has(index as never) ? { fc: 0, lcb: 0 } : ww6Fc(wd, index);
     },
   };
 }

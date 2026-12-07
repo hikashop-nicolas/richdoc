@@ -11,7 +11,7 @@ import { inlineBlocks, presetSpPr } from "./shape-html";
 /** The Word 6 specifics the reader needs beside the shared Fib fields. */
 export interface Ww6Info {
   extChar: boolean; // fExtChar: text is 16-bit
-  textOnly?: boolean; // Word 1.x / 2.0: only the text is read
+  word2?: boolean; // Word 1.x / 2.0: 6-byte FIB pairs, CHP-prefix CHPXs, stc-keyed styles
   encoding: string; // TextDecoder label for 8-bit text and strings
   complex: boolean;
   fcMin: number;
@@ -150,6 +150,9 @@ const SIZE6: Record<number, number> = {
   194: 4, 195: 2, 196: 4, 197: 2, 198: 2, 199: 5, 200: 4,
 };
 
+/** A Word 6 sprm's operand size: bytes, -1 (one-byte size first), -2 (two-byte size first) or undefined. */
+export const sprmSize6 = (op: number): number | undefined => SIZE6[op];
+
 // Word 6 opcode -> the Word 97 sprm with the same operand.
 const SAME: Record<number, number> = {
   5: 0x2403, 7: 0x2405, 8: 0x2406, 9: 0x2407, 16: 0x840e, 17: 0x840f, 19: 0x8411, 20: 0x6412,
@@ -195,13 +198,41 @@ function tdef97(v: Uint8Array): number[] {
 
 /** Word 6 autonumbering met while reading paragraphs: each distinct ANLD + level gets a
  *  provisional list id, which ww6ListTables turns into real lists once the text is read. */
-export interface Ww6Numbering { keys: Map<string, number>; entries: { anld: Uint8Array; lvl: number }[] }
+export interface Ww6Numbering { keys: Map<string, number>; entries: { anld: Uint8Array; lvl: number }[]; olst?: Uint8Array }
+
+/** The first section's outline numbering (sprmSOlstAnm): an OLST, nine ANLVs then the shared text. */
+export function ww6Olst(wd: Uint8Array): Uint8Array | undefined {
+  const sed = ww6Fc(wd, 6);
+  if (sed.lcb < 16) return undefined;
+  const n = Math.floor((sed.lcb - 4) / 16);
+  for (let k = 0; k < n; k++) {
+    const at = sed.fc + (n + 1) * 4 + k * 12 + 2;
+    const fcSepx = (wd[at]! | (wd[at + 1]! << 8) | (wd[at + 2]! << 16) | (wd[at + 3]! << 24)) >>> 0;
+    if (fcSepx === 0xffffffff || fcSepx + 2 > wd.length) continue;
+    const o = findSprm6(wd.subarray(fcSepx + 2, Math.min(wd.length, fcSepx + 2 + (wd[fcSepx]! | (wd[fcSepx + 1]! << 8)))), 133);
+    if (o && o.length >= 148) return o;
+  }
+  return undefined;
+}
+
+// Outline level `lvl` (0-based) of an OLST as a Word 6 ANLD: its ANLV, then its text. Each level's
+// text follows the previous levels' in the shared array (cxchTextAfter is a level's text length).
+function olstAnld(olst: Uint8Array, lvl: number): Uint8Array {
+  const anld = new Uint8Array(52);
+  anld.set(olst.subarray(lvl * 16, lvl * 16 + 16));
+  let off = 0;
+  for (let k = 0; k < lvl; k++) off += olst[k * 16 + 2] ?? 0;
+  const chars = olst.subarray(148);
+  if (off + (anld[2] ?? 0) > chars.length) off = 0;
+  anld.set(chars.subarray(off, off + 32), 20);
+  return anld;
+}
 
 /** Translate a Word 6 grpprl to the Word 97 sprms the reader decodes; the rest is dropped.
  *  With `num`, a paragraph's autonumber (sprmPAnld, sprmPNLvlAnm) becomes a provisional list. */
 export function grpprl6to8(g: Uint8Array, num?: Ww6Numbering): Uint8Array {
   const out: number[] = [];
-  let anld: Uint8Array | undefined, nLvl = 0;
+  let anld: Uint8Array | undefined, nLvl = -1;
   const op16 = (op: number, v: ArrayLike<number>) => { out.push(op & 0xff, op >> 8); for (let k = 0; k < v.length; k++) out.push(v[k]!); };
   for (let i = 0; i < g.length;) {
     const op = g[i++]!;
@@ -215,13 +246,17 @@ export function grpprl6to8(g: Uint8Array, num?: Ww6Numbering): Uint8Array {
     i += len;
     const same = SAME[op];
     if (same !== undefined) op16(same, v);
+    else if (op === 15) op16(0xc60d, [len, ...v]); // sprmPChgTabsPapx
     else if (op === 98) { if (v[0]) op16(0x6870, [...(ICO_RGB[v[0]!] ?? [0, 0, 0]), 0]); } // sprmCIco as sprmCCv; 0 = auto
     else if (op === 68 && len >= 4) op16(0x6a03, v.subarray(0, 4)); // sprmCPicLocation
     else if (op >= 38 && op <= 41) op16(0x6424 + op - 38, brc80(v[0]! | (v[1]! << 8)));
     else if (op === 190) { const t = tdef97(v); op16(0xd608, [(t.length + 1) & 0xff, (t.length + 1) >> 8, ...t]); }
     else if (op === 12) anld = v; // sprmPAnld
-    else if (op === 13) nLvl = v[0] ?? 0; // sprmPNLvlAnm: 1..9 outline level, 10 numbered, 11 bulleted
+    else if (op === 13) nLvl = v[0] ?? -1; // sprmPNLvlAnm: 1..9 outline level, 10 numbered, 11 bulleted
   }
+  // an outline level with no ANLD of its own numbers as the section's outline list says
+  if (num && !anld && nLvl >= 1 && nLvl <= 9 && num.olst) anld = olstAnld(num.olst, nLvl - 1);
+  if (num && nLvl === 0) op16(0x460b, [0, 0]); // numbering turned off over a numbered style
   if (num && anld && anld.length >= 20 && nLvl >= 1 && nLvl <= 11) {
     const key = `${nLvl}:${Array.from(anld).join(",")}`;
     let id = num.keys.get(key);
@@ -515,11 +550,11 @@ function primHtml(p: Prim, z: number, relh: string, relv: string, text?: string)
   return `<span class="docx-shape" contenteditable="false" ${attrs.join(" ")}><span class="docx-shape-box"${geom ? " data-geom" : ""} style="${css.join(";")}">${geom ?? ""}${body}</span></span>`;
 }
 
-/** Word 6 drawings of the main text as shape markup by anchor CP. `story(k)` renders text box
- *  story k (block HTML). */
-export function ww6Drawings(wd: Uint8Array, story: (k: number) => string | undefined): Map<number, string> {
+/** Word 6 drawings as shape markup by anchor CP: the main text's (plcfdoaMom, 38) or the header
+ *  document's (plcfdoaHdr, 39). `story(k)` renders text box story k (block HTML). */
+export function ww6Drawings(wd: Uint8Array, story: (k: number) => string | undefined, plc = 38): Map<number, string> {
   const out = new Map<number, string>();
-  const doa = ww6Fc(wd, 38);
+  const doa = ww6Fc(wd, plc);
   if (doa.lcb < 14 || (doa.lcb - 4) % 10 !== 0) return out;
   const u32 = (o: number) => (wd[o]! | (wd[o + 1]! << 8) | (wd[o + 2]! << 16) | (wd[o + 3]! << 24)) >>> 0;
   const n = (doa.lcb - 4) / 10;
@@ -540,8 +575,8 @@ export function ww6Drawings(wd: Uint8Array, story: (k: number) => string | undef
 
 /** The Word 6 text box stories' CP ranges (relative to the subdocument): PlcftxbxTxt has no data
  *  per entry, and its last entry is a closing one. */
-export function ww6BoxStories(wd: Uint8Array): [number, number][] {
-  const plc = ww6Fc(wd, 56);
+export function ww6BoxStories(wd: Uint8Array, index = 56): [number, number][] {
+  const plc = ww6Fc(wd, index); // 56 main text boxes, 58 header ones
   const u32 = (o: number) => (wd[o]! | (wd[o + 1]! << 8) | (wd[o + 2]! << 16) | (wd[o + 3]! << 24)) >>> 0;
   const cps: number[] = [];
   for (let k = 0; k < plc.lcb / 4; k++) cps.push(u32(plc.fc + k * 4));

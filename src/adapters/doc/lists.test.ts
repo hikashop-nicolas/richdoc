@@ -51,4 +51,22 @@ describe("list definitions on save", () => {
     expect(saved).toContain("one!");
     expect(saved).toContain("list-style-type:'ii. '");
   });
+
+  it("does not grow the list table on re-save", () => {
+    const counts = (doc: Uint8Array) => {
+      const s = readCfb(doc);
+      const fib = parseFib(s.get("WordDocument")!);
+      const l = parseDocLists(s.get(fib.tableStream)!, fib.fc(FC.plfLst), fib.fc(FC.plfLfo))!;
+      return [l.lists.length, l.lfos.length];
+    };
+    const first = htmlToDoc("<ul><li>a</li></ul><ol><li>one</li><li>two</li></ol>");
+    const second = htmlToDoc(docToHtml(first), undefined, undefined, undefined, undefined, { source: first });
+    const third = htmlToDoc(docToHtml(second).replace("two", "two!"), undefined, undefined, undefined, undefined, { source: second });
+    expect(counts(second)).toEqual(counts(first));
+    expect(counts(third)).toEqual(counts(first));
+    expect(docToHtml(third)).toContain("two!");
+    // A list added on re-save gets one new definition, not the whole set.
+    const added = htmlToDoc(docToHtml(second) + "<ol><li>new</li></ol>", undefined, undefined, undefined, undefined, { source: second });
+    expect(counts(added)[1]).toBeLessThanOrEqual(counts(first)[1] + 1);
+  });
 });
