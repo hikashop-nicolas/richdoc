@@ -165,6 +165,7 @@ export function createDocAdapter(bytes: Uint8Array): Adapter {
       verticalText: true,
       fields: true,
       equations: true,
+      equationDisplay: true,
       sections: "trailing",
       pageNumbering: false,
       lineNumbering: false,

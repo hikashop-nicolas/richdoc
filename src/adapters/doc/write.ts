@@ -41,6 +41,7 @@ const TEXT_START = 1536; // fc where the FIB template ends and the text begins
 
 interface Run {
   text: string;
+  eqBlock?: boolean; // part of a display equation: written in its own centred paragraph
   b: boolean;
   i: boolean;
   u: boolean;
@@ -538,7 +539,7 @@ function collectRuns(node: Node, f: Fmt, runs: Run[]): void {
       if (el.classList.contains("docx-eq")) {
         // A new equation: a new Equation 3.0 object.
         const math = el.querySelector("math");
-        if (math) runs.push(...equationRuns(math, newPoolId(), " EMBED Equation.3  ", f));
+        if (math) runs.push(...blockEq(equationRuns(math, newPoolId(), " EMBED Equation.3  ", f), math));
         continue;
       }
       if (el.classList.contains("docx-comment")) {
@@ -571,8 +572,10 @@ function collectRuns(node: Node, f: Fmt, runs: Run[]): void {
           if (!eq) continue;
           // Re-edited: the same object with its Equation Native stream and preview written again.
           const math = eq.querySelector("math");
-          if (eq.hasAttribute("data-latex") && math) { runs.push(...equationRuns(math, id, /^\s*EMBED\b/i.test(instr) ? instr : " EMBED Equation.3  ", f)); continue; }
+          if (eq.hasAttribute("data-latex") && math) { runs.push(...blockEq(equationRuns(math, id, /^\s*EMBED\b/i.test(instr) ? instr : " EMBED Equation.3  ", f), math)); continue; }
         }
+        const from = runs.length;
+        const eqMath = el.hasAttribute("data-doc-ole-eq") ? el.querySelector(".docx-eq math") : null;
         if (writeCtx.ole(id) && /^\s*EMBED\b/i.test(instr)) {
           writeCtx.used.add(id);
           runs.push({ ...mkRun("\x13", f), special: true, fldFlt: 58 });
@@ -581,6 +584,7 @@ function collectRuns(node: Node, f: Fmt, runs: Run[]): void {
           if (raw) runs.push({ ...mkRun("\x01", f), special: true, rawPic: raw });
           runs.push({ ...mkRun("\x15", f), special: true });
         } else if (raw) runs.push({ ...mkRun("\x01", f), special: true, rawPic: raw });
+        if (eqMath) blockEq(runs.slice(from), eqMath);
         continue;
       }
       // A wrapped or floating picture: an anchored drawing.
@@ -1019,7 +1023,15 @@ function parseHtml(bodyHtml: string, txbx = false): Para[] {
         const st = (child as HTMLElement).style;
         const fr = child.getAttribute("data-doc-frame");
         const frame = fr ? Uint8Array.from(atob(fr), (ch) => ch.charCodeAt(0)) : undefined;
-        paras.push({ align: blockAlign(child), runs, istd: level, list: listInfo, indentTwips: indent || (tag !== "li" && !srcIlfo ? px2tw(st.marginLeft) : undefined), spaceBeforeTw: px2tw(st.marginTop), spaceAfterTw: px2tw(st.marginBottom), secBreak, endChar: secBreak ? 0x0c : undefined, frame, borders: blockBorders(child as HTMLElement), ...paraProps(child as HTMLElement), styleName: level ? undefined : child.getAttribute("data-rdoc-style") || undefined, secBands: secBreak ? { header: child.getAttribute("data-rdoc-secheaderkey") || undefined, footer: child.getAttribute("data-rdoc-secfooterkey") || undefined } : undefined });
+        const parts = runs.some((r) => r.eqBlock) ? splitBlockEqs(runs) : [{ runs, eq: false }];
+        const whole: Para = { align: blockAlign(child), runs, istd: level, list: listInfo, indentTwips: indent || (tag !== "li" && !srcIlfo ? px2tw(st.marginLeft) : undefined), spaceBeforeTw: px2tw(st.marginTop), spaceAfterTw: px2tw(st.marginBottom), secBreak, endChar: secBreak ? 0x0c : undefined, frame, borders: blockBorders(child as HTMLElement), ...paraProps(child as HTMLElement), styleName: level ? undefined : child.getAttribute("data-rdoc-style") || undefined, secBands: secBreak ? { header: child.getAttribute("data-rdoc-secheaderkey") || undefined, footer: child.getAttribute("data-rdoc-secfooterkey") || undefined } : undefined };
+        // Split around display equations: the list marker and space above go first, the break and space below last.
+        if (parts.length === 1) paras.push(whole);
+        else for (const [k, part] of parts.entries()) {
+          const first = k === 0, last = k === parts.length - 1;
+          paras.push({ ...whole, runs: part.runs, align: part.eq ? 1 : whole.align, list: first ? whole.list : undefined, spaceBeforeTw: first ? whole.spaceBeforeTw : undefined,
+            spaceAfterTw: last ? whole.spaceAfterTw : undefined, secBreak: last ? whole.secBreak : undefined, endChar: last ? whole.endChar : undefined, secBands: last ? whole.secBands : undefined });
+        }
         for (const sub of subs) walk(sub, { ordered: sub.tagName === "OL", depth: (list?.depth ?? -1) + 1, def: list?.def });
       }
     }
@@ -1869,6 +1881,24 @@ function newPoolId(): number {
   while (writeCtx.poolIds.has(id)) id++;
   writeCtx.poolIds.add(id);
   return id;
+}
+
+// A display equation's runs, flagged to go in their own centred paragraph.
+function blockEq(runs: Run[], math: Element): Run[] {
+  if (math.getAttribute("display") === "block") for (const r of runs) r.eqBlock = true;
+  return runs;
+}
+
+/** A paragraph's runs split around its display equations: the text before, each equation, the text after. */
+function splitBlockEqs(runs: Run[]): { runs: Run[]; eq: boolean }[] {
+  const out: { runs: Run[]; eq: boolean }[] = [];
+  for (const r of runs) {
+    const eq = !!r.eqBlock, last = out[out.length - 1];
+    // A field begin starts a new equation, so two display equations in a row stay apart.
+    if (last && last.eq === eq && !(eq && r.text === "\x13")) last.runs.push(r);
+    else out.push({ runs: [r], eq });
+  }
+  return out;
 }
 
 // An equation as an EMBED field around its preview, its Equation 3.0 object (re)built from the MathML.

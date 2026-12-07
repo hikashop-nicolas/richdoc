@@ -843,6 +843,22 @@ describe("doc write -> read round trip", () => {
     expect(docToHtml(htmlToDoc(html))).toContain('class="doc-pic"');
   });
 
+  it("puts a display equation in its own centred paragraph and reads it back as one", () => {
+    const eq = (d: string) => `<span class="docx-eq" data-rdoc-eq contenteditable="false"><math display="${d}"><msup><mi>x</mi><mn>2</mn></msup></math></span>`;
+    const back = new DOMParser().parseFromString(docToHtml(htmlToDoc(`<p>Before ${eq("block")} after ${eq("inline")} end.</p><p>z</p>`)), "text/html");
+    const ps = Array.from(back.querySelectorAll("p"));
+    expect(ps.map((p) => p.textContent!.replace(/\s+/g, " ").trim().slice(0, 7))).toEqual(["Before", "x2", "after x", "z"]);
+    expect(ps[1]!.style.textAlign).toBe("center");
+    expect(ps[1]!.querySelector("math")!.getAttribute("display")).toBe("block");
+    expect(ps[2]!.querySelector("math")!.getAttribute("display")).not.toBe("block");
+    // Saved again untouched, it stays a display equation.
+    const first = htmlToDoc(`<p>Before ${eq("block")} after ${eq("inline")} end.</p><p>z</p>`);
+    const ad = createDocAdapter(first);
+    const again = new DOMParser().parseFromString(docToHtml(ad.write(ad.read().body, [], { edited: [], deletedComments: [] } as never, undefined as never) as Uint8Array), "text/html");
+    expect(again.querySelectorAll('math[display="block"]').length).toBe(1);
+    expect(again.querySelectorAll("p").length).toBe(4);
+  });
+
   it("resolves section margins: negative bottom -> footer distance, gutter added to left", () => {
     // A SEPX matching a real Word doc (MULTINAT): left 2592tw, bottom -1440tw (negative -> use the
     // 720tw footer distance), plus a 245tw binding gutter added to the left. Twips / 15 = px.

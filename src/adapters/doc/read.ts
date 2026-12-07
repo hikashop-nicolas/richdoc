@@ -2701,6 +2701,10 @@ function buildHtml(
     const named = pp?.styleName ? ` data-rdoc-style="${esc(pp.styleName).replace(/"/g, "&quot;")}"` : "";
     const attr = cls + (styles.length ? ` style="${styles.join(";")}"` : "") + named + more.attr + secAttr + listAttr + frameAttr;
     const tag = curHeading >= 1 && curHeading <= 6 ? `h${curHeading}` : "p";
+    // An equation alone in a centred paragraph is a display equation.
+    if (pp?.align === 1 && /^<span class="doc-ole"[^>]*data-doc-ole-eq="1"[^>]*><span class="docx-eq"[^>]*><math\b/.test(runHtml) && runHtml.split('class="doc-ole"').length === 2 && runHtml.endsWith("</math></span></span>")) {
+      runHtml = runHtml.replace(/<math\b([^>]*)>/, (_m, a: string) => `<math${a.replace(/\sdisplay="[^"]*"/, "")} display="block">`);
+    }
     // A trailing line break needs a second <br>: a browser does not show the last one.
     blocks.push({ tag, attr, inner: runHtml.endsWith("<br>") ? runHtml + "<br>" : runHtml || "<br>", list });
     // A text box anchored in this paragraph renders as a bordered block right after it (its

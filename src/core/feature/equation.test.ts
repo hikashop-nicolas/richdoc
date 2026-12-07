@@ -2,7 +2,7 @@ import { beforeAll, describe, expect, it } from "vitest";
 import { strFromU8, strToU8, unzipSync, zipSync } from "fflate";
 import { createDocxAdapter, createDocxEditor } from "../../adapters/docx/index";
 import { createOdtEditor } from "../../adapters/odt/index";
-import { createDocEditor, htmlToDoc } from "../../adapters/doc/index";
+import { createDocAdapter, createDocEditor, htmlToDoc } from "../../adapters/doc/index";
 import type { RichDoc } from "../types";
 
 beforeAll(() => {
@@ -90,7 +90,7 @@ describe("equation dialog", () => {
     m.done();
   });
 
-  it("odt offers the display choice and keeps it in the formula; .doc does not offer it", async () => {
+  it("odt and .doc offer the display choice and keep it", async () => {
     const m = mount((h) => createOdtEditor(h, ODT));
     expect((m.display.parentElement as HTMLElement).hidden).toBe(false);
     m.caretIn(m.doc.querySelector("p")!, 4);
@@ -103,8 +103,18 @@ describe("equation dialog", () => {
     const formula = Object.keys(files).find((k) => /Formula.*content\.xml$/.test(k))!;
     expect(strFromU8(files[formula]!)).toContain('display="block"');
     m.done();
-    const d = mount((h) => createDocEditor(h, htmlToDoc("<p>Body</p>")));
-    expect((d.display.parentElement as HTMLElement).hidden).toBe(true);
+    // .doc: the equation goes in its own centred paragraph, read back as a display one.
+    const d = mount((h) => createDocEditor(h, htmlToDoc("<p>Body text</p>")));
+    expect((d.display.parentElement as HTMLElement).hidden).toBe(false);
+    d.caretIn(d.doc.querySelector("p")!, 4);
+    d.insertEq();
+    d.input.value = "a^2";
+    d.display.checked = true;
+    d.apply.click();
+    await d.settle(() => !!d.doc.querySelector(".docx-eq"));
+    const body = (createDocAdapter(await d.ed.getBytes()).read() as RichDoc).body;
+    expect(body.match(/display="block"/g)?.length).toBe(1);
+    expect(body).toMatch(/<p style="text-align:center"><span class="doc-ole"/);
     d.done();
   });
 
