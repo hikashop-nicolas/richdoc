@@ -1314,10 +1314,41 @@ function mergePPr(ctx: DocxCtx, pPr: Element, stashXml: string): void {
   if (!base || base.tagName !== "w:pPr") return;
   for (const c of Array.from(base.children)) {
     const tag = c.tagName;
+    if (tag === "w:rPr") {
+      // The paragraph mark's look (hidden style separators, spacer sizes), beside a revision mark.
+      const marks = Array.from(c.children).filter((k) => k.tagName !== "w:ins" && k.tagName !== "w:del");
+      if (!marks.length) continue;
+      let rPr = Array.from(pPr.children).find((x) => x.tagName === "w:rPr");
+      if (!rPr) { rPr = ctx.doc.createElementNS(W, "w:rPr"); insertInOrder(pPr, rPr, PPR_ORDER); }
+      for (const k of marks) insertInOrder(rPr, k, RPR_ORDER);
+      continue;
+    }
+    // An explicit left alignment the editor shows as the default: kept unless the DOM sets one.
+    if (tag === "w:jc" && /^(left|start)$/.test(c.getAttribute("w:val") ?? "") && !Array.from(pPr.children).some((x) => x.tagName === "w:jc")) { insertInOrder(pPr, c, PPR_ORDER); continue; }
+    if (tag === "w:tabs") {
+      // Cleared and zero-position stops beside the DOM's own, in position order.
+      const keep = Array.from(c.children).filter((t) => t.getAttribute("w:val") === "clear" || !(Number(t.getAttribute("w:pos")) > 0));
+      if (!keep.length) continue;
+      let tabs = Array.from(pPr.children).find((x) => x.tagName === "w:tabs");
+      if (!tabs) { tabs = ctx.doc.createElementNS(W, "w:tabs"); insertInOrder(pPr, tabs, PPR_ORDER); }
+      const all = [...Array.from(tabs.children), ...keep].sort((a, b) => Number(a.getAttribute("w:pos")) - Number(b.getAttribute("w:pos")));
+      for (const t of all) tabs.appendChild(t);
+      continue;
+    }
     if (MODELED_PPR_W.has(tag)) continue;
     if (tag === "w:spacing" || tag === "w:ind") {
-      c.removeAttribute(tag === "w:spacing" ? "w:before" : "w:left");
-      c.removeAttribute(tag === "w:spacing" ? "w:after" : "w:start");
+      const built = Array.from(pPr.children).find((x) => x.tagName === tag);
+      // A modeled value the DOM still shows as read keeps its exact twips (px rounding drift);
+      // a zero or negative indent the DOM cannot show is kept while the DOM sets none.
+      for (const a of tag === "w:spacing" ? ["w:before", "w:after"] : ["w:left", "w:start"]) {
+        const orig = c.getAttribute(a);
+        if (orig === null) continue;
+        const name = a === "w:start" ? "w:left" : a;
+        const now = built?.getAttribute(name);
+        if (now != null && now === String(Math.round(Math.round(Number(orig) / 15) * 15))) built!.setAttributeNS(W, name, orig);
+        else if (now == null && tag === "w:ind" && Number(orig) <= 0 && !built?.getAttribute("w:left")) continue; // keep it
+        c.removeAttribute(a);
+      }
       if (tag === "w:spacing" && (c.getAttribute("w:lineRule") ?? "auto") === "auto") {
         c.removeAttribute("w:line");
         c.removeAttribute("w:lineRule");

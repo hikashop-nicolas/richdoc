@@ -841,6 +841,9 @@ const MODELED_PPR = new Set(["w:pStyle", "w:numPr", "w:pBdr", "w:shd", "w:tabs",
 function pPrHasUnmodeled(pPr: Element): boolean {
   for (const c of Array.from(pPr.children)) {
     const tag = c.tagName;
+    // The paragraph mark's run properties: only its revision mark is modeled.
+    if (tag === "w:rPr" && Array.from(c.children).some((k) => k.tagName !== "w:ins" && k.tagName !== "w:del")) return true;
+    if (tag === "w:jc" && /^(left|start)$/.test(c.getAttribute("w:val") ?? "")) return true; // explicit left over a style's alignment
     if (MODELED_PPR.has(tag)) continue;
     if (tag === "w:spacing") {
       const auto = (c.getAttribute("w:lineRule") ?? "auto") === "auto";
@@ -852,9 +855,11 @@ function pPrHasUnmodeled(pPr: Element): boolean {
       continue;
     }
     if (tag === "w:ind") {
-      for (const a of Array.from(c.attributes)) if (a.name !== "w:left" && a.name !== "w:start") return true;
+      for (const a of Array.from(c.attributes)) if ((a.name !== "w:left" && a.name !== "w:start") || Number(a.value) <= 0) return true;
       continue;
     }
+    // Stops the editor cannot show (a style stop cleared, a stop at 0) ride in the stash.
+    if (tag === "w:tabs" && Array.from(c.children).some((t) => t.getAttribute("w:val") === "clear" || !(Number(t.getAttribute("w:pos")) > 0))) return true;
     return true; // keepNext, keepLines, widowControl, outlineLvl, bidi, contextualSpacing, ...
   }
   return false;

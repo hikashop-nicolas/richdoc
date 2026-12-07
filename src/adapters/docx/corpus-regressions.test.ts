@@ -195,4 +195,20 @@ describe("corpus regressions", () => {
     const xml2 = saved(docx(body), (h) => h.replace(/<span data-rdoc-pbb [^>]*><\/span>(<p)/, "$1"));
     expect((xml2.match(/<w:pageBreakBefore\/>/g) ?? []).length).toBe(1);
   });
+
+  it("keeps paragraph properties the editor cannot show through an edit", () => {
+    const para = (ppr: string, t: string) => `<w:p><w:pPr>${ppr}</w:pPr><w:r><w:t>${t}</w:t></w:r></w:p>`;
+    const body =
+      p("Start") +
+      para('<w:pStyle w:val="Heading2"/><w:rPr><w:vanish/><w:specVanish/></w:rPr>', "Run-in") +
+      para('<w:pStyle w:val="Centered"/><w:jc w:val="left"/>', "Left") +
+      para('<w:pStyle w:val="ListParagraph"/><w:ind w:left="0"/>', "Flush") +
+      para('<w:tabs><w:tab w:val="clear" w:pos="720"/><w:tab w:val="left" w:pos="0"/><w:tab w:val="right" w:pos="9000"/></w:tabs><w:spacing w:before="0" w:after="0"/><w:ind w:hanging="283" w:start="709"/>', "Tabs");
+    const xml = saved(docx(body));
+    expect(xml).toContain('<w:pStyle w:val="Heading2"/><w:rPr><w:vanish/><w:specVanish/></w:rPr>');
+    expect(xml).toContain('<w:pStyle w:val="Centered"/><w:jc w:val="left"/>');
+    expect(xml).toContain('<w:pStyle w:val="ListParagraph"/><w:ind w:left="0"/>');
+    expect(xml).toMatch(/<w:tabs><w:tab w:val="left" w:pos="0"[^>]*\/><w:tab w:val="clear" w:pos="720"[^>]*\/><w:tab w:val="right" w:pos="9000"\/><\/w:tabs>/);
+    expect(xml).toMatch(/<w:ind w:left="709" w:hanging="283"\/>/);
+  });
 });
