@@ -67,6 +67,8 @@ interface CharProps {
   rev?: "ins" | "del"; // a tracked insertion / deletion
   rmIbst?: number; // revision author index into SttbfRMark
   rmDate?: string; // revision date (YYYY-MM-DD)
+  lid?: number; // sprmCRgLid0: the language of Western text
+  lid80?: number; // sprmCRgLid0_80: the same, as older writers store it
 }
 
 // Decode a Word DTTM (packed 32-bit date) to YYYY-MM-DD; empty if zero.
@@ -332,6 +334,12 @@ function decodeCharSprms(g: Uint8Array, fonts: string[] = []): CharProps {
         break;
       case 0x4a43:
         p.sizeHalf = v[0] | (v[1] << 8);
+        break;
+      case 0x4873: // sprmCRgLid0
+        p.lid = v[0] | (v[1] << 8);
+        break;
+      case 0x486d: // sprmCRgLid0_80
+        p.lid80 = v[0] | (v[1] << 8);
         break;
       case 0x4a4f: // sprmCRgFtc0: font index into the font table
         p.font = fonts[v[0] | (v[1] << 8)] || undefined;
@@ -1592,6 +1600,24 @@ export function docHeadingStyles(bytes: Uint8Array): Map<number, { sizeHalf?: nu
     // an unreadable source keeps the default heading styles
   }
   return out;
+}
+
+/** The source's default language id: the Normal style's Western language, if it sets one. */
+export function docDefaultLang(bytes: Uint8Array): number | undefined {
+  try {
+    const cfb = readCfb(bytes);
+    const wd = cfb.get("WordDocument");
+    if (!wd) return undefined;
+    const fib = parseFib(wd);
+    const table = cfb.get(fib.tableStream);
+    if (!table) return undefined;
+    const stsh = fib.fc(FC.stshf);
+    const c = parseStyleChps(table, stsh.fc, stsh.lcb, []).get(0)?.chp;
+    const lid = c?.lid ?? c?.lid80;
+    return lid && lid !== 0x400 ? lid : undefined; // 0x400: no proofing, not a language
+  } catch {
+    return undefined;
+  }
 }
 
 // An embedded OLE object (an EMBED field whose separator is marked fOle2) being read: its

@@ -1,6 +1,6 @@
-import { readCfbStorage, writeCfb, type CfbStorage } from "./cfb";
+import { readCfb, readCfbStorage, writeCfb, type CfbStorage } from "./cfb";
 import { FC } from "./fib";
-import { docDop, docHeadingStyles, docListSource, type ListSource } from "./read";
+import { docDefaultLang, docDop, docHeadingStyles, docListSource, type ListSource } from "./read";
 import { B64, b64 } from "./templates";
 import type { Note, PageGeometry } from "../../core/types";
 import { blockBorders, imageSizePx, type BlockBorderSide } from "../../core/util";
@@ -1414,11 +1414,12 @@ const TEMPLATE_CSTD = (() => { const t = b64(B64.STSH); return new DataView(t.bu
 
 // Rebuild the stylesheet, filling the template's empty istd 1..6 slots with Heading 1..6, then
 // one list style per list a source paragraph style carried (istd from TEMPLATE_CSTD up).
-function buildStshWithHeadings(lists: StyleLists = { headings: new Map(), extra: [] }): Uint8Array {
+function buildStshWithHeadings(lists: StyleLists = { headings: new Map(), extra: [] }, lang?: number): Uint8Array {
   const tpl = b64(B64.STSH);
   const dv = new DataView(tpl.buffer, tpl.byteOffset, tpl.byteLength);
   const cbStshi = dv.getUint16(0, true);
   const cstd = dv.getUint16(2, true); // STSHI.cstd
+  const cbBase = dv.getUint16(4, true); // STSHI.cbSTDBaseInFile
   const stds: (Uint8Array | null)[] = [];
   let i = 2 + cbStshi;
   for (let istd = 0; istd < cstd; istd++) {
@@ -1430,6 +1431,7 @@ function buildStshWithHeadings(lists: StyleLists = { headings: new Map(), extra:
       i += cbStd;
     }
   }
+  if (lang && stds[0]) stds[0] = withStyleLang(stds[0], cbBase, lang);
   for (let n = 1; n <= 9; n++) if (n <= 6 || lists.headings.has(n)) stds[n] = buildHeadingStd(n, lists.headings.get(n), lists.src?.get(n));
   lists.extra.forEach((l, k) => stds.push(buildParaStd(0x0ffe, cstd + k, `List Style ${k + 1}`, listPapx(l), new Uint8Array(0))));
   const out = new Buf();
@@ -1444,6 +1446,36 @@ function buildStshWithHeadings(lists: StyleLists = { headings: new Map(), extra:
     }
   }
   return out.done();
+}
+
+// A paragraph style with its Western language set to lid: the language sprms of its UpxChpx
+// rewritten, or sprmCRgLid0_80 and sprmCRgLid0 appended when it has none.
+function withStyleLang(std: Uint8Array, cbBase: number, lid: number): Uint8Array {
+  const out = std.slice();
+  const dv = new DataView(out.buffer);
+  let p = cbBase;
+  p += 2 + dv.getUint16(p, true) * 2 + 2; // style name: cch, UTF-16 units, null terminator
+  if (p % 2) p++;
+  const cbPapx = dv.getUint16(p, true);
+  p += 2 + cbPapx + (cbPapx % 2);
+  if (p + 2 > out.length) return std;
+  const cbChpx = dv.getUint16(p, true), start = p + 2, end = start + cbChpx;
+  if (end > out.length) return std;
+  let found = false;
+  for (let i = start; i + 2 <= end;) {
+    const op = dv.getUint16(i, true), spra = (op >> 13) & 7;
+    const len = spra === 6 ? out[i + 2]! + 1 : [1, 1, 2, 4, 2, 2, 0, 3][spra]!;
+    if ((op === 0x486d || op === 0x4873) && i + 4 <= end) { dv.setUint16(i + 2, lid, true); found = true; }
+    i += 2 + len;
+  }
+  if (found) return out;
+  const add = new Uint8Array([0x6d, 0x48, lid & 0xff, lid >> 8, 0x73, 0x48, lid & 0xff, lid >> 8]);
+  const grown = new Uint8Array(out.length + add.length);
+  grown.set(out.subarray(0, end));
+  grown.set(add, end);
+  grown.set(out.subarray(end), end + add.length);
+  new DataView(grown.buffer).setUint16(p, cbChpx + add.length, true);
+  return grown;
 }
 
 // Build a section-properties exception (SEPX): cb + grpprl of section sprms, from
@@ -2211,7 +2243,7 @@ function writeDoc(bodyHtml: string, page?: PageGeometry, notes?: Note[], comment
   if (floats) wd.set(floats.delay, delayBase);
 
   // 3. 1Table = STSH + PlcfSed + PlcfBteChpx + PlcfBtePapx + Clx + Sttbfffn.
-  const stsh = buildStshWithHeadings(styleLists);
+  const stsh = buildStshWithHeadings(styleLists, opts.source ? docDefaultLang(opts.source) : undefined);
   const sttb = fontTable.bytes;
   const tbl = new Buf();
   const fcStshf = 0;
@@ -2548,9 +2580,20 @@ function writeDoc(bodyHtml: string, page?: PageGeometry, notes?: Note[], comment
     { name: "WordDocument", data: wd },
     { name: "1Table", data: table },
     ...(dataBuf.length ? [{ name: "Data", data: dataBuf.done() }] : []),
-    { name: "SummaryInformation", data: b64(B64.SUMMARY) },
-    { name: "DocumentSummaryInformation", data: b64(B64.DOCSUMMARY) },
+    { name: "\x05SummaryInformation", data: propertySet(opts.source, "\x05SummaryInformation") ?? b64(B64.SUMMARY) },
+    { name: "\x05DocumentSummaryInformation", data: propertySet(opts.source, "\x05DocumentSummaryInformation") ?? b64(B64.DOCSUMMARY) },
   ], objectPool());
+}
+
+// The source's own property set stream (title, author, dates, editing time), kept as stored.
+function propertySet(src: Uint8Array | undefined, name: string): Uint8Array | undefined {
+  if (!src) return undefined;
+  try {
+    const d = readCfb(src).get(name);
+    return d && d.length >= 48 && d[0] === 0xfe && d[1] === 0xff ? d : undefined; // PropertySetStream byte order mark
+  } catch {
+    return undefined;
+  }
 }
 
 // The ObjectPool storage holding the embedded objects the written body still references.
