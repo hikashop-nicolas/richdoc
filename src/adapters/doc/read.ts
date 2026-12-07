@@ -1234,11 +1234,18 @@ function parseHeaderFooter(
   // Drawings of the header part, keyed by CP within it: plain shapes ride as markers, text
   // boxes keep their shape so they save in place.
   const hShapes = parseShapes(table, fib, 1, wd);
+  const usedH = new Set<number>(); // header boxes already placed as shapes
   const anchorsBefore = (end: number) => { let k = 0; for (let c = base; c < end; c++) if (full.charCodeAt(c) === 0x08) k++; return k; };
   const plainAt = (c: number) => {
     // a floating picture of the header part, as in the body
     const pics = hFloats.filter((f) => f.cp === c - base).map(floatImg).join("");
     const sh = hShapes.get(c - base);
+    // a single text box: a shape with its text, floating where it was
+    const n = sh?.txid ? (sh.txid >>> 16) - 1 : -1;
+    if (sh?.raw && !pics && !sh.pics && sh.txids.length === 1 && hBoxes[n] != null && !usedH.has(n)) {
+      const box = docShapeHtml(sh.raw, { z: sh.z ?? 1, colW: 624, text: hBoxes[n] });
+      if (box) { usedH.add(n); return box; }
+    }
     if (!sh?.raw || sh.txids.length || pics) return pics;
     // a single shape is edited as in the body; others ride as markers
     return (!sh.pics && docShapeHtml(sh.raw, { z: sh.z ?? 1, colW: 624 })) || `<span class="doc-shape" data-doc-shape="${bytesToBase64(sh.raw)}" contenteditable="false"></span>`;
@@ -1247,6 +1254,7 @@ function parseHeaderFooter(
     const [ra, rb] = range(i);
     if (rb <= ra) return "";
     const a = base + ra, b = base + rb;
+    usedH.clear(); // a story may be rendered more than once
     let h = renderNoteBody(full, a, b, cpToFc, charSpans, imageAt, styleChpAt, paraAt, undefined, plainAt);
     if (hBoxes.length) {
       let k = anchorsBefore(a);
@@ -1254,7 +1262,7 @@ function parseHeaderFooter(
         if (full.charCodeAt(c) !== 0x08) continue;
         const sh = hShapes.get(c - base);
         if (!sh) { if (hBoxes[k]) h += `<div class="docx-textbox">${hBoxes[k]}</div>`; }
-        else {
+        else if (!sh.txids.some((t) => usedH.has((t >>> 16) - 1))) {
           const own = sh.txids.map((t) => (t >>> 16) - 1).filter((n) => hBoxes[n] != null);
           const whole = !!sh.raw && own.length === sh.txids.length;
           own.forEach((n, i) => {

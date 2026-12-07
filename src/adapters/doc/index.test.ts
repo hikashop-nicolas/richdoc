@@ -306,6 +306,17 @@ describe("doc write -> read round trip", () => {
     expect(parts.body).not.toContain("data-rdoc-wrap");
   });
 
+  it("reads a header text box back as a floating shape with its text", () => {
+    const box = '<span class="docx-shape" contenteditable="false" data-shape-wrap="front" data-shape-align="left" data-shape-z="1" data-shape-relh="margin" data-shape-relv="para" data-shape-x="40" data-shape-y="5" style="left:40px;top:5px"><span class="docx-shape-box" style="width:100px;height:30px;border:1px solid #0000ff"><span class="docx-shape-body" contenteditable="true"><span class="docx-tb-p">Boxed</span></span></span></span>';
+    const once = docToParts(htmlToDoc("<p>body</p>", undefined, undefined, undefined, { header: `<p>Head${box}</p>` }));
+    const shapeOf = (h: string) => new DOMParser().parseFromString(h, "text/html").querySelector(".docx-shape");
+    expect(once.header).not.toContain("docx-textbox");
+    expect(shapeOf(once.header)?.textContent).toBe("Boxed");
+    expect(shapeOf(once.header)?.getAttribute("data-shape-wrap")).toBe("front");
+    const twice = docToParts(htmlToDoc("<p>body</p>", undefined, undefined, undefined, { header: once.header }));
+    expect(shapeOf(twice.header)?.textContent).toBe("Boxed");
+  });
+
   it("carries a floating picture it cannot draw back on save, with its blip", () => {
     const png = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAYAAADED76LAAAAFElEQVR42mP8z8BQz0AEYBxVSF+FAP5FDvcfRYWgAAAAAElFTkSuQmCC";
     const s = readCfb(htmlToDoc(`<p>C<img src="${png}" data-rdoc-wrap="topbottom" style="width:120px;height:100px"></p>`));
@@ -722,7 +733,9 @@ describe("doc write -> read round trip", () => {
   it("reads a text box anchored in the header and keeps it on save", () => {
     const bytes = gunzipSync(Uint8Array.from(atob(HEADER_TEXTBOX_DOC_GZ_B64), (c) => c.charCodeAt(0)));
     const parts = docToParts(bytes);
-    expect(parts.header).toMatch(/Header line\.<\/p><div class="docx-textbox"[^>]*><p>Header box GAMMA\.<\/p><\/div>/);
+    // a floating shape in its anchor paragraph, its text editable inside
+    expect(parts.header).toMatch(/<span class="docx-shape"[^>]*data-doc-shape="[^"]+"[^>]*>.*Header box GAMMA\./);
+    expect(parts.header).not.toContain("docx-textbox");
     const out = htmlToDoc(parts.body, parts.page, undefined, undefined, { header: parts.header, footer: parts.footer });
     const again = docToParts(out);
     expect(again.header).toContain("Header box GAMMA.");
