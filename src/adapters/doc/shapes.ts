@@ -2,6 +2,7 @@
 // DrawingML preset of the same outline, painted with its fill and line, placed from its FSPA.
 import { presetGeometry } from "../docx/drawingml-geom";
 import { lineEnd } from "../docx/shapes";
+import { SPT_TRAPEZOID, docAdjust } from "./shape-adjust";
 
 // MSOSPT shape types and the DrawingML preset that draws the same outline.
 export const SPT: Record<number, string> = {
@@ -66,6 +67,7 @@ export function readShape(c: Uint8Array): ShapeProps | null {
     }
     q += 8 + len;
   }
+  if (out.spt === SPT_TRAPEZOID) out.flipV = !out.flipV; // drawn by DrawingML's, upside down
   return out.spt >= 0 ? out : null;
 }
 
@@ -94,7 +96,8 @@ function shapeBody(s: ShapeProps, w: number, h: number): string {
   const lined = bool(s, 0x1ff, 3, true);
   const line = lined ? color(s.props.get(0x1c0), "#000000") : undefined;
   const lw = Math.max(0.5, (s.props.get(0x1cb) ?? 9525) / 9525);
-  const paths = presetGeometry(prst, isLine ? w : Math.max(w, 1), isLine ? h : Math.max(h, 1)) ?? [];
+  const pw = isLine ? w : Math.max(w, 1), ph = isLine ? h : Math.max(h, 1);
+  const paths = presetGeometry(prst, pw, ph, docAdjust(s.spt, s.props, pw, ph)) ?? [];
   let body = "";
   const dash = (s.props.get(0x1ce) ?? 0) ? ` stroke-dasharray="${r2(lw * 3)} ${r2(lw * 2)}"` : "";
   for (const g of paths) {

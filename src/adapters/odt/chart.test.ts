@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { newOdtChartXml, readOdtChart, writeOdtChart } from "./chart";
+import { newOdtChartXml, odtChartSvgUrl, readOdtChart, writeOdtChart } from "./chart";
 import { chartXml } from "./chart.fixture";
 import { sampleChart } from "../docx/chart-spec";
 import type { ChartModel } from "../../core/types";
@@ -122,6 +122,31 @@ describe("odt chart model", () => {
     expect(r.series[1]!.values).toEqual([24, 16, 7]);
     expect(r.series[0]!.name).toBe("Y1");
     expect(r.categories[0]).toBe("Al");
+  });
+
+  it("keeps the data table's row, column and cell styles on edit", () => {
+    const xml = chartXml()
+      .replace("<table:table-columns><table:table-column ", '<table:table-columns><table:table-column table:style-name="co2" ')
+      .replace(/<table:table-rows><table:table-row>/, '<table:table-rows><table:table-row table:style-name="ro1">')
+      .replace('<table:table-cell office:value-type="float" office:value="22">', '<table:table-cell table:style-name="ce1" office:value-type="currency" office:currency="EUR" office:value="22">');
+    const out = edit(xml, (m) => { m.series[0]!.values[0] = 23; m.categories.push("Di"); m.series[0]!.values.push(5); m.series[1]!.values.push(6); });
+    const cells = Array.from(doc(out).getElementsByTagName("table:table-cell"));
+    const c = cells.find((e) => e.getAttribute("office:value") === "23")!;
+    expect([c.getAttribute("table:style-name"), c.getAttribute("office:value-type"), c.getAttribute("office:currency")]).toEqual(["ce1", "currency", "EUR"]);
+    expect(attrs(out, "table:table-column", "table:style-name")).toEqual([null, "co2"]);
+    expect(attrs(out, "table:table-row", "table:style-name")).toEqual([null, "ro1", null, null, null]);
+    expect(readOdtChart(out)!.model.series[0]!.values).toEqual([23, 18, 32, 5]);
+  });
+
+  it("draws the subtitle under the title", () => {
+    const xml = chartXml().replace("</chart:title>", '</chart:title><chart:subtitle chart:style-name="ch2"><text:p>2022 to 2023</text:p></chart:subtitle>');
+    const r = readOdtChart(xml)!;
+    expect(r.subtitle).toBe("2022 to 2023");
+    const svg = decodeURIComponent(odtChartSvgUrl(r, 400, 300)!.split(",")[1]!);
+    const texts = Array.from(svg.matchAll(/<text [^>]*>([^<]*)<\/text>/g)).map((m) => m[1]);
+    expect(texts.slice(0, 2)).toEqual(["Leave", "2022 to 2023"]);
+    expect(readOdtChart(edit(xml, (m) => { m.title = "Days"; }))!.subtitle).toBe("2022 to 2023");
+    expect(readOdtChart(chartXml())!.subtitle).toBeUndefined();
   });
 
   it("a new chart reads back as its sample", () => {

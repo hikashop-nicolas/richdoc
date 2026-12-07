@@ -16,7 +16,7 @@ import type { Fmt } from "./shared";
 import { isStyledTree, treeLevels, type LevelSpec } from "../../core/liststyle";
 import { applyFrameLayout, graphicStyleFor } from "./image-layout";
 import { CHART_MEDIA, sizeOdtChart } from "./chart";
-import { chartXmlIn, objectDir } from "./chart-hooks";
+import { chartXmlIn, objectDir, objectDirOf } from "./chart-hooks";
 import { blocksFromBody } from "../docx/shapes";
 
 const pxToCm = (px: number): string => `${Math.round((px / (96 / 2.54)) * 1000) / 1000}cm`;
@@ -240,7 +240,8 @@ interface OdfCtx {
   created: Map<string, string>;
   files: Record<string, Uint8Array>; // the archive, so embedded images can be added
   pics: { path: string; mime: string }[]; // images added this run, for the manifest
-  objs: { dir: string; media?: string }[]; // embedded objects added this run, for the manifest
+  objs: { dir: string; media?: string; copyOf?: string }[]; // embedded objects added this run, for the manifest
+  objRefs?: Map<string, number>; // object dir -> frames showing it, so an edit to a shared chart copies it
   dropped?: string[]; // replacement pictures of edited charts, removed when nothing else uses them
   refMeta: Map<string, RefMeta>; // comment id -> metadata, gathered from the body refs
   rangedIds: Set<string>; // comment ids that wrap a text range (vs a point comment)
@@ -558,6 +559,27 @@ function writeEditedChart(frame: Element, img: HTMLElement, ctx: OdfCtx): boolea
   const dir = objectDir(obj?.getAttribute("xlink:href"));
   const xml = img.getAttribute("data-odt-chart-xml");
   if (!obj || !dir || !xml || !chartXmlIn(ctx.files, dir)) return false;
+  const refs = ctx.objRefs?.get(dir) ?? 0;
+  if (refs > 1) {
+    // Another frame shows the same object: this one gets its own copy.
+    ctx.objRefs!.set(dir, refs - 1);
+    const copy = freeObjectDir(ctx.files, "Chart_rdoc");
+    for (const k of Object.keys(ctx.files)) if (k.startsWith(`${dir}/`)) ctx.files[copy + k.slice(dir.length)] = ctx.files[k]!;
+    ctx.objs.push({ dir: copy, media: CHART_MEDIA, copyOf: dir });
+    obj.setAttributeNS(NS.xlink, "xlink:href", `./${copy}`);
+    return writeChartAt(frame, copy, xml, ctx);
+  }
+  return writeChartAt(frame, dir, xml, ctx);
+}
+
+/** A package directory name `base` + the first unused number. */
+function freeObjectDir(files: Record<string, Uint8Array>, base: string): string {
+  let n = 1;
+  while (Object.keys(files).some((k) => k.startsWith(`${base}${n}/`))) n++;
+  return `${base}${n}`;
+}
+
+function writeChartAt(frame: Element, dir: string, xml: string, ctx: OdfCtx): boolean {
   ctx.files[`${dir}/content.xml`] = strToU8(sizeOdtChart(xml, frame.getAttribute("svg:width") ?? "", frame.getAttribute("svg:height") ?? ""));
   for (const image of Array.from(frame.getElementsByTagName("draw:image"))) {
     const path = (image.getAttribute("xlink:href") ?? "").replace(/^\.\//, "");
@@ -571,9 +593,8 @@ function writeEditedChart(frame: Element, img: HTMLElement, ctx: OdfCtx): boolea
 function newChartFrame(img: HTMLElement, ctx: OdfCtx, wPx: number | undefined, hPx: number | undefined, alt: string, layout: ImageLayout | null): Element | null {
   const xml = img.getAttribute("data-odt-chart-xml");
   if (!xml) return null;
-  let n = 1;
-  while (Object.keys(ctx.files).some((k) => k.startsWith(`Chart_rdoc${n}/`))) n++;
-  const dir = `Chart_rdoc${n}`;
+  const dir = freeObjectDir(ctx.files, "Chart_rdoc");
+  const n = dir.slice("Chart_rdoc".length);
   const w = pxToCm(wPx ?? 576), h = pxToCm(hPx ?? 336);
   ctx.files[`${dir}/content.xml`] = strToU8(sizeOdtChart(xml, w, h));
   ctx.objs.push({ dir, media: CHART_MEDIA });
@@ -623,7 +644,7 @@ function addManifestEntries(files: Record<string, Uint8Array>, pics: { path: str
 }
 
 /** Register newly embedded objects (the directory + its content.xml) in the manifest. */
-function addObjectManifestEntries(files: Record<string, Uint8Array>, objs: { dir: string; media?: string }[]): void {
+function addObjectManifestEntries(files: Record<string, Uint8Array>, objs: { dir: string; media?: string; copyOf?: string }[]): void {
   if (!objs.length || !files["META-INF/manifest.xml"]) return;
   const doc = new DOMParser().parseFromString(strFromU8(files["META-INF/manifest.xml"]), "application/xml");
   const root = doc.getElementsByTagName("manifest:manifest")[0] ?? doc.documentElement;
@@ -636,9 +657,15 @@ function addObjectManifestEntries(files: Record<string, Uint8Array>, objs: { dir
     e.setAttributeNS(NS.manifest, "manifest:media-type", media);
     root.appendChild(e);
   };
+  const entries = Array.from(doc.getElementsByTagName("manifest:file-entry"));
   for (const o of objs) {
     add(`${o.dir}/`, o.media ?? "application/vnd.oasis.opendocument.formula");
     add(`${o.dir}/content.xml`, "text/xml");
+    // A copied object lists every file its original does.
+    if (o.copyOf) for (const e of entries) {
+      const full = e.getAttribute("manifest:full-path") ?? "";
+      if (full.startsWith(`${o.copyOf}/`) && files[`${o.dir}${full.slice(o.copyOf.length)}`]) add(`${o.dir}${full.slice(o.copyOf.length)}`, e.getAttribute("manifest:media-type") ?? "");
+    }
   }
   files["META-INF/manifest.xml"] = strToU8(serializeXml(doc));
 }
@@ -1944,6 +1971,11 @@ function buildOdtFiles(html: string, original: Uint8Array, opts?: OdtOpts): Reco
     for (const m of (el.getAttribute("data-odt-xml") ?? "").matchAll(/draw:style-name="([^"]*)"/g)) carried.set(m[1]!, (carried.get(m[1]!) ?? 0) + 1);
   }
   for (const [k, n] of carried) styleUses.set(k, Math.max(styleUses.get(k) ?? 0, n));
+  // Frames showing each embedded object: the body's as the editor holds them, plus header/footer ones.
+  const objRefs = new Map<string, number>();
+  const countObj = (dir: string | undefined) => { if (dir) objRefs.set(dir, (objRefs.get(dir) ?? 0) + 1); };
+  for (const el of Array.from(htmlDoc.querySelectorAll("[data-odt-xml]"))) countObj(objectDirOf(el.getAttribute("data-odt-xml")));
+  for (const m of (files["styles.xml"] ? strFromU8(files["styles.xml"]) : "").matchAll(/<draw:object\b[^>]*?\sxlink:href="([^"]*)"/g)) countObj(objectDir(m[1]!.replace(/&amp;/g, "&")));
   // Gather comment metadata + which ids wrap a range, before serializing.
   const refMeta = new Map<string, RefMeta>();
   for (const ref of Array.from(htmlDoc.querySelectorAll(".docx-comment-ref"))) {
@@ -1965,7 +1997,7 @@ function buildOdtFiles(html: string, original: Uint8Array, opts?: OdtOpts): Reco
     const m = refMeta.get(e.id);
     if (m) m.text = e.text;
   }
-  const ctx: OdfCtx = { doc, auto: ensureAutoStyles(doc), created: new Map(), files, pics: [], objs: [], refMeta, rangedIds, done: opts?.done ?? new Map(), changes: [], notesById: new Map((opts?.notes ?? []).map((n) => [n.id, n])), forms, styleUses };
+  const ctx: OdfCtx = { doc, auto: ensureAutoStyles(doc), created: new Map(), files, pics: [], objs: [], objRefs, refMeta, rangedIds, done: opts?.done ?? new Map(), changes: [], notesById: new Map((opts?.notes ?? []).map((n) => [n.id, n])), forms, styleUses };
   for (const node of Array.from(htmlDoc.body.childNodes)) {
     const block = htmlBlockToOdf(node, ctx);
     if (block) body.appendChild(block);
