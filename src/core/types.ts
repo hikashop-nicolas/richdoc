@@ -186,8 +186,11 @@ export interface Capabilities {
   commentReactions: boolean;
   trackChanges: boolean;
   images: boolean;
-  /** What is saved of a picture's look: "full" rotation, flip and border, "flip" flip and border. */
-  pictureLook?: "full" | "flip";
+  /** What is saved of a picture's look: "full" rotation, flip and border, "flip" flip and border,
+   *  "floating" flip and border, and rotation for a picture out of line. */
+  pictureLook?: "full" | "flip" | "floating";
+  /** A picture's crop is saved (the picture bar's Crop panel). */
+  pictureCrop?: boolean;
   /** Inserting and editing shapes and text boxes; "edit" edits existing shapes only. */
   shapes?: boolean | "edit";
   /** The form fields / content controls Insert > Forms can add (filling read ones needs none). */

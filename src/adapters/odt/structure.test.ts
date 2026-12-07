@@ -185,7 +185,9 @@ describe("odt picture crop", () => {
   })();
 
   it("shows only the kept part of a cropped picture", () => {
-    expect(odtToHtml(src)).toContain("object-view-box:inset(10% 10% 0% 20%)");
+    const html = odtToHtml(src);
+    expect(html).toContain('data-rdoc-crop="20,10,10,0"');
+    expect(html).toMatch(/src="data:image\/svg\+xml[^"]*viewBox%3D%2220%2010%2070%2090%22/);
   });
 
   it("keeps the crop and adjustments when a floating picture is saved", () => {

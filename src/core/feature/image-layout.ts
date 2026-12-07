@@ -8,7 +8,7 @@ import type { ImageWrap } from "../types";
 import { applyCaption, captionAfter, captionText, topBlock } from "./caption";
 import { behindAt, dropWrapped, ghostOf, placeImg, restack, setZ, stack, topZ } from "./stacking";
 import { askText, colorChooser, setupPopovers } from "./popover";
-import { applyPictureLook, parsePictureBorder } from "../picture-look";
+import { applyPictureLook, parseCrop, parsePictureBorder, setPictureCrop, uncroppedUrl, type Crop } from "../picture-look";
 import { placeholderPictureUrl } from "../util";
 
 /** Bring forward / send back: the same pictures as the shape bar's. */
@@ -28,8 +28,11 @@ export interface ImageLayoutDeps {
   resetSize?: (img: HTMLImageElement) => void; // back to the picture's own size
   setSize?: (img: HTMLImageElement, w: number, h: number) => void; // a size typed in the size panel
   editChart?: (chart: HTMLElement) => void; // open the chart dialog for a chart (odt img, docx span)
-  /** What the format saves of a picture's look: rotation, flip and border, or flip and border. */
-  look?: "full" | "flip";
+  /** What the format saves of a picture's look: rotation, flip and border, or flip and border
+   *  (with rotation out of line for "floating"). */
+  look?: "full" | "flip" | "floating";
+  /** Whether the format saves a picture's crop. */
+  crop?: boolean;
 }
 
 export const WRAP_ICONS: Record<"inline" | "square" | "tight" | "topbottom" | "behind" | "front", string> = {
@@ -69,6 +72,7 @@ export const BAR_ICONS = {
   flipH: svg('<path d="M8 1.5v13" stroke-dasharray="1.5 1.5"/><path d="M6 4 2 12h4zM10 4l4 8h-4z"/>', false),
   flipV: svg('<path d="M1.5 8h13" stroke-dasharray="1.5 1.5"/><path d="M4 6 12 2v4zM4 10l8 4v-4z"/>', false),
   border: svg('<rect x="2" y="2" width="12" height="12" rx="1" stroke-width="2.2"/>', false),
+  crop: svg('<path d="M4 1.5V12h10.5M1.5 4H12v10.5"/>', false),
   relink: svg('<path d="M6.5 9.5 9.5 6.5"/><path d="M7.5 4.5l1-1a2.5 2.5 0 0 1 3.5 3.5l-1 1M8.5 11.5l-1 1A2.5 2.5 0 0 1 4 9l1-1"/><path d="M12 12.5h3M13.5 11v3" />', false),
 };
 export const ALIGN_ICONS: Record<"left" | "center" | "right", string> = {
@@ -78,7 +82,7 @@ export const ALIGN_ICONS: Record<"left" | "center" | "right", string> = {
 };
 
 export function setupImageLayout(deps: ImageLayoutDeps) {
-  const { wrap, doc, scroll, mark, getZoom, reposition, replace, resetSize, setSize, editChart, look } = deps;
+  const { wrap, doc, scroll, mark, getZoom, reposition, replace, resetSize, setSize, editChart, look, crop } = deps;
   let img: HTMLImageElement | null = null;
 
   const bar = document.createElement("div");
@@ -384,12 +388,62 @@ export function setupImageLayout(deps: ImageLayoutDeps) {
     borderColors.set(b ? b.color : null);
     if (b) { borderPt = b.pt; borderW.value = [...borderW.options].some((o) => Number(o.value) === b.pt) ? String(b.pt) : borderW.value; }
   };
+  // Crop: the percent cut from each side; the picture keeps its scale, so its box shrinks.
+  const cropBtn = mkBtn(BAR_ICONS.crop, t("pictureCrop"), () => {});
+  const cropPanel = document.createElement("div");
+  cropPanel.className = "rdoc-pop-body rdoc-crop-panel";
+  const cropIns = (["cropLeft", "cropTop", "cropRight", "cropBottom"] as const).map((key) => {
+    const i = document.createElement("input");
+    i.type = "number"; i.min = "0"; i.max = "95"; i.step = "1";
+    i.className = "docxedit-shapebar-num";
+    i.title = t(key);
+    i.setAttribute("aria-label", t(key));
+    const r = document.createElement("label");
+    r.className = "rdoc-pop-row";
+    const sp = document.createElement("span");
+    sp.className = "rdoc-pop-label";
+    sp.textContent = t(key);
+    const u = document.createElement("span");
+    u.className = "rdoc-pop-unit";
+    u.textContent = "%";
+    r.append(sp, i, u);
+    cropPanel.appendChild(r);
+    return i;
+  });
+  const cropOf = (el: HTMLImageElement): Crop => parseCrop(el.getAttribute("data-rdoc-crop")) ?? [0, 0, 0, 0];
+  const showCrop = () => { if (img) cropOf(img).forEach((v, i) => { cropIns[i]!.value = String(Math.round(v * 10) / 10); }); };
+  const setCrop = (next: Crop) => {
+    if (!img) return;
+    const was = cropOf(img);
+    // At most 95% cut across or down, the rest kept.
+    const c = next.map((v) => Math.max(0, Math.min(95, v))) as Crop;
+    if (c[0] + c[2] > 95) c[2] = 95 - c[0];
+    if (c[1] + c[3] > 95) c[3] = 95 - c[1];
+    const [w, h] = curSize(img);
+    const kw = (100 - c[0] - c[2]) / (100 - was[0] - was[2]), kh = (100 - c[1] - c[3]) / (100 - was[1] - was[3]);
+    if (w && h) { img.setAttribute("width", String(Math.max(1, Math.round(w * kw)))); img.setAttribute("height", String(Math.max(1, Math.round(h * kh)))); }
+    setPictureCrop(img, c);
+    if (setSize) setSize(img, Number(img.getAttribute("width")) || w * kw, Number(img.getAttribute("height")) || h * kh);
+    mark();
+    reposition();
+    showCrop();
+    place();
+  };
+  for (const i of cropIns) i.addEventListener("change", () => setCrop(cropIns.map((x) => parseFloat(x.value) || 0) as Crop));
+  const noCrop = document.createElement("button");
+  noCrop.type = "button";
+  noCrop.className = "docxedit-menu-item";
+  noCrop.textContent = t("cropNone");
+  noCrop.addEventListener("click", () => setCrop([0, 0, 0, 0]));
+  cropPanel.appendChild(noCrop);
+  if (crop) bar.insertBefore(cropBtn, sep2);
   if (look) bar.insertBefore(rotateBtn, sep2);
   if (look) bar.insertBefore(borderBtn, sep2);
   const pops = setupPopovers(wrap, bar);
   pops.add(sizeBtn, t("objectSize"), sizePanel, showSize);
   pops.add(rotateBtn, t("pictureRotate"), rotatePanel);
   pops.add(borderBtn, t("pictureBorder"), borderPanel, showBorder);
+  pops.add(cropBtn, t("pictureCrop"), cropPanel, showCrop);
 
   // Reflect the image's current wrap/align on the buttons; hide alignment for behind/front.
   const sync = (): void => {
@@ -409,8 +463,10 @@ export function setupImageLayout(deps: ImageLayoutDeps) {
     // A picture's look: not on an object, a chart or a picture kept in its old markup.
     const plain = !ole && !chart && !fixed;
     rotateBtn.hidden = !look || !plain;
-    rotL.hidden = rotR.hidden = look !== "full";
+    rotL.hidden = rotR.hidden = !(look === "full" || (look === "floating" && w !== "inline"));
     borderBtn.hidden = !look || !plain;
+    // Only a picture whose own pixels are at hand (a stored raster or SVG) can be cropped.
+    cropBtn.hidden = !crop || !plain || noData || !uncroppedUrl(img?.getAttribute("src") ?? "").startsWith("data:image/");
     embedBtn.hidden = !linked || noData;
     relinkBtn.hidden = !linked;
     relinkBtn.title = linked ? `${t("relinkPicture")}: ${img!.getAttribute("data-rdoc-link")}` : t("relinkPicture");

@@ -8,7 +8,8 @@ import { mtefToMathml } from "./mtef";
 import { docShapeSvg } from "./shapes";
 import { bytesToBase64, placeholderPictureUrl } from "../../core/util";
 import { t } from "../../core/i18n";
-import { picfLink } from "./picf";
+import { lookOfProps, picfLink, picfLook, type PicLook } from "./picf";
+import { croppedUrl, pictureLookAttrs, withStyle } from "../../core/picture-look";
 import { metafileBlipUrl } from "./metafile";
 import { docArtHtml, docShapeHtml } from "./shape-html";
 import { boxedFrame, frameHtml } from "./frames";
@@ -36,6 +37,7 @@ interface DocFloat {
   link?: string; // a linked picture: the file it names, and whether no copy is stored
   nodata?: boolean;
   blip?: Uint8Array; // an object's or a link's blip record, which the writer carries as read
+  look?: PicLook; // a picture's crop, rotation, flips and line
 }
 
 // Read half of the .doc adapter: bytes -> HTML in richdoc's vocabulary. It extracts the
@@ -1480,7 +1482,10 @@ export function extractImageHtml(data: Uint8Array | undefined, offset: number): 
     return `<img src="${src}" data-doc-pic="${raw}" data-doc-size="${info.w},${info.h}" data-rdoc-link="${esc(link).replace(/"/g, "&quot;")}"${shown ? "" : ' data-rdoc-nodata="1"'} width="${info.w}" height="${info.h}">`;
   }
   // shown at the PICF's display size; data-doc-size tells the writer whether it was resized
-  if (url) return `<img src="${url}" data-doc-pic="${raw}" data-doc-size="${info.w},${info.h}" width="${info.w}" height="${info.h}">`;
+  if (url) {
+    const lk = lookHtml(url, picfLook(info.raw), info.w, info.h);
+    return `<img src="${lk.src}" data-doc-pic="${raw}" data-doc-size="${info.w},${info.h}" width="${info.w}" height="${info.h}"${withStyle("", lk.css)}${lk.attrs}>`;
+  }
   if (!info.blip && info.hr) {
     // drawn as a rule: etched (two-tone) unless set to a flat colour
     const line = info.hr.shade ? "border-top:1px solid #a0a0a0;border-bottom:1px solid #f4f4f4;background:#d8d8d8" : `background:${info.hr.color}`;
@@ -1573,21 +1578,23 @@ function parseBlipStore(table: Uint8Array, wd: Uint8Array, recs: (Uint8Array | u
 }
 
 // Each shape id (spid) to its blip (pib, -1 for none), its object's storage (pictureId on an fOleShape) or linked file (pibName).
-interface ShapePic { pib: number; ole?: number; link?: string }
+interface ShapePic { pib: number; ole?: number; link?: string; look?: PicLook }
 function parseShapePibs(table: Uint8Array): Map<number, ShapePic> {
   const map = new Map<number, ShapePic>();
   const tdv = new DataView(table.buffer, table.byteOffset, table.byteLength);
-  let lastSpid = -1, oleShape = false;
+  let lastSpid = -1, oleShape = false, fspFl = 0;
   for (let i = 0; i + 8 <= table.length; i++) {
     const rt = tdv.getUint16(i + 2, true);
-    if (rt === 0xf00a && i + 16 <= table.length) { lastSpid = tdv.getUint32(i + 8, true); oleShape = (tdv.getUint32(i + 12, true) & 0x10) !== 0; }
+    if (rt === 0xf00a && i + 16 <= table.length) { lastSpid = tdv.getUint32(i + 8, true); fspFl = tdv.getUint32(i + 12, true); oleShape = (fspFl & 0x10) !== 0; }
     else if (rt === 0xf00b) {
       const nProp = (tdv.getUint16(i, true) >> 4) & 0xfff;
       let p = i + 8, cx = i + 8 + nProp * 6;
       const sh: ShapePic = { pib: -1 };
       let flags = 0, name: string | undefined;
+      const simple = new Map<number, number>();
       for (let q = 0; q < nProp && p + 6 <= table.length; q++) {
         const opid = tdv.getUint16(p, true), v = tdv.getUint32(p + 2, true), id = opid & 0x3fff;
+        if (!(opid & 0x8000)) simple.set(id, v);
         if (id === 0x0104 && !(opid & 0x8000)) sh.pib = v;
         if (id === 0x010b) sh.ole = v;
         if (id === 0x0106) flags = v;
@@ -1601,6 +1608,7 @@ function parseShapePibs(table: Uint8Array): Map<number, ShapePic> {
         p += 6;
       }
       if (!oleShape) delete sh.ole;
+      sh.look = lookOfProps(simple, fspFl);
       if (name !== undefined && (flags & 0x08 || sh.pib <= 0)) sh.link = name;
       if (lastSpid >= 0) { map.set(lastSpid, sh); lastSpid = -1; }
     }
@@ -1633,7 +1641,10 @@ function parseFloats(wd: Uint8Array, table: Uint8Array, fib: ReturnType<typeof p
     const xl = dv.getInt32(o + 4, true), yt = dv.getInt32(o + 8, true);
     const xr = dv.getInt32(o + 12, true), yb = dv.getInt32(o + 16, true);
     if (xr <= xl || yb <= yt) continue;
-    const w = px(xr - xl), h = px(yb - yt);
+    let w = px(xr - xl), h = px(yb - yt), dx = px(xl), dy = px(yt);
+    // Turned by 45 to 135 degrees (or 225 to 315), Word stores the anchor turned a quarter.
+    const rot = sh?.look?.rot ?? 0;
+    if ((rot >= 45 && rot < 135) || (rot >= 225 && rot < 315)) { dx += Math.round((w - h) / 2); dy += Math.round((h - w) / 2); [w, h] = [h, w]; }
     // An object or a linked picture: its preview drawn (a metafile too), else a box naming it.
     const more: Partial<DocFloat> = {};
     if (sh?.ole !== undefined || sh?.link !== undefined) {
@@ -1644,7 +1655,8 @@ function parseFloats(wd: Uint8Array, table: Uint8Array, fib: ReturnType<typeof p
       img ??= placeholderPictureUrl(sh.link?.split(/[\\/]/).pop() || more.prog || t("embeddedObject"), w, h);
     }
     if (!img) continue;
-    floats.push({ img, cp, dx: px(xl), dy: px(yt), w, h, xl, yt, fl: dv.getUint16(o + 20, true), colW, spid: dv.getUint32(o, true), ...more });
+    if (sh?.look && sh.ole === undefined) more.look = sh.look;
+    floats.push({ img, cp, dx, dy, w, h, xl, yt, fl: dv.getUint16(o + 20, true), colW, spid: dv.getUint32(o, true), ...more });
   }
   return floats;
 }
@@ -1702,7 +1714,18 @@ function floatImg(f: DocFloat): string {
   let more = f.blip ? ` data-doc-blip="${bytesToBase64(f.blip)}"` : "";
   if (f.ole !== undefined) more += ` class="doc-ole" data-doc-ole="${f.ole}" data-doc-ole-instr="${q(f.instr ?? ` EMBED ${f.prog ?? ""} `)}" data-rdoc-ole="${q(f.prog ?? "")}" title="${q(f.prog ?? "")}" contenteditable="false"`;
   if (f.link !== undefined) more += ` data-rdoc-link="${q(f.link)}"${f.nodata ? ' data-rdoc-nodata="1"' : ""}`;
-  return `<img src="${f.img}" alt="" width="${f.w}" height="${f.h}" data-rdoc-wrap="${l.wrap}" data-rdoc-align="${l.align}"${pos} data-doc-anchor="${f.xl},${f.yt},${f.fl},${l.wrap},${l.align},${free ? `${f.dx},${f.dy}` : ","}"${more}${style}>`;
+  const lk = lookHtml(f.img, f.look, f.w, f.h);
+  const rot = f.look?.rot ?? 0;
+  if ((rot >= 45 && rot < 135) || (rot >= 225 && rot < 315)) more += ' data-doc-turned="1"';
+  return `<img src="${lk.src}" alt="" width="${f.w}" height="${f.h}" data-rdoc-wrap="${l.wrap}" data-rdoc-align="${l.align}"${pos} data-doc-anchor="${f.xl},${f.yt},${f.fl},${l.wrap},${l.align},${free ? `${f.dx},${f.dy}` : ","}"${more}${withStyle(style, lk.css)}${lk.attrs}>`;
+}
+
+/** A picture's src (cropped when its shape crops it) and its look's attributes and CSS. */
+function lookHtml(url: string, look: PicLook | null | undefined, w: number, h: number): { src: string; attrs: string; css: string } {
+  if (!look || !url.startsWith("data:image/")) return { src: url, attrs: "", css: "" };
+  const pl = pictureLookAttrs(look.rot, look.flip, look.line);
+  const src = look.crop ? croppedUrl(url, look.crop, w, h) : url;
+  return { src, attrs: pl.attrs + (look.crop ? ` data-rdoc-crop="${look.crop.join(",")}"` : ""), css: pl.css };
 }
 
 // Drawn shapes carried back unchanged, by anchor CP: the FSPA (26 bytes) plus the shape's

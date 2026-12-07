@@ -153,6 +153,8 @@ export function createDocAdapter(bytes: Uint8Array): Adapter {
       commentReactions: false,
       trackChanges: true,
       images: true,
+      pictureLook: "floating",
+      pictureCrop: true,
       tables: true,
       headerFooter: true,
       pageBreak: true,

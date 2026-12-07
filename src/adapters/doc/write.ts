@@ -11,7 +11,8 @@ import { frameBytes } from "./frames";
 import { buildFFData, newFFData, parseFFData } from "./formfield";
 import { EMPTY_TEXT, fieldOf, textOf } from "../../core/feature/form-fields";
 import { splitRaw } from "./shape-html";
-import { linkFlags, picfBlip, picfLink, setPicfLink } from "./picf";
+import { linkFlags, lookProps, picfBlip, picfLink, setPicfLink, setPicfLook, type LookPatch } from "./picf";
+import { parseCrop, parsePictureBorder, uncroppedUrl } from "../../core/picture-look";
 import { readShape } from "./shapes";
 import { equationStorage, mathmlToMtefModel, writeMtef, equationNative } from "./mtef-write";
 import { equationPreview } from "./eq-preview";
@@ -60,7 +61,7 @@ interface Run {
   fnRef?: { id: string; kind: SubKind }; // an inline reference (note or comment) in the main text
   bookmark?: { name: string; end: boolean }; // a bookmark boundary; contributes no text
   cmtRange?: { id: string; end: boolean }; // where a commented range opens or closes
-  image?: { bytes: Uint8Array; mime: string; wTwips: number; hTwips: number }; // an inline picture
+  image?: { bytes: Uint8Array; mime: string; wTwips: number; hTwips: number; look?: LookPatch }; // an inline picture
   shape?: Uint8Array; // a drawn shape carried from the source: its FSPA + OfficeArt container
   txbx?: Para[][]; // with shape: the stories of its text boxes (one, or a group's several)
   txids?: number[]; // those stories' ids in the written file ((index + 1) << 16)
@@ -251,7 +252,7 @@ function mkRun(text: string, f: Fmt): Run {
 // and its display size in twips. Only embeddable raster blips (PNG/JPEG) are kept; anything
 // else (an external URL, a metafile) is dropped, as the reader cannot round-trip it either.
 function imageRun(el: HTMLImageElement, f: Fmt): Run | null {
-  const dec = decodeDataUrl(el.getAttribute("src") || "");
+  const dec = decodeDataUrl(uncroppedUrl(el.getAttribute("src") || ""));
   if (!dec) return null;
   const kind = BLIP_KINDS[dec.mime];
   if (!kind || dec.mime === "image/gif") return null; // GIF has no valid MS blip slot
@@ -260,16 +261,33 @@ function imageRun(el: HTMLImageElement, f: Fmt): Run | null {
   const styleH = parseFloat((el.getAttribute("style")?.match(/height:\s*([\d.]+)px/) || [])[1] || "");
   const w = Number(el.getAttribute("width")) || styleW || wPx || 96;
   const h = Number(el.getAttribute("height")) || styleH || hPx || 96;
-  return { ...mkRun("\x01", f), special: true, image: { bytes: dec.bytes, mime: dec.mime, wTwips: Math.round(w * 15), hTwips: Math.round(h * 15) } };
+  return { ...mkRun("\x01", f), special: true, image: { bytes: dec.bytes, mime: dec.mime, wTwips: Math.round(w * 15), hTwips: Math.round(h * 15), look: pictureLookOf(el) } };
+}
+
+/** The look the editor set on a picture (crop, rotation, flips, border); unset parts are left out. */
+function pictureLookOf(el: Element): LookPatch {
+  const look: LookPatch = {};
+  const crop = el.getAttribute("data-rdoc-crop"), rot = el.getAttribute("data-rdoc-rot"), flip = el.getAttribute("data-rdoc-flip"), border = el.getAttribute("data-rdoc-border");
+  if (crop !== null) look.crop = parseCrop(crop);
+  if (rot !== null) look.rot = Number(rot) || 0;
+  if (flip !== null) look.flip = flip;
+  if (border !== null) look.line = parsePictureBorder(border);
+  return look;
+}
+
+/** A source PICF with the editor's look on its shape (a picture never touched keeps its own). */
+function lookPicf(raw: Uint8Array, el: Element): Uint8Array {
+  const look = pictureLookOf(el);
+  return Object.keys(look).length ? setPicfLook(raw, look) : raw;
 }
 
 // A floating picture: its blip record and BSE type (none for a link with no stored copy), the
 // object (ObjectPool id) or file it stands for, and its FSPA rectangle and flags.
-interface FloatPic { blip: { rec: Uint8Array; bt: number } | null; ole?: number; link?: string; xTw: number; yTw: number; wTw: number; hTw: number; fl: number }
+interface FloatPic { blip: { rec: Uint8Array; bt: number } | null; ole?: number; link?: string; xTw: number; yTw: number; wTw: number; hTw: number; fl: number; look?: LookPatch }
 
 // The picture a floating drawing shows: a PNG or JPEG as shown, else the blip read with it.
 function floatBlip(el: HTMLElement): { rec: Uint8Array; bt: number } | null {
-  const dec = decodeDataUrl(el.getAttribute("src") || "");
+  const dec = decodeDataUrl(uncroppedUrl(el.getAttribute("src") || ""));
   const kind = dec && dec.mime !== "image/gif" ? BLIP_KINDS[dec.mime] : undefined;
   if (dec && kind) {
     const rec = new Buf();
@@ -308,7 +326,7 @@ function floatRun(el: HTMLElement, f: Fmt): Run | null {
   }
   const tw = (v: string | null) => Math.round((parseFloat(v || "") || 0) * 15);
   const st = el.style;
-  const dec = decodeDataUrl(el.getAttribute("src") || "");
+  const dec = decodeDataUrl(uncroppedUrl(el.getAttribute("src") || ""));
   const [wPx, hPx] = dec ? imageSizePx(dec.bytes) : [0, 0];
   const wTw = tw(el.getAttribute("width")) || tw(st.width) || Math.round((wPx || 96) * 15);
   const hTw = tw(el.getAttribute("height")) || tw(st.height) || Math.round((hPx || 96) * 15);
@@ -333,9 +351,19 @@ function floatRun(el: HTMLElement, f: Fmt): Run | null {
       yTw = 0;
     }
     const wr = free ? 3 : wrap === "topbottom" ? 1 : wrap === "tight" ? 4 : 2;
-    fl = (bx << 1) | (by << 3) | (wr << 5) | (wrap === "behind" ? 0x4000 : 0);
+    fl = (bx << 1) | (by << 3) | (wrap === "behind" ? 0x4000 : 0) | (wr << 5);
   }
-  return { ...mkRun("\x08", f), special: true, float: { blip, ole, link, xTw, yTw, wTw, hTw, fl }, txbx };
+  // Turned by 45 to 135 degrees (or 225 to 315): the anchor turned a quarter about its centre.
+  const turn = ((((Number(el.getAttribute("data-rdoc-rot")) || 0) % 360) + 360) % 360);
+  const quarter = (turn >= 45 && turn < 135) || (turn >= 225 && turn < 315);
+  const wasQuarter = el.hasAttribute("data-doc-turned") && a.length === 7 && xTw === (Number(a[0]) || 0) && yTw === (Number(a[1]) || 0);
+  if (quarter || wasQuarter) {
+    const cx = xTw + (wasQuarter ? hTw : wTw) / 2, cy = yTw + (wasQuarter ? wTw : hTw) / 2;
+    const [bw, bh] = quarter ? [hTw, wTw] : [wTw, hTw];
+    xTw = Math.round(cx - bw / 2); yTw = Math.round(cy - bh / 2);
+    if (quarter) return { ...mkRun("\x08", f), special: true, float: { blip, ole, link, xTw, yTw, wTw: bw, hTw: bh, fl, look: ole === undefined ? pictureLookOf(el) : undefined }, txbx };
+  }
+  return { ...mkRun("\x08", f), special: true, float: { blip, ole, link, xTw, yTw, wTw, hTw, fl, look: ole === undefined ? pictureLookOf(el) : undefined }, txbx };
 }
 
 /** A PICF for a picture read as a float and put in line: its blip, and the file it links to. */
@@ -564,18 +592,18 @@ function collectRuns(node: Node, f: Fmt, runs: Run[]): void {
       // A floating picture read back as linked, or with a picture only its blip keeps, put in line.
       if (tag === "img" && !rawAttr && (el.hasAttribute("data-doc-blip") || el.hasAttribute("data-rdoc-link"))) {
         const raw = floatPicf(el as HTMLElement);
-        if (raw) { runs.push({ ...mkRun("\x01", f), special: true, rawPic: raw }); continue; }
+        if (raw) { runs.push({ ...mkRun("\x01", f), special: true, rawPic: lookPicf(raw, el) }); continue; }
       }
       // A source picture left as it was (a placeholder, or an <img> nobody resized): its PICF as read.
       const [iw, ih] = tag === "img" ? imgDims(el as HTMLElement) : [0, 0];
       const asRead = tag === "img" && (!(iw || ih) || `${Math.round(iw)},${Math.round(ih)}` === el.getAttribute("data-doc-size"));
       if (rawAttr && (el.classList.contains("doc-pic") || asRead)) {
-        runs.push({ ...mkRun("\x01", f), special: true, rawPic: relinkPicf(b64Bytes(rawAttr), el) });
+        runs.push({ ...mkRun("\x01", f), special: true, rawPic: lookPicf(relinkPicf(b64Bytes(rawAttr), el), el) });
         continue;
       }
       // A source picture resized: its PICF scaled, so any blip (a metafile too) keeps as stored.
       if (rawAttr && tag === "img") {
-        runs.push({ ...mkRun("\x01", f), special: true, rawPic: scalePicf(relinkPicf(b64Bytes(rawAttr), el), iw, ih) });
+        runs.push({ ...mkRun("\x01", f), special: true, rawPic: scalePicf(lookPicf(relinkPicf(b64Bytes(rawAttr), el), el), iw, ih) });
         continue;
       }
       if (el.classList.contains("doc-pic")) continue;
@@ -2078,8 +2106,12 @@ function escherRec(inst: number, ver: number, type: number, inner: Uint8Array): 
 
 // A shape's property table (FOPT): the pib property (0x4104) selects blip #pib; the rest are the
 // fill/line defaults Word writes for a picture frame.
-function buildFopt(pib: number, behind = false, more: { ole?: number; link?: string } = {}): Uint8Array {
-  const props: [number, number, Uint8Array?][] = [[0x0081, 0], [0x0082, 0], [0x0083, 0], [0x0084, 0], [0x013f, 0], [0x0181, 0x00ffffff], [0x0183, 0], [0x01bf, 0x00100010], [0x01ff, 0x00080000]];
+function buildFopt(pib: number, behind = false, more: { ole?: number; link?: string; look?: LookPatch } = {}): Uint8Array {
+  let props: [number, number, Uint8Array?][] = [[0x0081, 0], [0x0082, 0], [0x0083, 0], [0x0084, 0], [0x013f, 0], [0x0181, 0x00ffffff], [0x0183, 0], [0x01bf, 0x00100010], [0x01ff, 0x00080000]];
+  // The picture's crop, rotation and line, over the defaults.
+  const look = more.look ? lookProps(more.look) : new Map<number, number | null>();
+  props = props.filter(([id]) => !look.has(id));
+  for (const [id, v] of look) if (v !== null) props.push([id, v]);
   if (pib) props.push([0x4104, pib]); // pib | fBid: blip index (1-based)
   if (more.link !== undefined) {
     // pibName (UTF-16, NUL-ended) and pibFlags: the file the picture is linked to
@@ -2158,8 +2190,10 @@ function buildFloats(anchors: FloatAnchor[], ccpText: number, delayBase: number,
       if (sh.body) { spgr.bytes(sh.body); return; }
       const sp = new Buf();
       const fl = "float" in sh ? sh.float : undefined;
-      sp.bytes(escherRec(0x4b, 2, 0xf00a, (() => { const g = new Buf(); g.u32(sh.spid); g.u32(fl?.ole !== undefined ? 0xa10 : 0xa00); return g.done(); })())); // FSP: picture frame, fHaveSpt | fHaveAnchor (| fOleShape)
-      sp.bytes(buildFopt(sh.pib, "behind" in sh && !!sh.behind, { ole: fl?.ole, link: fl?.link }));
+      const flip = fl?.look?.flip ?? "";
+      const fspFl = (fl?.ole !== undefined ? 0xa10 : 0xa00) | (flip.includes("h") ? 0x40 : 0) | (flip.includes("v") ? 0x80 : 0);
+      sp.bytes(escherRec(0x4b, 2, 0xf00a, (() => { const g = new Buf(); g.u32(sh.spid); g.u32(fspFl); return g.done(); })())); // FSP: picture frame, fHaveSpt | fHaveAnchor (| fOleShape), flips
+      sp.bytes(buildFopt(sh.pib, "behind" in sh && !!sh.behind, { ole: fl?.ole, link: fl?.link, look: fl?.look }));
       sp.bytes(escherRec(0, 0, 0xf010, (() => { const g = new Buf(); g.u32(sh.idx); return g.done(); })())); // ClientAnchor: its FSPA's index
       spgr.bytes(escherRec(0, 0xf, 0xf004, sp.done()));
     });
@@ -2389,7 +2423,13 @@ function writeDoc(bodyHtml: string, page?: PageGeometry, notes?: Note[], comment
     const kind = BLIP_KINDS[r.image.mime];
     if (!kind) continue;
     r.picLoc = dataBuf.length;
-    dataBuf.bytes(buildPictureData(r.image.bytes, kind, r.image.wTwips, r.image.hTwips));
+    // Cropped: the goal is the whole picture at this scale, mx / my then shrink it to the kept part.
+    const c = r.image.look?.crop;
+    const kw = c ? (100 - c[0] - c[2]) / 100 : 1, kh = c ? (100 - c[1] - c[3]) / 100 : 1;
+    let pic = buildPictureData(r.image.bytes, kind, Math.round(r.image.wTwips / kw), Math.round(r.image.hTwips / kh));
+    if (r.image.look && Object.keys(r.image.look).length) pic = setPicfLook(pic, r.image.look);
+    if (c) pic = scalePicf(pic, r.image.wTwips / 15, r.image.hTwips / 15);
+    dataBuf.bytes(pic);
   }
 
   // Revision (tracked-change) authors -> SttbfRMark, with an author->index resolver.

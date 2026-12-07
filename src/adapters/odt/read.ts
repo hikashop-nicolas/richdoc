@@ -1,6 +1,6 @@
 // odt READ: parse an .odt archive into editable HTML, header/footer and comments. Pure
 // XML -> HTML; the write half lives in ./write.
-import { pictureLookAttrs, withStyle } from "../../core/picture-look";
+import { croppedUrl, pictureLookAttrs, withStyle } from "../../core/picture-look";
 import { strFromU8, unzipSync } from "fflate";
 import { bytesToBase64, imageLayoutAttrs, placeholderPictureUrl } from "../../core/util";
 import { metafileToSvgUrl } from "../docx/metafile";
@@ -13,7 +13,7 @@ import { fieldHtml } from "../../core/feature/form-fields";
 import { ODF_ALIGN, escapeHtml, escapeAttr, inlinePass, blockPass, passthroughAttr, serializePassthrough, FMT0, IMG_MIME, odtTableRows } from "./shared";
 import type { Fmt, PFmt } from "./shared";
 import { collectGraphicStyles, readOdtLayout } from "./image-layout";
-import { clipCss } from "./crop";
+import { clipCrop } from "./crop";
 import { odtChartSvgUrl, readOdtChart } from "./chart";
 import { chartXmlIn, objectDir } from "./chart-hooks";
 import type { GraphicStyleInfo } from "./image-layout";
@@ -382,7 +382,18 @@ function imageHtml(frame: Element, ctx: RCtx): string {
   const w = lenToPx(frame.getAttribute("svg:width"));
   const h = lenToPx(frame.getAttribute("svg:height"));
   const dims = (w ? ` width="${Math.round(w)}"` : "") + (h ? ` height="${Math.round(h)}"` : "");
-  const lay = imageLayoutAttrs(readOdtLayout(frame, ctx.graphicStyles, lenToPx));
+  // A turned picture: draw:transform="rotate (a) translate (x y)" in place of svg:x / svg:y.
+  const tm = /rotate\s*\(\s*(-?[\d.e+-]+)\s*\)\s*translate\s*\(\s*(\S+)\s+([^)\s]+)\s*\)/.exec(frame.getAttribute("draw:transform") ?? "");
+  const a = tm ? Number(tm[1]) : 0;
+  const rot = tm && Number.isFinite(a) ? Math.round(((((-a * 180) / Math.PI) % 360) + 360) % 360 * 100) / 100 : 0;
+  const layout = readOdtLayout(frame, ctx.graphicStyles, lenToPx);
+  if (tm && layout && w && h) {
+    // Its unturned box: the turned corner's offset less the corner's turn about the centre.
+    const c = Math.cos(-a), sn = Math.sin(-a), tx = lenToPx(tm[2]!) ?? 0, ty = lenToPx(tm[3]!) ?? 0;
+    layout.x = Math.round(tx + (w / 2) * c - (h / 2) * sn - w / 2);
+    layout.y = Math.round(ty + (w / 2) * sn + (h / 2) * c - h / 2);
+  }
+  const lay = imageLayoutAttrs(layout);
   const alt = frame.getElementsByTagName("svg:desc")[0]?.textContent ?? frame.getElementsByTagName("svg:title")[0]?.textContent ?? "";
   // An embedded object: its replacement picture (or a labelled box) for the bar to size and wrap.
   if (obj && w && h) {
@@ -404,15 +415,17 @@ function imageHtml(frame: Element, ctx: RCtx): string {
   const mime = IMG_MIME[ext] ?? "image/png";
   // A cropped picture shows only its kept part, stretched to the frame as LibreOffice does.
   const gstyle = ctx.graphicStyles.get(frame.getAttribute("draw:style-name") ?? "");
-  const crop = clipCss(gstyle?.clip, bytes, lenToPx);
-  const look = crop ? (lay.includes(' style="') ? lay.replace(' style="', ` style="${crop};`) : `${lay} style="${crop}"`) : lay;
+  const crop = clipCrop(gstyle?.clip, bytes, lenToPx);
+  const dataUrl = `data:${mime};base64,${bytesToBase64(bytes)}`;
+  const src = crop ? croppedUrl(dataUrl, crop, w, h) : dataUrl;
+  const cropAttr = crop ? ` data-rdoc-crop="${crop.join(",")}"` : "";
   // Mirroring and a plain solid border, as the picture bar edits them.
   const mir = (gstyle?.mirror ?? "").split(/\s+/);
   const flip = (mir.includes("horizontal") ? "h" : "") + (mir.includes("vertical") ? "v" : "");
   const bm = /^([\d.]+)(pt|cm|mm|in|px)\s+solid\s+(#[0-9a-f]{6})$/i.exec((gstyle?.border ?? "").trim());
   const bpx = bm ? lenToPx(`${bm[1]}${bm[2]}`) : undefined;
-  const pl = pictureLookAttrs(0, flip, bm && bpx ? { pt: Math.round(bpx * 75) / 100, color: bm[3]!.toLowerCase() } : null);
-  return `<img src="data:${mime};base64,${bytesToBase64(bytes)}" alt="${escapeAttr(alt)}" contenteditable="false"${passthroughAttr(frame)}${dims}${withStyle(look, pl.css)}${pl.attrs}>`;
+  const pl = pictureLookAttrs(rot, flip, bm && bpx ? { pt: Math.round(bpx * 75) / 100, color: bm[3]!.toLowerCase() } : null);
+  return `<img src="${escapeAttr(src)}" alt="${escapeAttr(alt)}" contenteditable="false"${passthroughAttr(frame)}${dims}${withStyle(lay, pl.css)}${pl.attrs}${cropAttr}>`;
 }
 
 /** An object's replacement picture as a URL the browser can show, or null (e.g. a StarView metafile). */

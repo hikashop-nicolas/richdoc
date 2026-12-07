@@ -160,17 +160,12 @@ describe("picture rotation, flip and border", { timeout: 30000 }, () => {
     it(`turns, flips and frames a picture, saved in ${f.name}`, async () => {
       const m = mount(f, await withPicture(f));
       const rot = m.btn("Rotate or flip"), border = m.btn("Picture border");
-      if (f.name === "doc") {
-        expect(rot).toBeUndefined();
-        expect(border).toBeUndefined();
-        m.done();
-        return;
-      }
       expect(rot.hidden).toBe(false);
       rot.click();
       const panelBtn = (label: string) => m.host.querySelector<HTMLButtonElement>(`.rdoc-pop button[aria-label="${label}"]`)!;
-      expect(panelBtn("Rotate right 90°").hidden).toBe(f.name !== "docx");
-      if (f.name === "docx") panelBtn("Rotate right 90°").click();
+      // A .doc turns only a picture out of line (Word keeps one in line upright).
+      expect(panelBtn("Rotate right 90°").hidden).toBe(f.name === "doc");
+      if (f.name !== "doc") panelBtn("Rotate right 90°").click();
       panelBtn("Flip horizontally").click();
       border.click();
       const pop = m.host.querySelector<HTMLElement>('.rdoc-pop[aria-label="Picture border"]')!;
@@ -185,13 +180,78 @@ describe("picture rotation, flip and border", { timeout: 30000 }, () => {
       const out = await m.savedImg();
       expect(out.getAttribute("data-rdoc-flip")).toBe("h");
       expect(out.getAttribute("data-rdoc-border")).toBe("2.25pt #ff0000");
-      if (f.name === "docx") expect(out.getAttribute("data-rdoc-rot")).toBe("90");
+      if (f.name !== "doc") expect(out.getAttribute("data-rdoc-rot")).toBe("90");
       // Taken off again: the border goes, the flip is undone.
       pop.querySelector<HTMLButtonElement>('button[aria-label="No border"]')!.click();
       panelBtn("Flip horizontally").click();
       const back = await m.savedImg();
       expect(back.hasAttribute("data-rdoc-border")).toBe(false);
       expect(back.hasAttribute("data-rdoc-flip")).toBe(false);
+      m.done();
+    });
+  }
+});
+
+describe("picture crop", { timeout: 30000 }, () => {
+  for (const f of FORMATS) for (const wrap of ["", ' data-rdoc-wrap="front" data-rdoc-align="left" data-rdoc-x="30" data-rdoc-y="20" data-rdoc-relh="margin" data-rdoc-relv="para"']) {
+    it(`crops a${wrap ? " floating" : "n in-line"} picture from the Crop panel, saved in ${f.name}`, async () => {
+      const m = mount(f, await withPicture(f, wrap));
+      const crop = m.btn("Crop");
+      expect(crop.hidden).toBe(false);
+      crop.click();
+      const pop = m.host.querySelector<HTMLElement>('.rdoc-pop[aria-label="Crop"]')!;
+      const input = (label: string) => pop.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`)!;
+      input("Left").value = "25";
+      input("Left").dispatchEvent(new Event("change"));
+      input("Bottom").value = "50";
+      input("Bottom").dispatchEvent(new Event("change"));
+      expect(m.img.getAttribute("data-rdoc-crop")).toBe("25,0,0,50");
+      // The kept part at the same scale: 80 px wide less a quarter, 80 px high less half.
+      expect(m.img.getAttribute("width")).toBe("60");
+      expect(m.img.getAttribute("height")).toBe("40");
+      expect(m.img.getAttribute("src")).toMatch(/^data:image\/svg\+xml/);
+      const out = await m.savedImg();
+      expect(out.getAttribute("data-rdoc-crop")).toBe("25,0,0,50");
+      expect(Math.round(parseFloat(out.getAttribute("width") ?? out.style.width))).toBe(60);
+      expect(Math.round(parseFloat(out.getAttribute("height") ?? out.style.height))).toBe(40);
+      // Cropped twice over: the saved file's picture is the whole one, so it reopens and recrops.
+      const again = mount(f, await m.ed.getBytes());
+      again.btn("Crop").click();
+      const pop2 = again.host.querySelector<HTMLElement>('.rdoc-pop[aria-label="Crop"]')!;
+      expect(pop2.querySelector<HTMLInputElement>('input[aria-label="Left"]')!.value).toBe("25");
+      pop2.querySelector<HTMLButtonElement>("button.docxedit-menu-item")!.click();
+      expect(again.img.getAttribute("width")).toBe("80");
+      expect(again.img.getAttribute("src")).toContain(PNG8.slice(0, 40));
+      const whole = await again.savedImg();
+      expect(whole.hasAttribute("data-rdoc-crop")).toBe(false);
+      expect(Math.round(parseFloat(whole.getAttribute("width") ?? whole.style.width))).toBe(80);
+      again.done();
+      m.done();
+    });
+  }
+});
+
+describe("picture rotation by a quarter, floating", { timeout: 30000 }, () => {
+  for (const f of FORMATS) {
+    it(`keeps a turned floating picture in place, saved in ${f.name}`, async () => {
+      const m = mount(f, await withPicture(f, ' data-rdoc-wrap="front" data-rdoc-align="left" data-rdoc-x="30" data-rdoc-y="20" data-rdoc-relh="margin" data-rdoc-relv="para"'));
+      m.img.setAttribute("width", "80");
+      m.img.setAttribute("height", "40");
+      m.btn("Rotate or flip").click();
+      m.host.querySelector<HTMLButtonElement>('.rdoc-pop button[aria-label="Rotate right 90°"]')!.click();
+      const out = await m.savedImg();
+      expect(out.getAttribute("data-rdoc-rot")).toBe("90");
+      expect(Math.round(parseFloat(out.getAttribute("width") ?? out.style.width))).toBe(80);
+      expect(Math.round(parseFloat(out.getAttribute("height") ?? out.style.height))).toBe(40);
+      expect(Math.abs(Number(out.getAttribute("data-rdoc-x")) - 30)).toBeLessThanOrEqual(1);
+      expect(Math.abs(Number(out.getAttribute("data-rdoc-y")) - 20)).toBeLessThanOrEqual(1);
+      // Saved again untouched, it stays where it is.
+      const again = mount(f, await m.ed.getBytes());
+      again.img.setAttribute("data-rdoc-border", "1pt #000000");
+      const back = await again.savedImg();
+      expect(Math.abs(Number(back.getAttribute("data-rdoc-x")) - 30)).toBeLessThanOrEqual(1);
+      expect(Math.abs(Number(back.getAttribute("data-rdoc-y")) - 20)).toBeLessThanOrEqual(1);
+      again.done();
       m.done();
     });
   }
