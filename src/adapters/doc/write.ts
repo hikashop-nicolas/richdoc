@@ -1326,7 +1326,12 @@ function remapLvl(raw: Uint8Array, fonts: { at: number; ftc: number }[], srcFont
 }
 
 /** Our lists: the shared bulleted and numbered ones, then one per tree that needs its own. */
-const ourDefs = (): ListDef[] => [builtinDef(false), builtinDef(true), ...writeCtx.listDefs];
+// With source lists, only the ones paragraphs use (ourUsed), so a re-save does not grow the table.
+let ourUsed: number[] | undefined;
+const ourDefs = (): ListDef[] => {
+  const all = [builtinDef(false), builtinDef(true), ...writeCtx.listDefs];
+  return ourUsed ? ourUsed.map((k) => all[k]!) : all;
+};
 /** An lsid for each of our lists that no source list uses. */
 function defaultLsids(src: ListSource | undefined, count: number): number[] {
   const used = new Set(src?.lists.lists.map((l) => l.lsid) ?? []);
@@ -2345,6 +2350,12 @@ function writeDoc(bodyHtml: string, page?: PageGeometry, notes?: Note[], comment
   for (const p of paras) {
     if (!p.list) continue;
     if (!p.list.ilfo || p.list.ilfo > srcLfoCount) p.list.ilfo = srcLfoCount + (p.list.def != null ? 3 + p.list.def : p.list.ordered ? 2 : 1);
+  }
+  ourUsed = undefined;
+  if (srcLfoCount) {
+    const used = [...new Set(paras.flatMap((p) => ((p.list?.ilfo ?? 0) > srcLfoCount ? [p.list!.ilfo! - srcLfoCount - 1] : [])))].sort((a, b) => a - b);
+    for (const p of paras) if (p.list?.ilfo && p.list.ilfo > srcLfoCount) p.list.ilfo = srcLfoCount + 1 + used.indexOf(p.list.ilfo - srcLfoCount - 1);
+    ourUsed = used;
   }
   // Lists the source set through a paragraph style go through a style here too: a heading's
   // level style, or a list style of our own; other paragraphs carry their list directly.
