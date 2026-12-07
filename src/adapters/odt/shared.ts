@@ -31,10 +31,14 @@ export interface Fmt {
   cStyle?: string; // named character style id (text:style-name)
   caps?: boolean; // fo:text-transform uppercase
   smallCaps?: boolean; // fo:font-variant small-caps
+  dstrike?: boolean; // double line-through (class docx-dstrike)
+  hidden?: boolean; // text:display none (class docx-hidden)
+  spacing?: string; // fo:letter-spacing (CSS letter-spacing)
+  uStyle?: string; // underline flavour set in the editor (data-rdoc-u)
 }
 export const FMT0: Fmt = { b: false, i: false, u: false };
 export const fmtKey = (f: Fmt): string =>
-  [f.b ? "b" : "", f.i ? "i" : "", f.u ? "u" : "", f.strike ? "k" : "", f.vertAlign ? "v" + f.vertAlign : "", f.color ? "c" + f.color : "", f.bg ? "g" + f.bg : "", f.font ? "f" + f.font : "", f.sizePt ? "s" + f.sizePt : "", f.eaSizePt ? "e" + f.eaSizePt : "", f.caps ? "C" : "", f.smallCaps ? "K" : ""].join("");
+  [f.b ? "b" : "", f.i ? "i" : "", f.u ? "u" : "", f.strike ? "k" : "", f.vertAlign ? "v" + f.vertAlign : "", f.color ? "c" + f.color : "", f.bg ? "g" + f.bg : "", f.font ? "f" + f.font : "", f.sizePt ? "s" + f.sizePt : "", f.eaSizePt ? "e" + f.eaSizePt : "", f.caps ? "C" : "", f.smallCaps ? "K" : "", f.dstrike ? "D" : "", f.hidden ? "H" : "", f.spacing ? "l" + f.spacing : "", f.uStyle ? "U" + f.uStyle : ""].join("");
 
 /** Paragraph-level formatting (text alignment), kept separate from run formatting. */
 export interface PFmt {

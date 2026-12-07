@@ -880,3 +880,36 @@
 .rdoc-docfield-fmt .docxedit-menu-item[aria-pressed="true"] { font-weight: 600; }
 .rdoc-docfield-fmt .docxedit-menu-item[aria-pressed="true"]::before { content: "✓ "; }
 .docx-fnref.is-selected { outline: 1px solid #4472c4; outline-offset: 1px; border-radius: 2px; }
+/* Numeric fields and selects with a caption inside dialogs and popovers. */
+.docxedit-dialog-num { display: inline-flex; flex-direction: column; gap: 3px; font-size: 12px; color: var(--rdoc-muted, #aeb4bd); }
+.docxedit-dialog-num input, .docxedit-dialog-num select { width: 84px; padding: 5px 7px; border: 1px solid var(--rdoc-btn-border, #4a4f57); border-radius: 6px; background: var(--rdoc-chrome2, #1f2329); color: var(--rdoc-canvas, #e6e8ec); font: 13px system-ui, sans-serif; }
+.docxedit-dialog-num select { width: 132px; }
+/* Paragraph popover (from the line-spacing menu). */
+.docxedit-menu.docxedit-para-pop, .docxedit-menu.docxedit-text-pop { width: min(300px, calc(100vw - 24px)); max-height: min(80vh, 600px); overflow-y: auto; padding: 8px 10px; gap: 6px; color: var(--rdoc-canvas, #e6e8ec); font: 13px system-ui, sans-serif; }
+.docxedit-para-pop .docxedit-dialog-num input, .docxedit-para-pop .docxedit-dialog-num select, .docxedit-text-pop .docxedit-dialog-num input, .docxedit-text-pop .docxedit-dialog-num select { width: 112px; }
+.docxedit-para-pop .docxedit-pagesetup-check[hidden], .docxedit-para-pop .docxedit-dialog-num[hidden] { display: none; }
+.docxedit-doc [data-rdoc-pbb="1"] { position: relative; break-before: page; }
+.docxedit-doc [data-rdoc-pbb="1"]::before { content: ""; position: absolute; left: 0; right: 0; top: -5px; border-top: 1px dashed #9aa3ad; pointer-events: none; }
+.docxedit-toolbar input.docxedit-tb-size { font: inherit; width: 52px; height: 28px; box-sizing: border-box; padding: 3px 6px; background: var(--rdoc-btn, #3a3f47); color: var(--rdoc-text, #e6e6e6); border: 1px solid var(--rdoc-btn-border, #4a4f57); border-radius: 5px; }
+.docxedit-toolbar input.docxedit-tb-size:focus-visible { outline: 2px solid #fff; outline-offset: 1px; }
+.docxedit-text-pop .docxedit-dialog-row[role="group"] { gap: 2px; }
+/* Table picker: any size by fields, a keyboard focus ring, bigger squares for touch. */
+.docxedit-table-size { display: flex; align-items: flex-end; gap: 6px; margin-top: 8px; }
+.docxedit-table-size .docxedit-dialog-num input { width: 56px; }
+.docxedit-table-grid:focus-visible { outline: 2px solid var(--rdoc-accent, #6e7bff); outline-offset: 3px; }
+@media (pointer: coarse) { .docxedit-table-grid { grid-template-columns: repeat(10, 24px); grid-auto-rows: 24px; gap: 3px; } }
+.rdoc-painting .docxedit-doc, .rdoc-painting .docxedit-doc * { cursor: copy; }
+/* Phones: the style pickers fold behind a Styles button, the word count shortens. */
+.docxedit-bottombar { position: relative; }
+.rdoc-style-pickers { display: contents; }
+.rdoc-styles-btn { display: none; }
+@media (max-width: 600px) {
+  .rdoc-styles-btn { display: inline-flex; flex: 0 0 auto; font-weight: 700; }
+  .rdoc-style-pickers { display: none; }
+  .rdoc-style-pickers.is-open { display: flex; flex-direction: column; gap: 6px; position: absolute; left: 8px; right: 8px; bottom: calc(100% + 4px); z-index: 50; padding: 8px; background: var(--rdoc-chrome, #2b2f36); border: 1px solid var(--rdoc-btn-border, #4a4f57); border-radius: 8px; box-shadow: 0 -6px 20px rgba(0,0,0,.45); }
+  .rdoc-style-pickers.is-open select { max-width: none; width: 100%; height: 36px; }
+  .docxedit-count[data-short] { font-size: 0; flex: 0 0 auto; }
+  .docxedit-count[data-short]::after { content: attr(data-short); font-size: 12px; }
+}
+/* While a toolbar menu is open the contextual bars step aside instead of covering it. */
+.rdoc-tbmenu-open .docxedit-imgbar { visibility: hidden; }

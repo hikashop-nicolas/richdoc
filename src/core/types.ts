@@ -217,6 +217,9 @@ export interface Capabilities {
   lineNumbering: "full" | "basic" | false;
   /** Page-content vertical alignment authoring (docx w:vAlign; odt has no equivalent). */
   pageVAlign: boolean;
+  /** The paragraph popover's first-line / hanging and right indents, exact line heights and keep
+      flags save (docx, odt); without it only left indent, spacing and line multiples show. */
+  paragraphProps?: boolean;
   /** Pictures in front of or behind the text are offset from their paragraph (odt anchors to the
       paragraph or a character) rather than from the page (docx). */
   floatsFromParagraph?: boolean;
@@ -261,6 +264,9 @@ export interface NewStyle {
   name: string;
   kind: "paragraph" | "character";
   css: Record<string, string>;
+  /** Paragraph styles: the style it is based on and the next paragraph's style (ids, "" = Normal); unset = unchanged. */
+  basedOn?: string;
+  next?: string;
 }
 
 /** The document-wide default run font and size, as the editor applies them to the page. */
@@ -454,6 +460,8 @@ export interface EditorOptions {
   spellcheck?: boolean;
   /** Told when the user turns spell check on or off from the Review menu, so a host can keep it. */
   onSpellcheckChange?: (on: boolean) => void;
+  /** Ctrl/Cmd+S in the editor: the host saves. Without it the browser's own save is left alone. */
+  onSave?: () => void;
 }
 
 export interface RichEditor {
