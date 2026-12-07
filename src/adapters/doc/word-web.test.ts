@@ -1,0 +1,118 @@
+import { describe, expect, it } from "vitest";
+import { readCfb } from "./cfb";
+import { FC, parseFib } from "./fib";
+import { htmlToDoc } from "./write";
+
+// Structures Word for the web checks before it opens a .doc ([MS-DOC], [MS-ODRAW]): a file
+// that breaks one gets its generic error page, though desktop readers accept it.
+
+const PNG = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAYAAADED76LAAAAFElEQVR42mP8z8BQz0AEYBxVSF+FAP5FDvcfRYWgAAAAAElFTkSuQmCC";
+
+function open(bytes: Uint8Array) {
+  const s = readCfb(bytes);
+  const wd = s.get("WordDocument")!;
+  const fib = parseFib(wd);
+  const tbl = s.get(fib.tableStream)!;
+  const at = (i: number) => { const p = fib.fc(i); return tbl.subarray(p.fc, p.fc + p.lcb); };
+  return { fib, at };
+}
+
+// Every OfficeArt record in the drawing group, with its parent's type.
+function records(dgg: Uint8Array): { type: number; ver: number; parent: number; body: Uint8Array }[] {
+  const dv = new DataView(dgg.buffer, dgg.byteOffset, dgg.byteLength);
+  const out: { type: number; ver: number; parent: number; body: Uint8Array }[] = [];
+  const walk = (o: number, e: number, parent: number): void => {
+    while (o + 8 <= e) {
+      const ver = dv.getUint16(o, true) & 0xf, type = dv.getUint16(o + 2, true), len = dv.getUint32(o + 4, true);
+      out.push({ type, ver, parent, body: dgg.subarray(o + 8, o + 8 + len) });
+      if (ver === 0xf) walk(o + 8, o + 8 + len, type);
+      o += 8 + len;
+    }
+  };
+  // The Dgg container, then each drawing after its one-byte dgglbl.
+  let o = 8 + dv.getUint32(4, true);
+  walk(0, o, 0);
+  while (o + 9 <= dgg.length) { const len = 8 + dv.getUint32(o + 5, true); walk(o + 1, o + 1 + len, 0); o += 1 + len; }
+  return out;
+}
+
+const u32s = (b: Uint8Array) => Array.from({ length: b.length >> 2 }, (_, i) => new DataView(b.buffer, b.byteOffset).getUint32(i * 4, true));
+
+describe("doc structures Word for the web requires", () => {
+  it("writes the group patriarch's FSPGR as version 1 and each ClientAnchor as its FSPA index", () => {
+    const shape = '<span class="docx-shape" contenteditable="false" data-shape-new="1" data-shape-prst="ellipse" data-shape-wrap="front" data-shape-relh="margin" data-shape-relv="para" data-shape-x="40" data-shape-y="10" data-shape-z="1"><span class="docx-shape-box" data-geom style="width:90px;height:50px;background-color:#4472c4;border:1px solid #2f528f"></span></span>';
+    const doc = htmlToDoc(`<p>A<img src="${PNG}" data-rdoc-wrap="square" data-rdoc-align="left" style="width:40px;height:40px"></p><p>B${shape}</p><p>C<img src="${PNG}" data-rdoc-wrap="topbottom" style="width:40px;height:40px"></p>`);
+    const { at } = open(doc);
+    const recs = records(at(FC.dggInfo));
+    const spgr = recs.filter((r) => r.type === 0xf009);
+    expect(spgr.length).toBe(1);
+    expect(spgr[0]!.ver).toBe(1);
+    const anchors = recs.filter((r) => r.type === 0xf010).map((r) => u32s(r.body)[0]);
+    expect(anchors.sort()).toEqual([0, 1, 2]);
+    const fspa = at(FC.plcfspaMom);
+    expect((fspa.length - 4) / 30).toBe(3); // three anchors for the three indices
+  });
+
+  it("types an inline picture's shape as a picture frame (0x4B)", () => {
+    const data = readCfb(htmlToDoc(`<p>A <img src="${PNG}" style="width:40px;height:40px"> B</p>`)).get("Data")!;
+    const dv = new DataView(data.buffer, data.byteOffset, data.byteLength);
+    expect(dv.getUint16(68 + 2, true)).toBe(0xf004); // the shape container after the 68-byte PICF
+    expect(dv.getUint16(76 + 2, true)).toBe(0xf00a); // its FSP
+    expect(dv.getUint16(76, true)).toBe((0x4b << 4) | 2);
+  });
+
+  it("marks each commented range's ATNBE as an annotation bookmark tagged for its comment", () => {
+    const body = '<p><span class="docx-comment" data-comment-id="a">one</span><span class="docx-comment-ref" data-comment-id="a"></span> and <span class="docx-comment" data-comment-id="b">two</span><span class="docx-comment-ref" data-comment-id="b"></span>.</p>';
+    const doc = htmlToDoc(body, undefined, undefined, [{ id: "a", author: "Al", text: "x" }, { id: "b", author: "Bo", text: "y" }]);
+    const { at } = open(doc);
+    const sttb = at(FC.sttbfAtnBkmk);
+    const dv = new DataView(sttb.buffer, sttb.byteOffset, sttb.byteLength);
+    expect(dv.getUint16(0, true)).toBe(0xffff);
+    const n = dv.getUint16(2, true);
+    expect(n).toBe(2);
+    expect(dv.getUint16(4, true)).toBe(10);
+    // Each ATRD's lTagBkmk finds exactly one ATNBE with that lTag.
+    const ref = at(FC.plcfandRef);
+    const rdv = new DataView(ref.buffer, ref.byteOffset, ref.byteLength);
+    const nRef = (ref.length - 4) / 34;
+    const tags = Array.from({ length: nRef }, (_, i) => rdv.getInt32(4 * (nRef + 1) + i * 30 + 26, true));
+    const lTags: number[] = [];
+    for (let i = 0, o = 6; i < n; i++) {
+      expect(dv.getUint16(o, true)).toBe(0); // no name
+      expect(dv.getUint16(o + 2, true)).toBe(0x0100); // bmc
+      lTags.push(dv.getUint32(o + 4, true));
+      expect(dv.getInt32(o + 8, true)).toBe(-1); // lTagOld
+      o += 12;
+    }
+    expect(new Set(lTags).size).toBe(n);
+    expect(tags.sort()).toEqual(lTags.sort());
+  });
+
+  it("starts the revision author table with Unknown", () => {
+    const doc = htmlToDoc('<p>a <ins class="docx-ins" data-author="Al" data-date="2026-07-11">new</ins> b</p>');
+    const { at } = open(doc);
+    const sttb = at(FC.sttbfRMark);
+    const dv = new DataView(sttb.buffer, sttb.byteOffset, sttb.byteLength);
+    const str = (o: number) => String.fromCharCode(...Array.from({ length: dv.getUint16(o, true) }, (_, i) => dv.getUint16(o + 2 + i * 2, true)));
+    expect(dv.getUint16(2, true)).toBe(2);
+    expect(str(6)).toBe("Unknown");
+    expect(str(6 + 2 + 14)).toBe("Al");
+  });
+
+  it("ends the last header story at ccpHdd - 1", () => {
+    const doc = htmlToDoc("<p>Body.</p>", undefined, undefined, undefined, { header: "<p>Head</p>", footer: "<p>Foot</p>" });
+    const { fib, at } = open(doc);
+    const cps = u32s(at(FC.plcfHdd));
+    expect(cps.length).toBe(6 + 6 + 2);
+    expect(cps[cps.length - 2]).toBe(fib.ccpHdd - 1);
+    expect(cps.slice(0, -1).every((c) => c < fib.ccpHdd)).toBe(true);
+  });
+
+  it("closes the document with one paragraph mark past its last part, only when it has other parts", () => {
+    const textLen = (bytes: Uint8Array) => { const { fib, at } = open(bytes); const clx = at(FC.clx); return { fib, end: new DataView(clx.buffer, clx.byteOffset).getUint32(5 + 4, true) }; };
+    const plain = textLen(htmlToDoc("<p>Body.</p>"));
+    expect(plain.end).toBe(plain.fib.ccpText);
+    const { fib, end } = textLen(htmlToDoc("<p>Body.</p>", undefined, undefined, undefined, { header: "<p>Head</p>" }));
+    expect(end).toBe(fib.ccpText + fib.ccpHdd + 1);
+  });
+});
