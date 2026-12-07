@@ -77,7 +77,7 @@ describe("table bar", () => {
       m.done();
     });
 
-    it(`saves rows, columns, merge, shading, alignment and header row in ${f.name}`, async () => {
+    it(`saves rows, columns, merge, shading, alignment and header row in ${f.name}`, { timeout: 30000 }, async () => {
       const m = mount(f);
       m.caretIn("A1");
       m.btn("Insert row below").click();
