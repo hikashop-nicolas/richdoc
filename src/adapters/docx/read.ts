@@ -1011,7 +1011,30 @@ const MODELED_RUN_CHILDREN = new Set(["w:rPr", "w:t", "w:delText", "w:tab", "w:b
 const runIsModeled = (run: Element): boolean => Array.from(run.children).every((c) => MODELED_RUN_CHILDREN.has(c.tagName));
 // Preserve an unmodelled element (bookmark, field, content control, math, ...) verbatim:
 // show its text read-only and carry the original XML so it round-trips on save.
-const inlinePassthrough = (el: Element): string => `<span class="docx-pass" contenteditable="false"${passthroughAttr(el)}>${escapeHtml(el.textContent ?? "")}</span>`;
+const inlinePassthrough = (el: Element, hide = false): string => `<span class="docx-pass" contenteditable="false"${passthroughAttr(el)}>${hide ? "" : escapeHtml(visibleText(el))}</span>`;
+// The text a reader sees in an element: w:t / w:delText only, skipping the instruction part of
+// complex fields (w:instrText, and nested field results that sit inside an instruction).
+function visibleText(root: Element): string {
+  let out = "";
+  const phases: boolean[] = []; // per open field: true once past its separator
+  const walk = (el: Element): void => {
+    for (const c of Array.from(el.children)) {
+      const tag = c.tagName;
+      if (tag === "w:fldChar") {
+        const t = c.getAttribute("w:fldCharType");
+        if (t === "begin") phases.push(false);
+        else if (t === "separate") { if (phases.length) phases[phases.length - 1] = true; }
+        else if (t === "end") phases.pop();
+      } else if (tag === "w:t" || tag === "w:delText") {
+        if (phases.every(Boolean)) out += c.textContent ?? "";
+      } else if (tag === "w:instrText" || tag === "w:delInstrText" || tag === "mc:Fallback") {
+        /* instructions, and the fallback copy of a drawing, are never shown */
+      } else walk(c);
+    }
+  };
+  walk(root);
+  return out;
+}
 // An equation (m:oMath): rendered as MathML, with the original OMML kept in data-docx-xml so an
 // un-edited equation rewrites verbatim. If conversion fails, fall back to opaque passthrough.
 function eqHtml(oMath: Element): string {
@@ -1060,18 +1083,18 @@ function inlineToHtml(p: Element, ctx: RenderCtx): string {
     // A complex field in progress: consume every node up to its matching end, then emit the field.
     if (field) {
       const fc = el.tagName === "w:r" ? fldCharType(el) : null;
-      field.raw += inlinePassthrough(el);
-      if (fc === "begin") field.depth++;
-      else if (fc === "end") { if (--field.depth === 0) { html += finishField(field); field = null; } }
-      else if (fc === "separate" && field.depth === 1) field.phase = "result";
+      field.raw += inlinePassthrough(el, !field.phases.every(Boolean)); // instruction runs show nothing
+      if (fc === "begin") { field.depth++; field.phases.push(false); field.nested = true; }
+      else if (fc === "end") { field.phases.pop(); if (--field.depth === 0) { html += finishField(field); field = null; } }
+      else if (fc === "separate") { field.phases[field.phases.length - 1] = true; if (field.depth === 1) field.phase = "result"; }
       else if (field.depth === 1) {
         if (field.phase === "instr") field.instr += instrTextOf(el);
-        else field.result += el.textContent ?? "";
-      }
+        else { field.result += visibleText(el); field.resultEls.push(el); }
+      } else if (field.phases.every(Boolean)) field.result += visibleText(el);
       continue;
     }
     if (el.tagName === "w:r" && fldCharType(el) === "begin") {
-      field = { depth: 1, phase: "instr", instr: "", result: "", raw: inlinePassthrough(el), begin: el };
+      field = { depth: 1, phase: "instr", instr: "", result: "", raw: inlinePassthrough(el, true), begin: el, phases: [false], resultEls: [] };
       continue;
     }
     if (el.tagName === "w:commentRangeStart") {
@@ -1086,9 +1109,10 @@ function inlineToHtml(p: Element, ctx: RenderCtx): string {
     } else if (el.tagName === "w:ins" || el.tagName === "w:del") {
       html += revisionHtml(el, ctx);
     } else if (el.tagName === "w:r") {
-      const noteRef = el.getElementsByTagName("w:footnoteReference")[0] ?? el.getElementsByTagName("w:endnoteReference")[0];
-      const sym = el.getElementsByTagName("w:sym")[0];
-      if (el.getElementsByTagName("w:commentReference").length) html += commentRefHtml(el, ctx);
+      // The run's own children only: a text box inside the run has notes and symbols of its own.
+      const noteRef = kid(el, "w:footnoteReference") ?? kid(el, "w:endnoteReference");
+      const sym = kid(el, "w:sym");
+      if (kid(el, "w:commentReference")) html += commentRefHtml(el, ctx);
       else if (noteRef) html += noteRefHtml(noteRef.getAttribute("w:id") ?? "", noteRef.tagName === "w:endnoteReference" ? "endnote" : "footnote");
       else if (hasDrawing(el)) {
         const pic = imageHtml(el, ctx);
@@ -1096,7 +1120,7 @@ function inlineToHtml(p: Element, ctx: RenderCtx): string {
         // falls in it: it leads the paragraph, where its float begins.
         if (p.tagName === "w:p" && /^<span class="docx-shape[^"]*"[^>]*? data-shape-wrap="(square|tight|topbottom)"/.test(pic)) lead += pic;
         else html += pic;
-      } else if (sym && !el.getElementsByTagName("w:t").length) html += symHtml(el, sym); // a symbol-font glyph
+      } else if (sym && !kid(el, "w:t")) html += symHtml(el, sym); // a symbol-font glyph
       else if (!runIsModeled(el)) html += inlinePassthrough(el); // run holds a field char, symbol, footnote ref, ...
       else html += runToHtml(el);
     } else if (el.tagName === "w:ruby") {
@@ -1114,9 +1138,9 @@ function inlineToHtml(p: Element, ctx: RenderCtx): string {
       const ref = parseRefInstr(instr);
       const seq = parseSeqInstr(instr);
       const info = infoFieldKind(instr);
-      if (ref) html += xrefHtml(ref.name, ref.fmt, el.textContent ?? "");
-      else if (seq) html += seqFieldHtml(seq, el.textContent ?? "");
-      else if (info) html += infoFieldHtml(info, el.textContent ?? "", instr);
+      if (ref) html += xrefHtml(ref.name, ref.fmt, visibleText(el));
+      else if (seq) html += seqFieldHtml(seq, visibleText(el));
+      else if (info) html += infoFieldHtml(info, visibleText(el), instr);
       else html += inlinePassthrough(el); // an unmodeled simple field stays as-is
     } else if (el.tagName === "w:sdt" && sdtFieldHtml(el)) {
       html += sdtFieldHtml(el);
@@ -1347,7 +1371,7 @@ function renderBlocks(container: Element, ctx: RenderCtx): string {
       // rebuild; any other block (block-level content control, etc.) is preserved
       // verbatim so an edit doesn't drop it.
       if (node.tagName !== "w:sectPr" && node.tagName !== "w:tcPr") {
-        html += `<div class="docx-pass-block" contenteditable="false"${passthroughAttr(node)}>${escapeHtml(node.textContent ?? "")}</div>`;
+        html += `<div class="docx-pass-block" contenteditable="false"${passthroughAttr(node)}>${escapeHtml(visibleText(node))}</div>`;
       }
       continue;
     }
@@ -1436,18 +1460,19 @@ function parseSeqInstr(instr: string): string | null {
   return m ? m[1]! : null;
 }
 // The w:fldChar type ("begin" | "separate" | "end") carried by a run, or null if it has none.
+// Only the run's own children count: a text box inside the run has fields of its own.
 function fldCharType(run: Element): string | null {
-  return run.getElementsByTagName("w:fldChar")[0]?.getAttribute("w:fldCharType") ?? null;
+  return kid(run, "w:fldChar")?.getAttribute("w:fldCharType") ?? null;
 }
 // The instruction text held by a run's w:instrText children (a complex field's instr is split across runs).
 function instrTextOf(run: Element): string {
   let s = "";
-  for (const it of Array.from(run.getElementsByTagName("w:instrText"))) s += it.textContent ?? "";
+  for (const it of kids(run, "w:instrText")) s += it.textContent ?? "";
   return s;
 }
 // State for a complex field (fldChar begin ... instr ... separate ... result ... end). `raw` is the
 // per-run passthrough used verbatim when the field is not one we model; `result` is the cached text.
-interface FieldState { depth: number; phase: "instr" | "result"; instr: string; result: string; raw: string; begin?: Element }
+interface FieldState { depth: number; phase: "instr" | "result"; instr: string; result: string; raw: string; begin?: Element; phases: boolean[]; nested?: boolean; resultEls: Element[] }
 // Turn a finished complex field into a cross-ref / caption seq element, or its verbatim passthrough.
 function finishField(field: FieldState): string {
   const form = legacyFormField(field);

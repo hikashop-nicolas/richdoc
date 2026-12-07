@@ -63,4 +63,24 @@ describe("corpus regressions", () => {
     expect(texts(xml)).toEqual(["Start!", "Chapter", "Body", "Deep"]);
     expect(xml).toMatch(/<w:pStyle w:val="Heading1"\/><w:numPr><w:ilvl w:val="1"\/>/);
   });
+
+  it("never shows field instructions in text kept verbatim", () => {
+    const fc = (t: string) => `<w:r><w:fldChar w:fldCharType="${t}"/></w:r>`;
+    const it_ = (t: string) => `<w:r><w:instrText> ${t} </w:instrText></w:r>`;
+    // An unknown field with a nested field in its instruction (IF { MERGEFIELD x } = ...).
+    const body = `<w:p>${fc("begin")}${it_("IF")}${fc("begin")}${it_("MERGEFIELD x")}${fc("separate")}<w:r><w:t>nested</w:t></w:r>${fc("end")}${it_('= "a" "yes" "no"')}${fc("separate")}<w:r><w:t>yes</w:t></w:r>${fc("end")}</w:p>`;
+    const d = document.createElement("div");
+    d.innerHTML = docxToHtml(docx(body));
+    expect(d.textContent).toBe("yes");
+  });
+
+  it("shows an inline text box once, without the fields inside it", () => {
+    const tb = `<w:txbxContent><w:p><w:r><w:t xml:space="preserve">Fig </w:t></w:r><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText>SEQ Fig \\* ARABIC</w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>3</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p></w:txbxContent>`;
+    const ns = 'xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape" xmlns:v="urn:schemas-microsoft-com:vml"';
+    const run = `<w:r ${ns}><mc:AlternateContent><mc:Choice Requires="wps"><w:drawing><wp:inline><wp:extent cx="952500" cy="952500"/><wp:docPr id="1" name="T"/><a:graphic><a:graphicData uri="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"><wps:wsp><wps:cNvSpPr txBox="1"/><wps:spPr><a:prstGeom prst="rect"/></wps:spPr><wps:txbx>${tb}</wps:txbx><wps:bodyPr/></wps:wsp></a:graphicData></a:graphic></wp:inline></w:drawing></mc:Choice><mc:Fallback><w:pict><v:shape><v:textbox>${tb}</v:textbox></v:shape></w:pict></mc:Fallback></mc:AlternateContent></w:r>`;
+    const d = document.createElement("div");
+    d.innerHTML = docxToHtml(docx(p("Start") + `<w:p>${run}</w:p>`));
+    expect(d.textContent).toBe("StartFig 3");
+    expect(d.querySelector(".docx-shape")).not.toBeNull();
+  });
 });
