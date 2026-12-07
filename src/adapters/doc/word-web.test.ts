@@ -213,4 +213,15 @@ describe("doc structures Word for the web requires", () => {
     expect(img.getAttribute("data-rdoc-crop")).toBe("0,10,0,10");
     expect([img.getAttribute("width"), img.getAttribute("height"), img.getAttribute("data-rdoc-x"), img.getAttribute("data-rdoc-y")]).toEqual(["80", "40", "30", "20"]);
   });
+
+  it("writes paragraph alignment in sprmPJc too, which Word for the web reads", () => {
+    const wd = readCfb(htmlToDoc('<p style="text-align:center">c</p><p style="text-align:right">r</p><p>l</p>')).get("WordDocument")!;
+    const has = (bytes: number[]) => wd.some((_, i) => bytes.every((b, k) => wd[i + k] === b));
+    expect(has([0x03, 0x24, 0x01, 0x61, 0x24, 0x01])).toBe(true); // sprmPJc80 then sprmPJc, centred
+    expect(has([0x03, 0x24, 0x02, 0x61, 0x24, 0x02])).toBe(true);
+    // A display equation's own paragraph is centred both ways.
+    const eq = htmlToDoc('<p>a <span class="docx-eq" data-rdoc-eq><math display="block"><mi>x</mi></math></span> b</p>');
+    const w2 = readCfb(eq).get("WordDocument")!;
+    expect(w2.some((_, i) => [0x03, 0x24, 0x01, 0x61, 0x24, 0x01].every((b, k) => w2[i + k] === b))).toBe(true);
+  });
 });
