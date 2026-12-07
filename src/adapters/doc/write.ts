@@ -1,7 +1,7 @@
 import { readCfb, readCfbStorage, writeCfb, type CfbStorage } from "./cfb";
 import { tocInstr } from "../../core/toc";
 import { FC } from "./fib";
-import { docDefaultLang, docDop, docHeadingStyles, docLegacyNormal, docListSource, docNoteSprms, docParaStyles, type DocParaStyle, type ListSource } from "./read";
+import { docDefaultLang, docDop, docHeadingStyles, docSourceNormal, docListSource, docNoteSprms, docParaStyles, type DocParaStyle, type ListSource } from "./read";
 import { B64, b64 } from "./templates";
 import type { Note, PageGeometry } from "../../core/types";
 import { blockBorders, imageSizePx, type BlockBorderSide } from "../../core/util";
@@ -432,7 +432,7 @@ function b64Bytes(s: string): Uint8Array {
 }
 
 // The source file's embedded objects for the write in progress, and the ones the body still uses.
-type HeadingStyle = { sizeHalf?: number; b?: boolean; i?: boolean };
+type HeadingStyle = { sizeHalf?: number; font?: string; b?: boolean; i?: boolean };
 // headings: the source's Heading 1..9 styles, which heading runs and styles follow
 // listDefs: one nine-level list per list tree that needs its own (numbered or styled).
 // colW: the text column's width in px; storyDepth > 0 inside a story that holds no text boxes;
@@ -1671,18 +1671,20 @@ function listPapx(l: { ilfo: number; ilvl: number }): Uint8Array {
 }
 
 // A heading style; src = the source's own Heading n (size, bold, italic), else our defaults.
-function buildHeadingStd(n: number, list?: { ilfo: number; ilvl: number }, src?: { sizeHalf?: number; b?: boolean; i?: boolean }): Uint8Array {
+function buildHeadingStd(n: number, list?: { ilfo: number; ilvl: number }, src?: { sizeHalf?: number; font?: string; b?: boolean; i?: boolean }, ftc: (name: string) => number = () => -1): Uint8Array {
   const chpx = new Buf();
   chpx.u16(0x0835); // sprmCFBold
   chpx.u8(src ? (src.b ? 1 : 0) : 1);
   if (src?.i) { chpx.u16(0x0836); chpx.u8(1); } // sprmCFItalic
   chpx.u16(0x4a43); // sprmCHps
   chpx.u16(src?.sizeHalf || HEADING_SIZE[Math.min(n, 6) - 1]);
+  const f = src?.font ? ftc(src.font) : -1;
+  if (f >= 0) for (const op of [0x4a4f, 0x4a50, 0x4a51]) { chpx.u16(op); chpx.u16(f); } // sprmCRgFtc0..2
   return buildParaStd(n, n, `heading ${n}`, list ? listPapx(list) : new Uint8Array(0), chpx.done());
 }
 
 /** Lists the source gave through paragraph styles: per heading level, and extra list styles. */
-interface StyleLists { headings: Map<number, { ilfo: number; ilvl: number }>; extra: { ilfo: number; ilvl: number }[]; src?: Map<number, { sizeHalf?: number; b?: boolean; i?: boolean }>; named?: { name: string; style: DocParaStyle }[] }
+interface StyleLists { headings: Map<number, { ilfo: number; ilvl: number }>; extra: { ilfo: number; ilvl: number }[]; src?: Map<number, { sizeHalf?: number; font?: string; b?: boolean; i?: boolean }>; named?: { name: string; style: DocParaStyle }[] }
 const TEMPLATE_CSTD = (() => { const t = b64(B64.STSH); return new DataView(t.buffer, t.byteOffset, t.byteLength).getUint16(2, true); })();
 
 const hexPacked = (h: string) => { const n = parseInt(h.slice(1), 16); return ((n >> 16) & 0xff) | (n & 0xff00) | ((n & 0xff) << 16); };
@@ -1718,13 +1720,13 @@ function buildStshWithHeadings(lists: StyleLists = { headings: new Map(), extra:
   }
   if (lang && stds[0]) stds[0] = withStyleLang(stds[0], cbBase, lang);
   if (normal && stds[0]) {
-    // a Word 6 or older source's Normal: its size, and its font when the font table has it
+    // the source's Normal: its size, and its font when the font table has it
     const set = new Map([[0x4a43, [normal.sizeHalf & 0xff, normal.sizeHalf >> 8]]]);
     const f = normal.font ? ftc(normal.font) : -1;
     if (f >= 0) for (const op of [0x4a4f, 0x4a50, 0x4a51]) set.set(op, [f & 0xff, f >> 8]);
     stds[0] = withStyleChpx(stds[0], cbBase, set);
   }
-  for (let n = 1; n <= 9; n++) if (n <= 6 || lists.headings.has(n)) stds[n] = buildHeadingStd(n, lists.headings.get(n), lists.src?.get(n));
+  for (let n = 1; n <= 9; n++) if (n <= 6 || lists.headings.has(n)) stds[n] = buildHeadingStd(n, lists.headings.get(n), lists.src?.get(n), ftc);
   lists.extra.forEach((l, k) => stds.push(buildParaStd(0x0ffe, cstd + k, `List Style ${k + 1}`, listPapx(l), new Uint8Array(0))));
   // A source style keeps its built-in sti unless the template already has that one.
   const stis = new Set(stds.map((d) => (d ? new DataView(d.buffer, d.byteOffset, d.byteLength).getUint16(0, true) & 0xfff : -1)));
@@ -2521,8 +2523,9 @@ function writeDoc(bodyHtml: string, page?: PageGeometry, notes?: Note[], comment
 
   // Collect fonts (base four match the template order) + any run fonts, build the table.
   const fontNames = ["Times New Roman", "Symbol", "Arial", "Times"];
-  const legacyNormal = opts.source ? docLegacyNormal(opts.source) : undefined;
-  if (legacyNormal?.font && !fontNames.some((f) => f.toLowerCase() === legacyNormal.font!.toLowerCase())) fontNames.push(legacyNormal.font);
+  const srcNormal = opts.source ? docSourceNormal(opts.source) : undefined;
+  for (const f of [srcNormal?.font, ...[...writeCtx.headings.values()].map((h) => h.font)])
+    if (f && !fontNames.some((n) => n.toLowerCase() === f.toLowerCase())) fontNames.push(f);
   for (const n of namedStyles) if (n.style.chp.font && !fontNames.some((f) => f.toLowerCase() === n.style.chp.font!.toLowerCase())) fontNames.push(n.style.chp.font);
   for (const p of paras) for (const r of p.runs) {
     if (r.font && !fontNames.some((n) => n.toLowerCase() === r.font!.toLowerCase())) fontNames.push(r.font);
@@ -2721,7 +2724,7 @@ function writeDoc(bodyHtml: string, page?: PageGeometry, notes?: Note[], comment
   if (floats) wd.set(floats.delay, delayBase);
 
   // 3. 1Table = STSH + PlcfSed + PlcfBteChpx + PlcfBtePapx + Clx + Sttbfffn.
-  const stsh = buildStshWithHeadings(styleLists, opts.source ? docDefaultLang(opts.source) : undefined, fontTable.ftc, legacyNormal);
+  const stsh = buildStshWithHeadings(styleLists, opts.source ? docDefaultLang(opts.source) : undefined, fontTable.ftc, srcNormal);
   const sttb = fontTable.bytes;
   const tbl = new Buf();
   const fcStshf = 0;

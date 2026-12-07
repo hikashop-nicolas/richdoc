@@ -407,6 +407,30 @@ describe("doc write -> read round trip", () => {
     expect(docToHtml(saved)).not.toContain("font-size:24pt");
   });
 
+  it("keeps the source's Normal size and font, and gives a heading naming none Normal's", () => {
+    // A source whose Normal is 11 pt Arial (ftc 2), with Heading 1's own size removed.
+    const s = readCfb(htmlToDoc("<h1>Title</h1><p>x</p>"));
+    const fib = parseFib(s.get("WordDocument")!);
+    const table = s.get(fib.tableStream)!.slice();
+    const stsh = fib.fc(FC.stshf);
+    const find = (seq: number[]) => table.findIndex((_, i) => i >= stsh.fc && i < stsh.fc + stsh.lcb && seq.every((v, k) => table[i + k] === v));
+    table[find([0x43, 0x4a, 24, 0]) + 2] = 22;
+    for (const op of [0x4f, 0x50, 0x51]) table[find([op, 0x4a, 3, 0]) + 2] = 2;
+    const h = find([0x43, 0x4a, 48, 0]);
+    table[h] = 0x00; table[h + 1] = 0x00; // sprm 0 with a 1-byte operand, then a harmless pad byte
+    table[h + 2] = 0; table[h + 3] = 0;
+    const src = writeCfb([...s].map(([name, data]) => ({ name, data: name === fib.tableStream ? table : data })));
+    const saved = htmlToDoc("<h1>Title</h1><p>x</p>", undefined, undefined, undefined, undefined, { source: src });
+    const out = readCfb(saved), ofib = parseFib(out.get("WordDocument")!), ot = out.get(ofib.tableStream)!, os = ofib.fc(FC.stshf);
+    const at = ot.findIndex((_, i) => i >= os.fc && ot[i] === 0x43 && ot[i + 1] === 0x4a); // Normal is the first style
+    expect(ot[at + 2]).toBe(22);
+    expect(docHeadingStyles(saved).get(1)?.sizeHalf).toBe(22);
+    expect(docHeadingStyles(saved).get(1)?.font).toBe("Arial");
+    // a new document keeps 12 pt
+    const fresh = readCfb(htmlToDoc("<p>x</p>")), ff = parseFib(fresh.get("WordDocument")!), ft = fresh.get(ff.tableStream)!, fs = ff.fc(FC.stshf);
+    expect(ft[ft.findIndex((_, i) => i >= fs.fc && ft[i] === 0x43 && ft[i + 1] === 0x4a) + 2]).toBe(24);
+  });
+
   it("writes a large document across multiple FKP pages", () => {
     // A single 512-byte FKP page holds only a few dozen runs; this many paragraphs forces the
     // writer to split CHPX/PAPX across pages and the PlcfBte to map each FC range to its page.
