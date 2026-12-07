@@ -37,6 +37,14 @@ const DOCX_OLE = docx(
   `<Relationship Id="rId5" Type="${REL}/image" Target="media/image1.png"/><Relationship Id="rId6" Type="${REL}/oleObject" Target="embeddings/oleObject1.bin"/>`,
   { "word/media/image1.png": bin(PNG8), "word/embeddings/oleObject1.bin": OLE_DATA },
 );
+const OLE_SHAPE = (style: string, inner = "") =>
+  `<w:r><w:object w:dxaOrig="1440" w:dyaOrig="720"><v:shape id="_x0000_i1025" type="#_x0000_t75" style="${style}" o:ole=""><v:imagedata r:id="rId5" o:title=""/>${inner}</v:shape><o:OLEObject Type="Embed" ProgID="Excel.Sheet.12" ShapeID="_x0000_i1025" DrawAspect="Content" ObjectID="_1" r:id="rId6"/></w:object></w:r>`;
+const OLE_RELS = `<Relationship Id="rId5" Type="${REL}/image" Target="media/image1.png"/><Relationship Id="rId6" Type="${REL}/oleObject" Target="embeddings/oleObject1.bin"/>`;
+const FLOAT_STYLE = "position:absolute;margin-left:184.25pt;margin-top:0pt;width:72pt;height:36pt;mso-position-horizontal-relative:text;mso-position-vertical-relative:text";
+const DOCX_OLE_FLOAT = docx(OLE_SHAPE(FLOAT_STYLE, '<w10:wrap type="square"/>').replace("<w:object", '<w:object xmlns:w10="urn:schemas-microsoft-com:office:word"'), OLE_RELS, { "word/media/image1.png": bin(PNG8), "word/embeddings/oleObject1.bin": OLE_DATA });
+const vmlPict = (imagedata: string) => `<w:r><w:pict><v:shape id="_x0000_i1026" type="#_x0000_t75" style="width:60pt;height:30pt">${imagedata}</v:shape></w:pict></w:r>`;
+const DOCX_VML_EXT = docx(vmlPict('<v:imagedata r:id="rId7" o:title=""/>'), `<Relationship Id="rId7" Type="${REL}/image" Target="file:///C:/pics/logo.png" TargetMode="External"/>`);
+const DOCX_VML_HREF = docx(vmlPict('<v:imagedata r:id="rId5" o:href="file:///C:/pics/logo.png" o:title=""/>'), `<Relationship Id="rId5" Type="${REL}/image" Target="media/image1.png"/>`, { "word/media/image1.png": bin(PNG8) });
 const drawing = (blip: string) =>
   `<w:r><w:drawing><wp:inline><wp:extent cx="762000" cy="381000"/><wp:docPr id="1" name="Picture 1"/><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic><pic:nvPicPr><pic:cNvPr id="0" name="logo.png"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill>${blip}<a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="762000" cy="381000"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>`;
 const LINK_REL = `<Relationship Id="rId7" Type="${REL}/image" Target="file:///C:/pics/logo.png" TargetMode="External"/>`;
@@ -66,6 +74,15 @@ function pngPicf(): string {
   return /data-doc-pic="([^"]+)"/.exec(body)![1]!;
 }
 const b64 = (u: Uint8Array) => btoa(String.fromCharCode(...u));
+/** A PICF with an empty shape container: no picture stored, only room for a link. */
+function barePicf(): Uint8Array {
+  const bare = new Uint8Array(76);
+  const dv = new DataView(bare.buffer);
+  dv.setUint32(0, 76, true); dv.setUint16(4, 68, true); dv.setUint16(6, 0x64, true);
+  dv.setInt16(28, 1200, true); dv.setInt16(30, 600, true); dv.setUint16(32, 1000, true); dv.setUint16(34, 1000, true);
+  dv.setUint16(68, 0xf, true); dv.setUint16(70, 0xf004, true);
+  return bare;
+}
 /** A .doc holding one embedded object (ObjectPool/_42: an "\x01Ole" and a CONTENTS stream). */
 function docWithObject(): Uint8Array {
   const base = htmlToDoc("<p>x</p>");
@@ -112,8 +129,43 @@ describe("embedded object bar", { timeout: 30000 }, () => {
     expect(shown(m.btn("Object size"))).toBe(true);
     expect(shown(m.btn("Replace picture"))).toBe(false);
     expect(shown(m.btn("Image options"))).toBe(false);
-    expect(shown(m.btn("Wrap text"))).toBe(false); // a VML object stays in line
+    expect(shown(m.btn("Wrap text"))).toBe(true); // its v:shape can float
     m.done();
+  });
+
+  it("wraps a .docx object as a floating VML shape a reopened file keeps", async () => {
+    const m = mount(createDocxEditor, DOCX_OLE);
+    m.btn("Wrap text").click();
+    m.btn("Center").click();
+    const out = await m.ed.getBytes();
+    const xml = docXml(out);
+    expect(xml).toMatch(/<v:shape [^>]*style="position:absolute;mso-position-horizontal:center;mso-position-horizontal-relative:text;margin-top:0pt;mso-position-vertical-relative:text;width:72pt;height:36pt"/);
+    expect(xml).toMatch(/<w10:wrap [^>]*type="square"/);
+    expect(unzipSync(out)["word/embeddings/oleObject1.bin"]).toEqual(OLE_DATA);
+    const again = mount(createDocxEditor, out);
+    expect([again.img.getAttribute("data-rdoc-wrap"), again.img.getAttribute("data-rdoc-align")]).toEqual(["square", "center"]);
+    expect(again.img.getAttribute("data-rdoc-ole")).toBe("Excel.Sheet.12");
+    again.btn("In line with text").click();
+    const back = docXml(await again.ed.getBytes());
+    expect(back).toMatch(/<v:shape [^>]*style="width:72pt;height:36pt"/);
+    expect(back).not.toContain("w10:wrap");
+    again.done();
+    m.done();
+  });
+
+  it("puts a .docx object behind the text at its place, and keeps an untouched one as read", async () => {
+    const m = mount(createDocxEditor, DOCX_OLE);
+    m.btn("Behind text").click();
+    const xml = docXml(await m.ed.getBytes());
+    expect(xml).toMatch(/<v:shape [^>]*style="position:absolute;margin-left:[-\d.]+pt;margin-top:[-\d.]+pt;mso-position-horizontal-relative:text;mso-position-vertical-relative:text;z-index:-\d+;width:72pt;height:36pt"/);
+    m.done();
+    const f = mount(createDocxEditor, DOCX_OLE_FLOAT);
+    expect(f.img.getAttribute("data-rdoc-wrap")).toBe("square");
+    expect([f.img.getAttribute("data-rdoc-absx"), f.img.getAttribute("data-rdoc-x")]).toEqual(["1", "246"]);
+    const kept = docXml(await f.ed.getBytes());
+    expect(kept).toContain(`style="${FLOAT_STYLE}"`);
+    expect(kept).toMatch(/<w10:wrap [^>]*type="square"/);
+    f.done();
   });
 
   it("resizes a .docx object with the corner, keeping its proportions and its data", async () => {
@@ -186,7 +238,7 @@ describe("embedded object bar", { timeout: 30000 }, () => {
     expect(docToParts(bytes).body).toMatch(/<img class="doc-ole"[^>]*data-rdoc-ole="Package"/);
     const m = mount(createDocEditor, bytes);
     expect(shown(m.btn("Object size"))).toBe(true);
-    expect(shown(m.btn("Wrap text"))).toBe(false);
+    expect(shown(m.btn("Wrap text"))).toBe(true);
     const src = m.img.getAttribute("src");
     m.drag(40, 0);
     expect([m.img.getAttribute("width"), m.img.getAttribute("height")]).toEqual(["120", "60"]);
@@ -196,6 +248,28 @@ describe("embedded object bar", { timeout: 30000 }, () => {
     expect(back).toContain(`src="${src}"`);
     const st = readCfbStorage(out, ["ObjectPool", "_42"])!;
     expect((st.children.find((c) => c.name === "CONTENTS") as { data: Uint8Array }).data).toEqual(OLE_DATA);
+    m.done();
+  });
+});
+
+describe("floating .doc object", { timeout: 30000 }, () => {
+  it("floats a .doc object as a shape naming its storage, and puts it back in line", async () => {
+    const m = mount(createDocEditor, docWithObject());
+    m.btn("Wrap text").click();
+    m.btn("Align right").click();
+    const out = await m.ed.getBytes();
+    const body = docToParts(out).body;
+    expect(body).toMatch(/<img src="data:image\/png;base64,[^"]+"[^>]*data-rdoc-wrap="square" data-rdoc-align="right"[^>]*data-doc-blip="[^"]+" class="doc-ole" data-doc-ole="42" data-doc-ole-instr=" EMBED Package "/);
+    const st = readCfbStorage(out, ["ObjectPool", "_42"])!;
+    expect((st.children.find((c) => c.name === "CONTENTS") as { data: Uint8Array }).data).toEqual(OLE_DATA);
+    const again = mount(createDocEditor, out);
+    expect(again.img.hasAttribute("data-rdoc-ole")).toBe(true);
+    expect(shown(again.btn("Object size"))).toBe(true);
+    again.btn("In line with text").click();
+    const back = await again.ed.getBytes();
+    expect(docToParts(back).body).toMatch(/<img class="doc-ole" data-doc-ole="42"[^>]*data-doc-pic="[^"]+"/);
+    expect(readCfbStorage(back, ["ObjectPool", "_42"])).not.toBeNull();
+    again.done();
     m.done();
   });
 });
@@ -269,14 +343,36 @@ describe("linked picture bar", { timeout: 30000 }, () => {
     m.done();
   });
 
+  it("relinks a VML picture linked by an external relationship", async () => {
+    const m = mount(createDocxEditor, DOCX_VML_EXT);
+    expect(m.img.getAttribute("data-rdoc-link")).toBe("file:///C:/pics/logo.png");
+    expect(shown(m.btn("Embed picture"))).toBe(false);
+    expect(shown(m.btn("Change picture link"))).toBe(true);
+    m.btn("Change picture link").click();
+    await m.answer("https://example.com/new.png");
+    const out = await m.ed.getBytes();
+    const id = /<v:imagedata [^>]*r:id="([^"]+)"/.exec(docXml(out))![1];
+    expect(docXml(out, "word/_rels/document.xml.rels")).toMatch(new RegExp(`Id="${id}"[^>]*Target="https://example.com/new.png"[^>]*TargetMode="External"`));
+    expect(docXml(out)).toMatch(/<v:shape [^>]*style="width:60pt;height:30pt"/);
+    m.done();
+  });
+
+  it("relinks and embeds a VML picture linked by o:href beside its stored copy", async () => {
+    const m = mount(createDocxEditor, DOCX_VML_HREF);
+    expect(m.img.getAttribute("data-rdoc-link")).toBe("file:///C:/pics/logo.png");
+    expect(m.img.getAttribute("src")).toContain(PNG8.slice(0, 30));
+    m.btn("Change picture link").click();
+    await m.answer("file:///D:/art/new.png");
+    expect(docXml(await m.ed.getBytes())).toMatch(/<v:imagedata [^>]*o:href="file:\/\/\/D:\/art\/new.png"/);
+    m.btn("Embed picture").click();
+    const xml = docXml(await m.ed.getBytes());
+    expect(xml).toMatch(/<v:imagedata [^>]*r:id="rId5"/);
+    expect(xml).not.toContain("o:href");
+    m.done();
+  });
+
   it("relinks a .doc picture with no stored copy", async () => {
-    // A PICF with an empty shape container: no picture stored, only the link.
-    const bare = new Uint8Array(76);
-    const dv = new DataView(bare.buffer);
-    dv.setUint32(0, 76, true); dv.setUint16(4, 68, true); dv.setUint16(6, 0x64, true);
-    dv.setInt16(28, 1200, true); dv.setInt16(30, 600, true); dv.setUint16(32, 1000, true); dv.setUint16(34, 1000, true);
-    dv.setUint16(68, 0xf, true); dv.setUint16(70, 0xf004, true);
-    const raw = setPicfLink(bare, "C:\\pics\\logo.gif");
+    const raw = setPicfLink(barePicf(), "C:\\pics\\logo.gif");
     expect(picfLink(raw)).toBe("C:\\pics\\logo.gif");
     const bytes = htmlToDoc(`<p>a<img src="x" data-doc-pic="${b64(raw)}" data-rdoc-link="C:\\pics\\logo.gif" data-rdoc-nodata="1">b</p>`);
     const m = mount(createDocEditor, bytes);
@@ -293,12 +389,37 @@ describe("linked picture bar", { timeout: 30000 }, () => {
     const bytes = htmlToDoc(`<p>a<img src="data:image/png;base64,${PNG8}" data-doc-pic="${b64(raw)}" data-doc-size="80,40" data-rdoc-link="C:\\pics\\logo.png" width="80" height="40">b</p>`);
     const m = mount(createDocEditor, bytes);
     expect(m.img.getAttribute("data-rdoc-link")).toBe("C:\\pics\\logo.png");
-    expect(shown(m.btn("Wrap text"))).toBe(false);
     m.btn("Embed picture").click();
     expect(shown(m.btn("Wrap text"))).toBe(true);
     const back = docToParts(await m.ed.getBytes()).body;
     expect(back).not.toContain("data-rdoc-link");
     expect(back).toContain(`<img src="data:image/png;base64,${PNG8}`);
     m.done();
+  });
+
+  it("floats a linked .doc picture, with or without a stored copy, and keeps the link", async () => {
+    const raw = setPicfLink(bin(pngPicf()), "C:\\pics\\logo.png");
+    const stored = htmlToDoc(`<p>a<img src="data:image/png;base64,${PNG8}" data-doc-pic="${b64(raw)}" data-doc-size="80,40" data-rdoc-link="C:\\pics\\logo.png" width="80" height="40">b</p>`);
+    const m = mount(createDocEditor, stored);
+    expect(shown(m.btn("Wrap text"))).toBe(true);
+    m.btn("Wrap text").click();
+    const body = docToParts(await m.ed.getBytes()).body;
+    expect(body).toMatch(new RegExp(`<img src="data:image/png;base64,${PNG8.replace(/[+/]/g, "\\$&")}"[^>]*data-rdoc-wrap="square"[^>]*data-rdoc-link="C:\\\\pics\\\\logo.png"`));
+    expect(body).not.toContain("data-rdoc-nodata");
+    m.done();
+
+    const nodata = htmlToDoc(`<p>a<img src="x" data-doc-pic="${b64(setPicfLink(barePicf(), "C:\\pics\\logo.gif"))}" data-rdoc-link="C:\\pics\\logo.gif" data-rdoc-nodata="1">b</p>`);
+    const n = mount(createDocEditor, nodata);
+    n.btn("Behind text").click();
+    const out = await n.ed.getBytes();
+    expect(docToParts(out).body).toMatch(/<img src="data:image\/svg\+xml[^"]*logo\.gif[^"]*"[^>]*data-rdoc-wrap="behind"[^>]*data-rdoc-link="C:\\pics\\logo.gif" data-rdoc-nodata="1"/);
+    const again = mount(createDocEditor, out);
+    expect(shown(again.btn("Change picture link"))).toBe(true);
+    again.btn("In line with text").click();
+    const back = docToParts(await again.ed.getBytes()).body;
+    expect(back).toMatch(/<img [^>]*data-doc-pic="[^"]+"[^>]*data-rdoc-link="C:\\pics\\logo.gif" data-rdoc-nodata="1"/);
+    expect(back).not.toContain("data-rdoc-wrap");
+    again.done();
+    n.done();
   });
 });

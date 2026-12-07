@@ -12,7 +12,7 @@ import { readDocDefaults, readThemeFonts, rFontsLatin } from "./fonts";
 import type { ThemeFonts } from "./fonts";
 import { W, R, PKG, REL_HYPERLINK, NS_DECLS, FMT0, HL_BY_HEX, JC_BY_ALIGN } from "./shared";
 import type { Fmt } from "./shared";
-import { EMU_PER_PX, makeContainer, wrapElement } from "./image-layout";
+import { EMU_PER_PX, makeContainer, vmlLayoutKey, wrapElement, writeVmlLayout } from "./image-layout";
 import { mathmlToOmml } from "./omml";
 import { blocksFromBody } from "./shapes";
 import { BOX_OFF, BOX_ON, EMPTY_TEXT, fieldOf, textOf } from "../../core/feature/form-fields";
@@ -182,6 +182,52 @@ function resizeVml(run: Element, img: HTMLElement): void {
   shape.setAttribute("style", [`width:${pt(w)}`, `height:${pt(h)}`, ...rest].join(";"));
 }
 
+/** A new external image relationship to a linked picture's file; returns its id. */
+function addLinkRel(ctx: DocxCtx, target: string): string {
+  const rid = `rId${ctx.nextRid++}`;
+  const rel = ctx.rels!.createElementNS(PKG, "Relationship");
+  rel.setAttribute("Id", rid);
+  rel.setAttribute("Type", "http://schemas.openxmlformats.org/officeDocument/2006/relationships/image");
+  rel.setAttribute("Target", target);
+  rel.setAttribute("TargetMode", "External");
+  ctx.rels!.documentElement.appendChild(rel);
+  ctx.relsAdded = true;
+  return rid;
+}
+
+/** A VML picture's link as the editor left it: its o:href or external r:id retargeted, or embedded. */
+function relinkVml(ctx: DocxCtx, run: Element, img: HTMLElement): void {
+  const data = run.getElementsByTagName("v:imagedata")[0];
+  if (!data || !ctx.rels) return;
+  const href = data.getAttribute("o:href"), rid = data.getAttribute("r:id");
+  const rel = rid ? relById(ctx, rid) : undefined;
+  const external = rel?.getAttribute("TargetMode") === "External";
+  if (href === null && !external) return;
+  const link = img.getAttribute("data-rdoc-link");
+  if (link !== null) {
+    if (link === (href ?? rel!.getAttribute("Target"))) return;
+    if (href !== null) data.setAttributeNS(NS_DECLS["xmlns:o"]!, "o:href", link);
+    else data.setAttributeNS(R, "r:id", addLinkRel(ctx, link));
+    return;
+  }
+  // Embedded: the copy stored beside the link, else the picture shown.
+  if (external || !rid) {
+    const nid = img.hasAttribute("data-rdoc-nodata") ? null : addImageMedia(ctx, img.getAttribute("src") ?? "");
+    if (!nid) return; // nothing to embed: the link stays
+    data.setAttributeNS(R, "r:id", nid);
+  }
+  data.removeAttribute("o:href");
+}
+
+/** An embedded object's v:shape positioned again when its wrap or place changed from what was read. */
+function layoutVml(run: Element, img: HTMLElement): void {
+  const read = img.getAttribute("data-rdoc-vmllay");
+  const shape = run.getElementsByTagName("v:shape")[0];
+  if (read === null || !shape) return;
+  const layout = imageLayoutFromEl(img);
+  if (vmlLayoutKey(layout) !== read) writeVmlLayout(shape, layout);
+}
+
 /** A linked picture's link as the editor left it: a new target (relinked), or none (embedded). */
 function relinkBlip(ctx: DocxCtx, graphic: Element, img: HTMLElement): void {
   const blip = graphic.getElementsByTagName("a:blip")[0];
@@ -190,15 +236,7 @@ function relinkBlip(ctx: DocxCtx, graphic: Element, img: HTMLElement): void {
   const link = img.getAttribute("data-rdoc-link");
   if (link !== null) {
     if (relById(ctx, had)?.getAttribute("Target") === link) return;
-    const rid = `rId${ctx.nextRid++}`;
-    const rel = ctx.rels.createElementNS(PKG, "Relationship");
-    rel.setAttribute("Id", rid);
-    rel.setAttribute("Type", "http://schemas.openxmlformats.org/officeDocument/2006/relationships/image");
-    rel.setAttribute("Target", link);
-    rel.setAttribute("TargetMode", "External");
-    ctx.rels.documentElement.appendChild(rel);
-    ctx.relsAdded = true;
-    blip.setAttributeNS(R, "r:link", rid);
+    blip.setAttributeNS(R, "r:link", addLinkRel(ctx, link));
     return;
   }
   // Embedded: the copy the file stored beside the link, else the picture shown.
@@ -243,8 +281,8 @@ function buildImageRun(ctx: DocxCtx, img: HTMLElement): Element | null {
       relinkBlip(ctx, graphic, img);
       return run;
     }
-    if (run) resizeVml(run, img);
-    return run; // non-DrawingML (VML, an embedded object): as read, sized again when resized
+    if (run) { resizeVml(run, img); layoutVml(run, img); relinkVml(ctx, run, img); }
+    return run; // non-DrawingML (VML, an embedded object): as read, sized, placed and relinked again
   }
   const src = img.getAttribute("src") ?? "";
   return src.startsWith("data:") ? buildImageDrawing(ctx, src, w, h, layout, alt) : null;

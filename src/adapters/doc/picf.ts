@@ -90,3 +90,22 @@ export function setPicfLink(raw: Uint8Array, name: string | null): Uint8Array {
   dv.setUint32(r.sp + 4, dv.getUint32(r.sp + 4, true) + delta, true); // the shape container
   return out;
 }
+
+/** The blip record a PICF stores after its shape container (header included), or null. */
+export function picfBlip(raw: Uint8Array): Uint8Array | null {
+  const r = readOpts(raw);
+  if (!r?.hasBlip) return null;
+  const dv = new DataView(raw.buffer, raw.byteOffset, raw.byteLength);
+  const bseEnd = Math.min(raw.length, r.spEnd + 8 + dv.getUint32(r.spEnd + 4, true));
+  const b = r.spEnd + 8 + 36 + (raw[r.spEnd + 8 + 33] ?? 0);
+  if (b + 8 > bseEnd) return null;
+  const type = dv.getUint16(b + 2, true);
+  if (type < 0xf018 || type > 0xf117) return null;
+  return raw.slice(b, Math.min(bseEnd, b + 8 + dv.getUint32(b + 4, true)));
+}
+
+/** A linked picture's pibFlags: file or URL, linked, and not saved when no copy is kept. */
+export function linkFlags(name: string, stored: boolean): number {
+  const url = /^[a-z][\w+.-]*:\/\//i.test(name) && !/^file:/i.test(name);
+  return (url ? 0x02 : 0x01) | LINK_TO_FILE | (stored ? 0 : 0x04);
+}

@@ -28,6 +28,14 @@ interface DocFloat {
   yt: number;
   fl: number;
   colW: number; // the text column's width in px, to tell its alignment
+  ole?: number; // an embedded object: its ObjectPool id (pictureId) and ProgID
+  prog?: string;
+  instr?: string; // its EMBED field, from the text box story of its shape
+  story?: number; // that story, which then is no text box
+  spid?: number;
+  link?: string; // a linked picture: the file it names, and whether no copy is stored
+  nodata?: boolean;
+  blip?: Uint8Array; // an object's or a link's blip record, which the writer carries as read
 }
 
 // Read half of the .doc adapter: bytes -> HTML in richdoc's vocabulary. It extracts the
@@ -1238,7 +1246,7 @@ export function extractImageHtml(data: Uint8Array | undefined, offset: number): 
   if (link !== null) {
     const shown = url ?? metafileUrl(info.blip);
     const src = shown ?? placeholderPictureUrl(link.split(/[\\/]/).pop() || link, info.w, info.h);
-    return `<img src="${src}" data-doc-pic="${raw}" data-doc-size="${info.w},${info.h}" data-rdoc-link="${esc(link).replace(/"/g, "&quot;")}"${shown ? "" : ' data-rdoc-nodata="1"'} data-rdoc-inline-only="link" width="${info.w}" height="${info.h}">`;
+    return `<img src="${src}" data-doc-pic="${raw}" data-doc-size="${info.w},${info.h}" data-rdoc-link="${esc(link).replace(/"/g, "&quot;")}"${shown ? "" : ' data-rdoc-nodata="1"'} width="${info.w}" height="${info.h}">`;
   }
   // shown at the PICF's display size; data-doc-size tells the writer whether it was resized
   if (url) return `<img src="${url}" data-doc-pic="${raw}" data-doc-size="${info.w},${info.h}" width="${info.w}" height="${info.h}">`;
@@ -1304,8 +1312,10 @@ function legacyImageHtml(data: Uint8Array | undefined, offset: number): string |
 // The OfficeArt blip store: each BSE record (0xF007) names an image whose bytes live in the delay
 // stream (WordDocument) at foDelay. Returns a raster data URL per blip, indexed 1-based by pib
 // (the order shapes reference them). Metafile blips (WMF/EMF) are skipped (not browser-raster).
-function parseBlipStore(table: Uint8Array, wd: Uint8Array): (string | undefined)[] {
+function parseBlipStore(table: Uint8Array, wd: Uint8Array, recs: (Uint8Array | undefined)[] = []): (string | undefined)[] {
   const blips: (string | undefined)[] = [undefined]; // pib is 1-based; index 0 is unused
+  recs.length = 0;
+  recs.push(undefined);
   const tdv = new DataView(table.buffer, table.byteOffset, table.byteLength);
   const wdv = new DataView(wd.buffer, wd.byteOffset, wd.byteLength);
   for (let i = 0; i + 44 <= table.length; i++) {
@@ -1324,31 +1334,44 @@ function parseBlipStore(table: Uint8Array, wd: Uint8Array): (string | undefined)
         const at = indexOfSig(region, sig);
         if (at >= 0) { url = `data:${mime};base64,${bytesToBase64(region.subarray(at))}`; break; }
       }
-    }
+      recs.push(wd.slice(foDelay, end));
+    } else recs.push(undefined);
     blips.push(url);
   }
   return blips;
 }
 
-// Map each shape id (spid) to the blip it displays (pib), by walking the OfficeArt records: an Sp
-// record (0xF00A) carries the spid, the following OPT record (0xF00B) may hold the pib property
-// (0x0104) in its property table (6 bytes each). -1 when the shape shows no picture (e.g. a textbox).
-function parseShapePibs(table: Uint8Array): Map<number, number> {
-  const map = new Map<number, number>();
+// Each shape id (spid) to its blip (pib, -1 for none), its object's storage (pictureId on an fOleShape) or linked file (pibName).
+interface ShapePic { pib: number; ole?: number; link?: string }
+function parseShapePibs(table: Uint8Array): Map<number, ShapePic> {
+  const map = new Map<number, ShapePic>();
   const tdv = new DataView(table.buffer, table.byteOffset, table.byteLength);
-  let lastSpid = -1;
+  let lastSpid = -1, oleShape = false;
   for (let i = 0; i + 8 <= table.length; i++) {
     const rt = tdv.getUint16(i + 2, true);
-    if (rt === 0xf00a) lastSpid = tdv.getUint32(i + 8, true);
+    if (rt === 0xf00a && i + 16 <= table.length) { lastSpid = tdv.getUint32(i + 8, true); oleShape = (tdv.getUint32(i + 12, true) & 0x10) !== 0; }
     else if (rt === 0xf00b) {
       const nProp = (tdv.getUint16(i, true) >> 4) & 0xfff;
-      let p = i + 8;
-      let pib = -1;
+      let p = i + 8, cx = i + 8 + nProp * 6;
+      const sh: ShapePic = { pib: -1 };
+      let flags = 0, name: string | undefined;
       for (let q = 0; q < nProp && p + 6 <= table.length; q++) {
-        if ((tdv.getUint16(p, true) & 0x3fff) === 0x0104) pib = tdv.getUint32(p + 2, true);
+        const opid = tdv.getUint16(p, true), v = tdv.getUint32(p + 2, true), id = opid & 0x3fff;
+        if (id === 0x0104 && !(opid & 0x8000)) sh.pib = v;
+        if (id === 0x010b) sh.ole = v;
+        if (id === 0x0106) flags = v;
+        if (opid & 0x8000) {
+          if (id === 0x0105 && cx + v <= table.length) {
+            name = "";
+            for (let k = cx; k + 1 < cx + v; k += 2) { const c = tdv.getUint16(k, true); if (!c) break; name += String.fromCharCode(c); }
+          }
+          cx += v;
+        }
         p += 6;
       }
-      if (lastSpid >= 0) { map.set(lastSpid, pib); lastSpid = -1; }
+      if (!oleShape) delete sh.ole;
+      if (name !== undefined && (flags & 0x08 || sh.pib <= 0)) sh.link = name;
+      if (lastSpid >= 0) { map.set(lastSpid, sh); lastSpid = -1; }
     }
   }
   return map;
@@ -1358,12 +1381,13 @@ function parseShapePibs(table: Uint8Array): Map<number, number> {
 // a page-relative rectangle in twips; resolving spid -> pib -> blip yields a positioned picture (a
 // logo, banner or page watermark). Returns floats in px, on page 1 (cover-page graphics; anchoring to
 // a specific later page is not modelled). Metafile and non-picture shapes are skipped.
-function parseFloats(wd: Uint8Array, table: Uint8Array, fib: ReturnType<typeof parseFib>, part: 0 | 1 = 0, colW = 624): DocFloat[] {
+function parseFloats(wd: Uint8Array, table: Uint8Array, fib: ReturnType<typeof parseFib>, part: 0 | 1 = 0, colW = 624, oleProg: (id: number) => string = () => ""): DocFloat[] {
   const spa = fib.fc(part ? FC.plcfspaHdr : FC.plcfspaMom);
   if (spa.lcb < 34 || (spa.lcb - 4) % 30 !== 0) return [];
-  const blips = parseBlipStore(table, wd);
-  if (blips.every((b) => !b)) return [];
+  const recs: (Uint8Array | undefined)[] = [];
+  const blips = parseBlipStore(table, wd, recs);
   const spidPib = parseShapePibs(table);
+  if (blips.every((b) => !b) && ![...spidPib.values()].some((p) => p.ole !== undefined || p.link !== undefined)) return [];
   const dv = new DataView(table.buffer, table.byteOffset + spa.fc, spa.lcb);
   const n = (spa.lcb - 4) / 30; // FSPA is 26 bytes: lcb = 4*(n+1) + 26*n = 30n + 4
   const base = (n + 1) * 4;
@@ -1372,13 +1396,24 @@ function parseFloats(wd: Uint8Array, table: Uint8Array, fib: ReturnType<typeof p
   for (let k = 0; k < n; k++) {
     const cp = dv.getUint32(k * 4, true); // the anchor CP (a 0x08 drawn-object char)
     const o = base + k * 26;
-    const pib = spidPib.get(dv.getUint32(o, true));
-    const img = pib && pib > 0 ? blips[pib] : undefined;
-    if (!img) continue;
+    const sh = spidPib.get(dv.getUint32(o, true));
+    const pib = sh?.pib ?? -1;
+    let img = pib > 0 ? blips[pib] : undefined;
     const xl = dv.getInt32(o + 4, true), yt = dv.getInt32(o + 8, true);
     const xr = dv.getInt32(o + 12, true), yb = dv.getInt32(o + 16, true);
     if (xr <= xl || yb <= yt) continue;
-    floats.push({ img, cp, dx: px(xl), dy: px(yt), w: px(xr - xl), h: px(yb - yt), xl, yt, fl: dv.getUint16(o + 20, true), colW });
+    const w = px(xr - xl), h = px(yb - yt);
+    // An object or a linked picture: its preview drawn (a metafile too), else a box naming it.
+    const more: Partial<DocFloat> = {};
+    if (sh?.ole !== undefined || sh?.link !== undefined) {
+      const rec = pib > 0 ? recs[pib] : undefined;
+      if (rec) { more.blip = rec; img ??= blipRecUrl(rec) ?? undefined; }
+      if (sh.ole !== undefined) { more.ole = sh.ole; more.prog = oleProg(sh.ole); }
+      if (sh.link !== undefined) { more.link = sh.link; if (!img) more.nodata = true; }
+      img ??= placeholderPictureUrl(sh.link?.split(/[\\/]/).pop() || more.prog || t("embeddedObject"), w, h);
+    }
+    if (!img) continue;
+    floats.push({ img, cp, dx: px(xl), dy: px(yt), w, h, xl, yt, fl: dv.getUint16(o + 20, true), colW, spid: dv.getUint32(o, true), ...more });
   }
   return floats;
 }
@@ -1412,6 +1447,19 @@ export function floatLayout(fl: number, x: number, w: number, colW: number) {
   return { wrap, align, relh: bx === 1 ? "page" : "margin", relv: by === 1 ? "page" : by === 0 ? "margin" : "para" };
 }
 
+// A blip record (header included) as a URL the browser can show: a raster, or a metafile drawn as SVG.
+function blipRecUrl(rec: Uint8Array): string | null {
+  if (rec.length < 8) return null;
+  const dv = new DataView(rec.buffer, rec.byteOffset, rec.byteLength);
+  const type = dv.getUint16(2, true), inst = dv.getUint16(0, true) >> 4, data = rec.subarray(8, 8 + dv.getUint32(4, true));
+  if (type === 0xf01a || type === 0xf01b) return metafileBlipUrl(type, inst, data);
+  for (const { mime, sig } of IMAGE_SIGS) {
+    const at = indexOfSig(data, sig);
+    if (at >= 0) return `data:${mime};base64,${bytesToBase64(data.subarray(at))}`;
+  }
+  return null;
+}
+
 // A floating picture, in the layout vocabulary the image bar edits; data-doc-anchor keeps the
 // stored anchor so a picture whose layout is untouched saves where it was.
 function floatImg(f: DocFloat): string {
@@ -1419,7 +1467,11 @@ function floatImg(f: DocFloat): string {
   const free = l.wrap === "behind" || l.wrap === "front";
   const pos = free ? ` data-rdoc-x="${f.dx}" data-rdoc-y="${f.dy}" data-rdoc-relh="${l.relh}" data-rdoc-relv="${l.relv}"` : "";
   const style = free ? ` style="left:${f.dx}px;top:${f.dy}px"` : "";
-  return `<img src="${f.img}" alt="" width="${f.w}" height="${f.h}" data-rdoc-wrap="${l.wrap}" data-rdoc-align="${l.align}"${pos} data-doc-anchor="${f.xl},${f.yt},${f.fl},${l.wrap},${l.align},${free ? `${f.dx},${f.dy}` : ","}"${style}>`;
+  const q = (v: string) => esc(v).replace(/"/g, "&quot;");
+  let more = f.blip ? ` data-doc-blip="${bytesToBase64(f.blip)}"` : "";
+  if (f.ole !== undefined) more += ` class="doc-ole" data-doc-ole="${f.ole}" data-doc-ole-instr="${q(f.instr ?? ` EMBED ${f.prog ?? ""} `)}" data-rdoc-ole="${q(f.prog ?? "")}" title="${q(f.prog ?? "")}" contenteditable="false"`;
+  if (f.link !== undefined) more += ` data-rdoc-link="${q(f.link)}"${f.nodata ? ' data-rdoc-nodata="1"' : ""}`;
+  return `<img src="${f.img}" alt="" width="${f.w}" height="${f.h}" data-rdoc-wrap="${l.wrap}" data-rdoc-align="${l.align}"${pos} data-doc-anchor="${f.xl},${f.yt},${f.fl},${l.wrap},${l.align},${free ? `${f.dx},${f.dy}` : ","}"${more}${style}>`;
 }
 
 // Drawn shapes carried back unchanged, by anchor CP: the FSPA (26 bytes) plus the shape's
@@ -1666,7 +1718,7 @@ function oleHtml(o: PendingOle, oleMath: (id: number) => string | null): string 
   // Anything else: its preview as a picture the bar sizes, the object kept as read.
   const w = pic?.w ?? 96, h = pic?.h ?? 32;
   const src = (pic && (picUrl(pic) ?? metafileUrl(pic.blip))) || placeholderPictureUrl(prog || t("embeddedObject"), w, h);
-  return `<img ${attrs} src="${src}" alt="" title="${esc(prog)}" data-rdoc-ole="${esc(prog)}" data-rdoc-inline-only="ole" data-doc-size="${w},${h}" width="${w}" height="${h}">`;
+  return `<img ${attrs} src="${src}" alt="" title="${esc(prog)}" data-rdoc-ole="${esc(prog)}"${pic?.blip ? "" : ' data-rdoc-inline-only="ole"'} data-doc-size="${w},${h}" width="${w}" height="${h}">`;
 }
 
 // The file being read, for the stories (notes, headers, text boxes) that meet an embedded object.
@@ -1771,6 +1823,22 @@ function readParts(bytes: Uint8Array): DocParts {
     const eq = st?.children.find((c): c is CfbInput => !("children" in c) && c.name === "Equation Native");
     return eq ? mtefToMathml(eq.data) : null;
   };
+  // An embedded object's ProgID, from its CompObj stream (header, user type, clipboard format, then the ProgID).
+  const oleProg = (id: number): string => {
+    try {
+      const st = readCfbStorage(bytes, ["ObjectPool", `_${id}`]);
+      const c = st?.children.find((x): x is CfbInput => !("children" in x) && x.name === "\x01CompObj")?.data;
+      if (!c) return "";
+      const dv = new DataView(c.buffer, c.byteOffset, c.byteLength);
+      let o = 28;
+      const str = (): string => { const n = dv.getUint32(o, true); const v = String.fromCharCode(...c.subarray(o + 4, o + 4 + n)).replace(/\0.*$/s, ""); o += 4 + n; return v; };
+      str();
+      const m = dv.getUint32(o, true);
+      if (m === 0xffffffff || m === 0xfffffffe) o += 8; else str();
+      const prog = o + 4 <= c.length ? str() : "";
+      return /^[\w.-]+$/.test(prog) ? prog : "";
+    } catch { return ""; }
+  };
   oleCtx.data = dataStream;
   oleCtx.math = oleMath;
   // A paragraph's named-style character formatting as a DELTA from the document default, by CP.
@@ -1815,8 +1883,25 @@ function readParts(bytes: Uint8Array): DocParts {
   const commentIds: string[] = [];
   const comments = soft(() => parseComments(full, fib, table, atnStart, cpToFc, charSpans, cmtRefMap, commentIds), [], () => { cmtRefMap.clear(); commentIds.length = 0; });
   const cmtRanges = soft(() => parseCommentRanges(table, text, fib.fc(FC.plcfandRef), fib.fc(FC.plcfAtnBkf), fib.fc(FC.plcfAtnBkl), commentIds), { open: new Map(), close: new Map() });
-  const { header, footer, extra: hfExtra } = soft(() => parseHeaderFooter(full, fib, table, cpToFc, charSpans, imageAt, styleChpAt, (cp) => lookup(paraSpans, cpToFc(cp)), soft(() => parseFloats(wd, table, fib, 1), []), wd, ww6 ? ww6HddSlots(wd, fib.fc(FC.plcfHdd), fib.fc(FC.plcfSed)) : undefined), { header: "", footer: "", extra: undefined });
+  const { header, footer, extra: hfExtra } = soft(() => parseHeaderFooter(full, fib, table, cpToFc, charSpans, imageAt, styleChpAt, (cp) => lookup(paraSpans, cpToFc(cp)), soft(() => parseFloats(wd, table, fib, 1, 624, oleProg), []), wd, ww6 ? ww6HddSlots(wd, fib.fc(FC.plcfHdd), fib.fc(FC.plcfSed)) : undefined), { header: "", footer: "", extra: undefined });
   const textboxes = soft(() => parseTextboxes(full, fib, table, cpToFc, charSpans, imageAt, paraAtCp, subLabel), [] as string[]);
+  // A floating object's EMBED field sits in the text box story of its shape (FTXBXS lid = spid).
+  const objectStory = (spid: number): { k: number; id: number; instr: string } | null => {
+    const plc = fib.fc(FC.plcftxbxTxt);
+    const cps = readPlcfCps(table, plc.fc, plc.lcb, 22);
+    const n = cps.length - 1, base = fib.ccpText + fib.ccpFtn + fib.ccpHdd + fib.ccpAtn + fib.ccpEdn;
+    const dv = new DataView(table.buffer, table.byteOffset, table.byteLength);
+    for (let k = 0; k < n - 1; k++) {
+      if (dv.getUint32(plc.fc + (n + 1) * 4 + k * 22 + 14, true) !== spid) continue;
+      for (let cp = base + cps[k]!; cp < base + cps[k + 1]!; cp++) {
+        if (full.charCodeAt(cp) !== 0x14) continue;
+        const sep = lookup(charSpans, cpToFc(cp));
+        const instr = full.slice(full.lastIndexOf("\x13", cp) + 1, cp);
+        if (sep?.ole && sep.picOffset !== undefined && /^\s*EMBED\b/i.test(instr)) return { k, id: sep.picOffset >>> 0, instr };
+      }
+    }
+    return null;
+  };
   // An MS Equation 3.0 object stores its formula as MTEF in the "Equation Native" stream. We
   // can recover MathML for the common constructs; multiple equations can't be told apart from
   // the flat stream map, so only the first renders as math and the rest as a placeholder.
@@ -1824,7 +1909,11 @@ function readParts(bytes: Uint8Array): DocParts {
   const equationMathml = eqNative ? soft(() => mtefToMathml(eqNative), null) : null;
   const rmFc = fib.fc(FC.sttbfRMark);
   const rmAuthors = soft(() => parseSttbStrings(table, rmFc.fc, rmFc.lcb), []);
-  const floats = soft(() => parseFloats(wd, table, fib, 0, page ? page.widthPx - page.margin.left - page.margin.right : 624), []);
+  const floats = soft(() => parseFloats(wd, table, fib, 0, page ? page.widthPx - page.margin.left - page.margin.right : 624, oleProg), []);
+  for (const f of floats) {
+    const st = f.ole !== undefined && f.spid ? soft(() => objectStory(f.spid!), null) : null;
+    if (st) Object.assign(f, { ole: st.id, instr: st.instr, story: st.k, prog: st.instr.trim().split(/\s+/)[1] || oleProg(st.id) });
+  }
   const shapes = soft(() => parseShapes(table, fib, 0, wd), new Map<number, CarriedShape>());
   // Shapes are placed from their anchor paragraph; page-relative offsets go through its section's margins.
   const geomAt = (cp: number) => (sections.find((sec) => cp < sec.endCp) ?? sections[sections.length - 1])?.geom ?? page;
@@ -1977,7 +2066,7 @@ function buildHtml(
     return `<span class="docx-eq-raw" contenteditable="false" title="Imported equation (not editable)">⟨equation⟩</span>`;
   };
   const pendingTextboxes: string[] = []; // boxes anchored in the current paragraph, emitted after it
-  const usedBoxes = new Set<number>();
+  const usedBoxes = new Set<number>(floats.flatMap((f) => (f.story !== undefined ? [f.story] : []))); // a floating object's story is no text box
   // A box's div; one read with its shape carries the shape so the box saves where it was.
   const boxDiv = (k: number, raw?: Uint8Array, inline = false): string => {
     usedBoxes.add(k);
@@ -2418,7 +2507,7 @@ function buildHtml(
       // marked position:relative. A shape that is also shown inline (a textbox picture) is skipped.
       let injected = false;
       for (const f of floatsByCp.get(cp) ?? []) {
-        if (inlineImgs.has(f.img)) continue; // already shown inline (its textbox) - don't double it
+        if (f.story === undefined && inlineImgs.has(f.img)) continue; // already shown inline (its textbox) - don't double it
         flushRun();
         runHtml += floatImg(f);
         injected = true;
