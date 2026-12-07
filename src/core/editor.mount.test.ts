@@ -487,6 +487,7 @@ describe("shared engine mount", () => {
     const r = document.createRange(); r.setStart(p1.firstChild!, 0); r.collapse(true);
     const sel = getSelection()!; sel.removeAllRanges(); sel.addRange(r);
     (host.querySelector(".docxedit-sectionbreak-btn") as HTMLElement).click();
+    (host.querySelector(".docxedit-breakdlg .docxedit-dialog-primary") as HTMLElement).click(); // next page
     // The first paragraph now ends a section; customise it to A3 via Page setup.
     const p1b = [...host.querySelectorAll(".docxedit-doc p")].find((p) => p.textContent === "First")!;
     const r2 = document.createRange(); r2.setStart(p1b.firstChild!, 0); r2.collapse(true);
@@ -633,6 +634,7 @@ describe("shared engine mount", () => {
     const r = document.createRange(); r.setStart(p1.firstChild!, 0); r.collapse(true);
     const sel = getSelection()!; sel.removeAllRanges(); sel.addRange(r);
     (host.querySelector(".docxedit-sectionbreak-btn") as HTMLElement).click();
+    (host.querySelector(".docxedit-breakdlg .docxedit-dialog-primary") as HTMLElement).click(); // next page
     // Caret in the second paragraph (the new section), customise it to A3.
     const p2 = [...host.querySelectorAll(".docxedit-doc p")].find((p) => p.textContent === "Second")!;
     const r2 = document.createRange(); r2.setStart(p2.firstChild!, 0); r2.collapse(true);
