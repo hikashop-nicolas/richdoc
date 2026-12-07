@@ -1,7 +1,7 @@
-// Breaking paragraphs and lists across pages, for the single-column paginator. The paginator asks
-// where a block can break (splitAt); the chosen breaks become view-only spacers inside the block:
-// an inline-block line before the first line of the next page, or a block before a list item.
-// Measured in one read phase (before any spacer goes in), in unscaled px from the block's top.
+// Breaking paragraphs, lists and tables across pages, for the single-column paginator. The
+// paginator asks where a block can break (splitAt); a chosen break becomes a view-only spacer
+// inside the block (an inline-block line before the next page's first line, a block before a list
+// item) or a table fragment. Measured in one read phase, in unscaled px from the block's top.
 
 import type { BlockSplit } from "./page";
 
@@ -24,7 +24,6 @@ export function applyTableLock(t: HTMLTableElement, lock: { widths: number[]; wi
   for (const w of lock.widths) { const col = document.createElement("col"); col.style.width = `${w}px`; cg.appendChild(col); }
   t.insertBefore(cg, t.firstChild);
 }
-
 
 const INNER = "is-inner";
 const SPLITTABLE = new Set(["P", "UL", "OL", "BLOCKQUOTE", "PRE", "H1", "H2", "H3", "H4", "H5", "H6"]);
