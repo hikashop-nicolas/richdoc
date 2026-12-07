@@ -749,7 +749,7 @@ describe("docx <-> html", () => {
 </w:body></w:document>`;
     const html = docxToHtml(makeDocx(doc));
     expect(html).toContain("before");
-    expect(html).toContain("data-docx-xml"); // bookmark/field/sdt carried as passthrough
+    expect(html).toContain("data-docx-bsdt"); // the content control's shell rides on its blocks
     // edit the surrounding text and save: the unmodelled bits must survive
     const out = htmlToDocx(html.replace("before", "BEFORE"), makeDocx(doc));
     const xml = strFromU8(unzipSync(out)["word/document.xml"]);
