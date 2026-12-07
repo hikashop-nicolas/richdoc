@@ -24,9 +24,12 @@ export function isCfb(bytes: Uint8Array): boolean {
 
 function openCfb(bytes: Uint8Array) {
   if (!isCfb(bytes)) throw new Error("not a compound file");
+  if (bytes.length < 512) throw new Error("not a compound file: truncated header");
   const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  const sectorSize = 1 << dv.getUint16(30, true);
-  const miniSize = 1 << dv.getUint16(32, true);
+  // A damaged file points past its end: such a sector reads as free, as if never written.
+  const u32 = (o: number) => (o >= 0 && o + 4 <= bytes.length ? dv.getUint32(o, true) : FREESECT);
+  const sectorSize = dv.getUint16(30, true) === 12 ? 4096 : 512; // the only two sizes allowed
+  const miniSize = 64;
   const numFatSec = dv.getUint32(44, true);
   const firstDirSec = dv.getUint32(48, true);
   const miniCutoff = dv.getUint32(56, true);
@@ -42,26 +45,31 @@ function openCfb(bytes: Uint8Array) {
   }
   let ds = firstDifat;
   const perDifat = sectorSize / 4 - 1;
-  while (ds < FATSECT && off(ds) < bytes.length) {
+  const seenDifat = new Set<number>();
+  while (ds < FATSECT && off(ds) < bytes.length && !seenDifat.has(ds)) {
+    seenDifat.add(ds);
     for (let i = 0; i < perDifat; i++) {
-      const s = dv.getUint32(off(ds) + i * 4, true);
+      const s = u32(off(ds) + i * 4);
       if (s !== FREESECT) difat.push(s);
     }
-    ds = dv.getUint32(off(ds) + perDifat * 4, true);
+    ds = u32(off(ds) + perDifat * 4);
   }
 
   // FAT.
   const fat: number[] = [];
   for (const s of difat.slice(0, numFatSec)) {
-    for (let i = 0; i < sectorSize / 4; i++) fat.push(dv.getUint32(off(s) + i * 4, true));
+    for (let i = 0; i < sectorSize / 4; i++) fat.push(u32(off(s) + i * 4));
   }
   const chain = (start: number): number[] => {
     const out: number[] = [];
+    const seen = new Set<number>();
+    const max = Math.ceil(bytes.length / sectorSize);
     let s = start;
-    while (s < FATSECT && s < fat.length) {
+    // A looping or overlong chain (a damaged FAT) stops where it repeats or outgrows the file.
+    while (s < FATSECT && s < fat.length && !seen.has(s) && out.length < max) {
+      seen.add(s);
       out.push(s);
       s = fat[s];
-      if (out.length > 1 << 22) break;
     }
     return out;
   };
@@ -108,17 +116,17 @@ function openCfb(bytes: Uint8Array) {
   const miniStream = readRegular(rootStart, rootSize);
   const miniFat: number[] = [];
   {
-    let s = firstMiniFat;
-    while (s < FATSECT && s < fat.length) {
-      for (let i = 0; i < sectorSize / 4; i++) miniFat.push(dv.getUint32(off(s) + i * 4, true));
-      s = fat[s];
+    for (const s of chain(firstMiniFat)) {
+      for (let i = 0; i < sectorSize / 4; i++) miniFat.push(u32(off(s) + i * 4));
     }
   }
   const readMini = (start: number, size: number): Uint8Array => {
-    const out = new Uint8Array(Math.ceil(size / miniSize) * miniSize || miniSize);
+    const out = new Uint8Array(Math.ceil(Math.min(size, miniStream.length) / miniSize) * miniSize || miniSize);
     let o = 0;
     let s = start;
-    while (s < FATSECT && s * miniSize < miniStream.length && o < out.length) {
+    const seen = new Set<number>();
+    while (s < FATSECT && s * miniSize < miniStream.length && o < out.length && !seen.has(s)) {
+      seen.add(s);
       out.set(miniStream.subarray(s * miniSize, (s + 1) * miniSize), o);
       o += miniSize;
       s = miniFat[s];

@@ -62,6 +62,7 @@ export function setupEquation(deps: EquationDeps) {
   makeDialogAccessible(overlay);
 
   let editing: HTMLElement | null = null; // the equation being edited, or null for a fresh insert
+  let opened = ""; // its LaTeX when the dialog opened: applied unchanged, the equation is left as it was
   const close = (): void => { overlay.hidden = true; editing = null; };
 
   // Render the current LaTeX into the preview (a temml error renders inline in red).
@@ -79,6 +80,7 @@ export function setupEquation(deps: EquationDeps) {
     // An authored equation keeps its LaTeX; an imported one (no data-latex) recovers it from the MathML.
     const math = target?.querySelector("math");
     input.value = target?.getAttribute("data-latex") || (math ? mathmlToLatex(math) : "");
+    opened = input.value.trim();
     void renderPreview();
     overlay.hidden = false;
     input.focus();
@@ -99,6 +101,7 @@ export function setupEquation(deps: EquationDeps) {
     close();
     if (target && !latex) { target.remove(); mark(); return; } // cleared: remove the equation
     if (!latex) return;
+    if (target && latex === opened) return; // untouched: the stored equation stays byte for byte
     let mathml: string;
     try { mathml = toMathml(await loadTemml(), latex); } catch { return; }
     const span = mkSpan(latex, mathml);

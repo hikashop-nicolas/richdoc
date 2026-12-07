@@ -2,7 +2,7 @@
 // name, table of contents) shows a small bar to update it, change its format, turn it into
 // plain text or delete it. The format is kept as Word's switch in data-field-fmt.
 import { t } from "../i18n";
-import { DATE_PATTERNS, NUM_FORMATS, TIME_PATTERNS, dateSwitch, datePatternOf, formatDateTime, numFmtOf, numSwitch } from "../fieldfmt";
+import { DATE_PATTERNS, NUM_FORMATS, TIME_PATTERNS, applyCase, dateSwitch, datePatternOf, fileNameValue, formatDateTime, numFmtOf, numSwitch } from "../fieldfmt";
 import { formatPageNumber } from "../util";
 import { setupPopovers } from "./popover";
 
@@ -77,11 +77,11 @@ export function setupFieldBar(deps: FieldBarDeps) {
   };
   /** The text a field shows now, in its format. */
   const valueOf = (el: HTMLElement): string | null => {
-    const k = kind(el), pat = datePatternOf(el.getAttribute("data-field-fmt"));
+    const k = kind(el), sw = el.getAttribute("data-field-fmt"), pat = datePatternOf(sw);
     if (k === "DATE") return pat ? formatDateTime(now(), pat) : now().toLocaleDateString();
     if (k === "TIME") return pat ? formatDateTime(now(), pat) : now().toLocaleTimeString();
-    if (k === "AUTHOR") return author() || el.textContent;
-    if (k === "FILENAME") return fileName() || el.textContent;
+    if (k === "AUTHOR") return author() ? applyCase(author(), sw) : el.textContent;
+    if (k === "FILENAME") return fileName() ? applyCase(fileNameValue(fileName(), sw, el.textContent ?? ""), sw) : el.textContent;
     return null; // page numbers and the TOC are recomputed by the layout
   };
   updateBtn.addEventListener("click", () => {

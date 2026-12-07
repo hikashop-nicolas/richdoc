@@ -11,7 +11,7 @@ import type { Adapter, BlockChanges, BlockPosition, DocExtra, EditorOptions, Ric
 import { setupComments } from "./feature/comments";
 import { setupImages } from "./feature/images";
 import { setupImageLayout } from "./feature/image-layout";
-import { setupShapeEdit } from "./feature/shape-edit";
+import { markShapeDirty, setupShapeEdit } from "./feature/shape-edit";
 import { setupChartEdit } from "./feature/chart-edit";
 import { setupFormFields } from "./feature/form-fields";
 import { setupFieldBar } from "./feature/field-bar";
@@ -2063,11 +2063,19 @@ export function createRichEditor(container: HTMLElement, adapter: Adapter, optio
 
   // Image select/resize/delete + insert live in the images module; the layout toolbar (wrap
   // mode, alignment, alt, drag-to-position) is a sibling module driven by the selection.
+  // An edit by the picture or table tools inside a text box flags its text as changed.
+  let lastImgShape: Element | null = null;
+  const markInShape = () => {
+    const n: Node | null | undefined = wrap.querySelector("img.sel") ?? getSelection()?.anchorNode;
+    const s = (n?.nodeType === 1 ? (n as Element) : n?.parentElement)?.closest(".docx-shape") ?? (lastImgShape?.isConnected ? lastImgShape : null);
+    if (s && regions.some((r) => r.contains(s))) markShapeDirty(s, "text");
+    mark();
+  };
   let images: ReturnType<typeof setupImages>;
   const imageLayout = caps.images
-    ? setupImageLayout({ wrap, doc, scroll, mark, getZoom: effectiveZoom, reposition: () => images.repositionHandles(), replace: (img) => images.pickReplacement(img), resetSize: (img) => images.resetSize(img), setSize: (img, w, h) => images.setSize(img, w, h) })
+    ? setupImageLayout({ wrap, doc, scroll, mark: markInShape, getZoom: effectiveZoom, reposition: () => images.repositionHandles(), replace: (img) => images.pickReplacement(img), resetSize: (img) => images.resetSize(img), setSize: (img, w, h) => images.setSize(img, w, h), editChart: (img) => chartEdit?.open(img) })
     : null;
-  images = setupImages({ wrap, scroll, regions, mark, getActiveEl: () => activeEl, onSelect: imageLayout?.onSelect, convertPicture: options.convertPicture });
+  images = setupImages({ wrap, scroll, regions, mark: markInShape, getActiveEl: () => activeEl, onSelect: (img) => { lastImgShape = img?.closest(".docx-shape") ?? null; imageLayout?.onSelect(img); }, convertPicture: options.convertPicture });
   const { insertImage } = images;
   // Shapes and text boxes: their text is edited in place; the bar edits look and size.
   const shapeEdit = caps.shapes ? setupShapeEdit({ wrap, regions, mark, getActiveEl: () => activeEl, getZoom: effectiveZoom, hooks: adapter.shapes }) : null;
@@ -2257,7 +2265,7 @@ export function createRichEditor(container: HTMLElement, adapter: Adapter, optio
   updateChangeButtons();
 
   // Table editing toolbar (shown while the caret is in a table cell).
-  const tableEdit = caps.tables ? setupTableEdit({ wrap, scroll, mark, scheduleReflow }) : null;
+  const tableEdit = caps.tables ? setupTableEdit({ wrap, scroll, mark: markInShape, scheduleReflow }) : null;
 
   return {
     isDirty() {

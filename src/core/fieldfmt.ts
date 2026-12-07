@@ -30,6 +30,26 @@ export function dateSwitch(pattern: string): string {
   return `\\@ "${pattern}"`;
 }
 
+/** Text in the case a "\* Upper / Lower / FirstCap / Caps" switch asks for. */
+export function applyCase(text: string, sw: string | null | undefined): string {
+  const m = /\\\*\s*(upper|lower|firstcap|caps)\b/i.exec(sw ?? "");
+  if (!m) return text;
+  const k = m[1]!.toLowerCase();
+  if (k === "upper") return text.toUpperCase();
+  if (k === "lower") return text.toLowerCase();
+  if (k === "firstcap") return text.charAt(0).toUpperCase() + text.slice(1);
+  return text.replace(/(^|\s)(\S)/g, (_, a: string, b: string) => a + b.toUpperCase());
+}
+
+/** A FILENAME result: the name alone, or with "\p" the path too (the shown one's folder kept
+ *  when only a bare name is known). */
+export function fileNameValue(name: string, sw: string | null | undefined, shown: string): string {
+  if (!/\\p\b/i.test(sw ?? "")) return name.replace(/^.*[\\/]/, "");
+  if (/[\\/]/.test(name)) return name;
+  const dir = /^(.*[\\/])[^\\/]*$/.exec(shown);
+  return dir ? dir[1] + name : name;
+}
+
 const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 const DAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 

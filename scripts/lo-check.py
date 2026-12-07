@@ -133,6 +133,17 @@ def style_table(root) -> dict:
     return resolved
 
 
+MATH = "{http://www.w3.org/1998/Math/MathML}"
+
+
+def formula_of(math) -> str:
+    """A formula's StarMath annotation without look-only parts (sizes, ital, quotes, braces, spaces)."""
+    ann = next((a.text or "" for a in math.iter(MATH + "annotation")), "")
+    ann = re.sub(r"\bsize\s+\d+", "", ann)
+    ann = re.sub(r"\bital\b", "", ann)
+    return re.sub(r'[{}"\s]', "", ann)
+
+
 def text_of(el) -> str:
     """A paragraph's visible text, with the space/tab/break elements rendered."""
     out = []
@@ -150,6 +161,10 @@ def text_of(el) -> str:
                 out.append(" ")
             elif tag == Q["text"] + "note":
                 pass  # notes are compared on their own, not inside the host paragraph
+            elif tag == MATH + "math":
+                out.append(f"[formula: {formula_of(c)}]")
+            elif tag == Q["office"] + "binary-data":
+                pass  # a picture's bytes, not text
             else:
                 walk(c)
             if c.tail:

@@ -1,6 +1,6 @@
-import { readCfbStorage, writeCfb, type CfbStorage } from "./cfb";
+import { readCfb, readCfbStorage, writeCfb, type CfbStorage } from "./cfb";
 import { FC } from "./fib";
-import { docDop, docHeadingStyles, docListSource, type ListSource } from "./read";
+import { docDefaultLang, docDop, docHeadingStyles, docListSource, type ListSource } from "./read";
 import { B64, b64 } from "./templates";
 import type { Note, PageGeometry } from "../../core/types";
 import { blockBorders, imageSizePx, type BlockBorderSide } from "../../core/util";
@@ -10,8 +10,11 @@ import { frameBytes } from "./frames";
 import { buildFFData, newFFData, parseFFData } from "./formfield";
 import { EMPTY_TEXT, fieldOf, textOf } from "../../core/feature/form-fields";
 import { splitRaw } from "./shape-html";
-import { picfLink, setPicfLink } from "./picf";
+import { linkFlags, picfBlip, picfLink, setPicfLink } from "./picf";
 import { readShape } from "./shapes";
+import { equationStorage, mathmlToMtefModel, writeMtef, equationNative } from "./mtef-write";
+import { equationPreview } from "./eq-preview";
+import { zlibSync } from "fflate";
 import { defaultLevel, isStyledTree, nfcOf, treeLevels, type LevelSpec } from "../../core/liststyle";
 
 // A comment reduced to what the binary stores: an author name plus plain-text body.
@@ -54,7 +57,7 @@ interface Run {
   txbx?: Para[][]; // with shape: the stories of its text boxes (one, or a group's several)
   txids?: number[]; // those stories' ids in the written file ((index + 1) << 16)
   z?: number; // with shape: its place in the drawing order
-  float?: { bytes: Uint8Array; mime: string; xTw: number; yTw: number; wTw: number; hTw: number; fl: number }; // an anchored floating picture (0x08): FSPA rect and flags
+  float?: FloatPic; // an anchored floating picture (0x08): FSPA rect and flags
   formData?: Uint8Array; // a form field's data (NilPICFAndBinData), written to the Data stream
   rawPic?: Uint8Array; // a source picture's PICF, written to the Data stream as it was
   oleId?: number; // on an EMBED field separator: the ObjectPool storage id of its object
@@ -217,18 +220,53 @@ function imageRun(el: HTMLImageElement, f: Fmt): Run | null {
   return { ...mkRun("\x01", f), special: true, image: { bytes: dec.bytes, mime: dec.mime, wTwips: Math.round(w * 15), hTwips: Math.round(h * 15) } };
 }
 
+// A floating picture: its blip record and BSE type (none for a link with no stored copy), the
+// object (ObjectPool id) or file it stands for, and its FSPA rectangle and flags.
+interface FloatPic { blip: { rec: Uint8Array; bt: number } | null; ole?: number; link?: string; xTw: number; yTw: number; wTw: number; hTw: number; fl: number }
+
+// The picture a floating drawing shows: a PNG or JPEG as shown, else the blip read with it.
+function floatBlip(el: HTMLElement): { rec: Uint8Array; bt: number } | null {
+  const dec = decodeDataUrl(el.getAttribute("src") || "");
+  const kind = dec && dec.mime !== "image/gif" ? BLIP_KINDS[dec.mime] : undefined;
+  if (dec && kind) {
+    const rec = new Buf();
+    escherHeader(rec, kind.inst, 0, kind.type, 16 + 1 + dec.bytes.length);
+    rec.bytes(blipUid(dec.bytes)); rec.u8(0xff); rec.bytes(dec.bytes);
+    return { rec: rec.done(), bt: kind.bt };
+  }
+  const own = el.getAttribute("data-doc-blip"), pic = el.getAttribute("data-doc-pic");
+  const rec = own ? b64Bytes(own) : pic ? picfBlip(b64Bytes(pic)) : null;
+  const bt = rec && rec.length >= 8 ? BLIP_BT[new DataView(rec.buffer, rec.byteOffset).getUint16(2, true)] : undefined;
+  return rec && bt ? { rec, bt } : null;
+}
+
 // A wrapped or floating <img data-rdoc-wrap> becomes an anchored drawn-object run (0x08, special)
 // carrying the image and its FSPA rectangle and flags. A picture whose layout is as read keeps its
 // stored anchor (only its size follows); otherwise it is placed as the layout says: a free one at
 // its offset, a wrapped one at the top of its paragraph, across the column by its alignment.
+// An embedded object or a linked picture floats the same way, its shape naming the object or file.
 function floatRun(el: HTMLElement, f: Fmt): Run | null {
-  const dec = decodeDataUrl(el.getAttribute("src") || "");
-  if (!dec) return null;
-  const kind = BLIP_KINDS[dec.mime];
-  if (!kind || dec.mime === "image/gif") return null;
+  const blip = floatBlip(el);
+  const link = el.getAttribute("data-rdoc-link") ?? undefined;
+  if (!blip && link === undefined) return null;
+  const oleId = el.classList.contains("doc-ole") ? Number(el.getAttribute("data-doc-ole")) : NaN;
+  const ole = Number.isFinite(oleId) && writeCtx.ole(oleId) ? oleId : undefined;
+  if (ole !== undefined) writeCtx.used.add(ole);
+  // The object's EMBED field goes in its shape's text box story, around its preview.
+  let txbx: Para[][] | undefined;
+  if (ole !== undefined) {
+    const instr = el.getAttribute("data-doc-ole-instr") || "";
+    const pic = el.getAttribute("data-doc-pic");
+    const raw = pic ? b64Bytes(pic) : floatPicf(el);
+    const runs: Run[] = [{ ...mkRun("\x13", f), special: true, fldFlt: 58 }, mkRun(/^\s*EMBED\b/i.test(instr) ? instr : " EMBED ", f), { ...mkRun("\x14", f), special: true, oleId: ole }];
+    if (raw) runs.push({ ...mkRun("\x01", f), special: true, rawPic: raw });
+    runs.push({ ...mkRun("\x15", f), special: true });
+    txbx = [[{ align: 0, runs, istd: 0 }]];
+  }
   const tw = (v: string | null) => Math.round((parseFloat(v || "") || 0) * 15);
-  const [wPx, hPx] = imageSizePx(dec.bytes);
   const st = el.style;
+  const dec = decodeDataUrl(el.getAttribute("src") || "");
+  const [wPx, hPx] = dec ? imageSizePx(dec.bytes) : [0, 0];
   const wTw = tw(el.getAttribute("width")) || tw(st.width) || Math.round((wPx || 96) * 15);
   const hTw = tw(el.getAttribute("height")) || tw(st.height) || Math.round((hPx || 96) * 15);
   const wrap = el.getAttribute("data-rdoc-wrap") || "square";
@@ -254,7 +292,19 @@ function floatRun(el: HTMLElement, f: Fmt): Run | null {
     const wr = free ? 3 : wrap === "topbottom" ? 1 : wrap === "tight" ? 4 : 2;
     fl = (bx << 1) | (by << 3) | (wr << 5) | (wrap === "behind" ? 0x4000 : 0);
   }
-  return { ...mkRun("\x08", f), special: true, float: { bytes: dec.bytes, mime: dec.mime, xTw, yTw, wTw, hTw, fl } };
+  return { ...mkRun("\x08", f), special: true, float: { blip, ole, link, xTw, yTw, wTw, hTw, fl }, txbx };
+}
+
+/** A PICF for a picture read as a float and put in line: its blip, and the file it links to. */
+function floatPicf(el: HTMLElement): Uint8Array | null {
+  const own = el.getAttribute("data-doc-blip");
+  const rec = own ? b64Bytes(own) : null;
+  const bt = rec && rec.length >= 8 ? BLIP_BT[new DataView(rec.buffer, rec.byteOffset).getUint16(2, true)] : undefined;
+  const link = el.getAttribute("data-rdoc-link");
+  if (!(rec && bt) && link === null) return null;
+  const [w, h] = imgDims(el);
+  const raw = picfData(rec && bt ? { rec, bt } : null, Math.round((w || 96) * 15), Math.round((h || 96) * 15));
+  return link === null ? raw : setPicfLink(raw, link);
 }
 
 /** An image's size in px: its width / height attributes (what the resize handle sets), else its style. */
@@ -311,7 +361,7 @@ type HeadingStyle = { sizeHalf?: number; b?: boolean; i?: boolean };
 // listDefs: one nine-level list per list tree that needs its own (numbered or styled).
 // colW: the text column's width in px; storyDepth > 0 inside a story that holds no text boxes;
 // reorder: a shape was brought forward or sent back, so the drawing follows the shapes' z.
-const writeCtx: { ole: (id: number) => CfbStorage | null; used: Set<number>; headings: Map<number, HeadingStyle>; listDefs: ListDef[]; colW: number; storyDepth: number; reorder: boolean } = { ole: () => null, used: new Set(), headings: new Map(), listDefs: [], colW: 624, storyDepth: 0, reorder: false };
+const writeCtx: { ole: (id: number) => CfbStorage | null; used: Set<number>; eqs: Map<number, CfbStorage>; poolIds: Set<number>; headings: Map<number, HeadingStyle>; listDefs: ListDef[]; colW: number; storyDepth: number; reorder: boolean } = { ole: () => null, used: new Set(), eqs: new Map(), poolIds: new Set(), headings: new Map(), listDefs: [], colW: 624, storyDepth: 0, reorder: false };
 
 // A shape of the editor's (a carried .doc shape, or a new one): its anchor run, its text box
 // story with it. Untouched, it keeps its source bytes; edited or new, its records are rebuilt.
@@ -415,10 +465,9 @@ function collectRuns(node: Node, f: Fmt, runs: Run[]): void {
       if (el.classList.contains("doc-numlabel")) continue; // a heading's shown number comes from its list
       if (el.classList.contains("docx-eq-raw")) continue; // an unrecoverable imported equation: drop the marker
       if (el.classList.contains("docx-eq")) {
-        // We can't synthesise an equation OLE object; degrade to the math's text content.
+        // A new equation: a new Equation 3.0 object.
         const math = el.querySelector("math");
-        const t = (math ?? el).textContent ?? "";
-        if (t) runs.push(mkRun(t, f));
+        if (math) runs.push(...equationRuns(math, newPoolId(), " EMBED Equation.3  ", f));
         continue;
       }
       if (el.classList.contains("docx-comment")) {
@@ -435,15 +484,23 @@ function collectRuns(node: Node, f: Fmt, runs: Run[]): void {
         // An embedded object: the EMBED field again around its preview, its storage copied over.
         const id = Number(el.getAttribute("data-doc-ole"));
         const instr = el.getAttribute("data-doc-ole-instr") || "";
-        let raw = rawAttr ? b64Bytes(rawAttr) : null;
+        // Wrapped or floating: an anchored drawing whose shape names the object.
+        if (tag === "img" && el.getAttribute("data-rdoc-wrap")) {
+          const fr = floatRun(el as HTMLElement, f);
+          if (fr) runs.push(fr);
+          continue;
+        }
+        let raw = rawAttr ? b64Bytes(rawAttr) : floatPicf(el as HTMLElement);
         // Resized: its preview's PICF scaled, the object data untouched.
         const [ow, oh] = tag === "img" ? imgDims(el as HTMLElement) : [0, 0];
         if (raw && ow && oh && `${Math.round(ow)},${Math.round(oh)}` !== el.getAttribute("data-doc-size")) raw = scalePicf(raw, ow, oh);
         if (el.hasAttribute("data-doc-ole-eq")) {
-          // An equation re-edited in the editor (it now has LaTeX) or removed no longer matches its object.
+          // An equation removed from its object: the object goes too.
           const eq = el.querySelector(".docx-eq");
           if (!eq) continue;
-          if (eq.hasAttribute("data-latex")) { const t = (eq.querySelector("math") ?? eq).textContent ?? ""; if (t) runs.push(mkRun(t, f)); continue; }
+          // Re-edited: the same object with its Equation Native stream and preview written again.
+          const math = eq.querySelector("math");
+          if (eq.hasAttribute("data-latex") && math) { runs.push(...equationRuns(math, id, /^\s*EMBED\b/i.test(instr) ? instr : " EMBED Equation.3  ", f)); continue; }
         }
         if (writeCtx.ole(id) && /^\s*EMBED\b/i.test(instr)) {
           writeCtx.used.add(id);
@@ -460,6 +517,11 @@ function collectRuns(node: Node, f: Fmt, runs: Run[]): void {
         const fr = floatRun(el as HTMLElement, f);
         if (fr) runs.push(fr);
         continue;
+      }
+      // A floating picture read back as linked, or with a picture only its blip keeps, put in line.
+      if (tag === "img" && !rawAttr && (el.hasAttribute("data-doc-blip") || el.hasAttribute("data-rdoc-link"))) {
+        const raw = floatPicf(el as HTMLElement);
+        if (raw) { runs.push({ ...mkRun("\x01", f), special: true, rawPic: raw }); continue; }
       }
       // A source picture left as it was (a placeholder, or an <img> nobody resized): its PICF as read.
       const [iw, ih] = tag === "img" ? imgDims(el as HTMLElement) : [0, 0];
@@ -1414,11 +1476,12 @@ const TEMPLATE_CSTD = (() => { const t = b64(B64.STSH); return new DataView(t.bu
 
 // Rebuild the stylesheet, filling the template's empty istd 1..6 slots with Heading 1..6, then
 // one list style per list a source paragraph style carried (istd from TEMPLATE_CSTD up).
-function buildStshWithHeadings(lists: StyleLists = { headings: new Map(), extra: [] }): Uint8Array {
+function buildStshWithHeadings(lists: StyleLists = { headings: new Map(), extra: [] }, lang?: number): Uint8Array {
   const tpl = b64(B64.STSH);
   const dv = new DataView(tpl.buffer, tpl.byteOffset, tpl.byteLength);
   const cbStshi = dv.getUint16(0, true);
   const cstd = dv.getUint16(2, true); // STSHI.cstd
+  const cbBase = dv.getUint16(4, true); // STSHI.cbSTDBaseInFile
   const stds: (Uint8Array | null)[] = [];
   let i = 2 + cbStshi;
   for (let istd = 0; istd < cstd; istd++) {
@@ -1430,6 +1493,7 @@ function buildStshWithHeadings(lists: StyleLists = { headings: new Map(), extra:
       i += cbStd;
     }
   }
+  if (lang && stds[0]) stds[0] = withStyleLang(stds[0], cbBase, lang);
   for (let n = 1; n <= 9; n++) if (n <= 6 || lists.headings.has(n)) stds[n] = buildHeadingStd(n, lists.headings.get(n), lists.src?.get(n));
   lists.extra.forEach((l, k) => stds.push(buildParaStd(0x0ffe, cstd + k, `List Style ${k + 1}`, listPapx(l), new Uint8Array(0))));
   const out = new Buf();
@@ -1444,6 +1508,36 @@ function buildStshWithHeadings(lists: StyleLists = { headings: new Map(), extra:
     }
   }
   return out.done();
+}
+
+// A paragraph style with its Western language set to lid: the language sprms of its UpxChpx
+// rewritten, or sprmCRgLid0_80 and sprmCRgLid0 appended when it has none.
+function withStyleLang(std: Uint8Array, cbBase: number, lid: number): Uint8Array {
+  const out = std.slice();
+  const dv = new DataView(out.buffer);
+  let p = cbBase;
+  p += 2 + dv.getUint16(p, true) * 2 + 2; // style name: cch, UTF-16 units, null terminator
+  if (p % 2) p++;
+  const cbPapx = dv.getUint16(p, true);
+  p += 2 + cbPapx + (cbPapx % 2);
+  if (p + 2 > out.length) return std;
+  const cbChpx = dv.getUint16(p, true), start = p + 2, end = start + cbChpx;
+  if (end > out.length) return std;
+  let found = false;
+  for (let i = start; i + 2 <= end;) {
+    const op = dv.getUint16(i, true), spra = (op >> 13) & 7;
+    const len = spra === 6 ? out[i + 2]! + 1 : [1, 1, 2, 4, 2, 2, 0, 3][spra]!;
+    if ((op === 0x486d || op === 0x4873) && i + 4 <= end) { dv.setUint16(i + 2, lid, true); found = true; }
+    i += 2 + len;
+  }
+  if (found) return out;
+  const add = new Uint8Array([0x6d, 0x48, lid & 0xff, lid >> 8, 0x73, 0x48, lid & 0xff, lid >> 8]);
+  const grown = new Uint8Array(out.length + add.length);
+  grown.set(out.subarray(0, end));
+  grown.set(add, end);
+  grown.set(out.subarray(end), end + add.length);
+  new DataView(grown.buffer).setUint16(p, cbChpx + add.length, true);
+  return grown;
 }
 
 // Build a section-properties exception (SEPX): cb + grpprl of section sprms, from
@@ -1565,43 +1659,93 @@ function escherHeader(b: Buf, inst: number, ver: number, type: number, len: numb
   b.u32(len);
 }
 
+// An ObjectPool storage id no other object of the file uses.
+function newPoolId(): number {
+  let id = 1000001;
+  while (writeCtx.poolIds.has(id)) id++;
+  writeCtx.poolIds.add(id);
+  return id;
+}
+
+// An equation as an EMBED field around its preview, its Equation 3.0 object (re)built from the MathML.
+function equationRuns(math: Element, id: number, instr: string, f: Fmt): Run[] {
+  const model = mathmlToMtefModel(math);
+  writeCtx.eqs.set(id, equationStorage(id, equationNative(writeMtef(model)), writeCtx.ole(id)));
+  writeCtx.used.add(id);
+  const pv = equationPreview(model);
+  return [
+    { ...mkRun("\x13", f), special: true, fldFlt: 58 },
+    mkRun(instr, f),
+    { ...mkRun("\x14", f), special: true, oleId: id },
+    { ...mkRun("\x01", f), special: true, rawPic: metafilePictureData(pv.emf, pv.wTw, pv.hTw) },
+    { ...mkRun("\x15", f), special: true },
+  ];
+}
+
+// An EMF picture's Data-stream blob: the metafile blip header (sizes, deflate), then the drawing.
+function metafilePictureData(emf: Uint8Array, wTwips: number, hTwips: number): Uint8Array {
+  const z = zlibSync(emf);
+  const head = new Uint8Array(34);
+  const dv = new DataView(head.buffer);
+  dv.setUint32(0, emf.length, true); // cbSize
+  dv.setInt32(12, wTwips, true); dv.setInt32(16, hTwips, true); // rcBounds
+  dv.setInt32(20, wTwips * 635, true); dv.setInt32(24, hTwips * 635, true); // ptSize in EMUs
+  dv.setUint32(28, z.length, true); // cbSave
+  head[32] = 0; // deflate
+  head[33] = 0xfe; // no filter
+  const payload = new Uint8Array(34 + z.length);
+  payload.set(head);
+  payload.set(z, 34);
+  return buildPictureData(emf, { bt: 2, type: 0xf01a, inst: 0x3d4 }, wTwips, hTwips, payload);
+}
+
 // Build one inline picture's Data-stream blob: a PICF header, an OfficeArt shape container that
 // references blip #1, and a self-contained BSE holding the image. Mirrors the layout Word and
 // LibreOffice emit (validated by reading it back), so no global drawing group is needed.
-function buildPictureData(bytes: Uint8Array, blip: { bt: number; type: number; inst: number }, wTwips: number, hTwips: number): Uint8Array {
-  const uid = new Uint8Array(16); // a 16-byte blip id; Word uses an MD5 but only for dedup
-  for (let i = 0; i < 16; i++) uid[i] = (bytes[(i * 37) % bytes.length] ?? i) & 0xff;
-
+function buildPictureData(bytes: Uint8Array, blip: { bt: number; type: number; inst: number }, wTwips: number, hTwips: number, metafile?: Uint8Array): Uint8Array {
   // Blip record: header + rgbUid(16) + bTag(1) + the image bytes.
   const blipData = new Buf();
-  escherHeader(blipData, blip.inst, 0, blip.type, 16 + 1 + bytes.length);
-  blipData.bytes(uid);
-  blipData.u8(0xff); // bTag
-  blipData.bytes(bytes);
-  const blipRec = blipData.done();
+  if (metafile) {
+    // A metafile blip: uid, then its header and (compressed) data; no tag byte.
+    escherHeader(blipData, blip.inst, 0, blip.type, 16 + metafile.length);
+    blipData.bytes(blipUid(bytes));
+    blipData.bytes(metafile);
+  } else {
+    escherHeader(blipData, blip.inst, 0, blip.type, 16 + 1 + bytes.length);
+    blipData.bytes(blipUid(bytes));
+    blipData.u8(0xff); // bTag
+    blipData.bytes(bytes);
+  }
+  return picfData({ rec: blipData.done(), bt: blip.bt, mac: metafile ? 4 : blip.bt }, wTwips, hTwips);
+}
 
+// The same blob around a ready blip record (or none: a linked picture with no stored copy).
+function picfData(blip: { rec: Uint8Array; bt: number; mac?: number } | null, wTwips: number, hTwips: number): Uint8Array {
+  const blipRec = blip?.rec ?? new Uint8Array(0);
   // BSE (blip store entry): 36-byte record data then the blip record.
   const bse = new Buf();
-  escherHeader(bse, blip.bt, 2, 0xf007, 36 + blipRec.length);
-  bse.u8(blip.bt); // btWin32
-  bse.u8(blip.bt); // btMacOS
-  bse.bytes(uid); // rgbUid
-  bse.u16(0xff); // tag
-  bse.u32(blipRec.length); // size of the blip
-  bse.u32(1); // cRef
-  bse.u32(0); // foDelay
-  bse.u8(0); // usage
-  bse.u8(0); // cbName
-  bse.u16(0); // unused
-  bse.bytes(blipRec);
+  if (blip) {
+    escherHeader(bse, blip.bt, 2, 0xf007, 36 + blipRec.length);
+    bse.u8(blip.bt); // btWin32
+    bse.u8(blip.mac ?? blip.bt); // btMacOS (PICT for a metafile)
+    bse.bytes(blipRec.slice(8, 24)); // rgbUid
+    bse.u16(0xff); // tag
+    bse.u32(blipRec.length); // size of the blip
+    bse.u32(1); // cRef
+    bse.u32(0); // foDelay
+    bse.u8(0); // usage
+    bse.u8(0); // cbName
+    bse.u16(0); // unused
+    bse.bytes(blipRec);
+  }
   const bseRec = bse.done();
 
   // Shape container: Sp (picture frame) + OPT (pib -> blip #1 + fill defaults) + ClientAnchor.
   const opt = new Buf();
-  escherHeader(opt, 11, 3, 0xf00b, 66);
+  escherHeader(opt, blip ? 11 : 10, 3, 0xf00b, blip ? 66 : 60);
   const prop = (id: number, val: number) => { opt.u16(id); opt.u32(val >>> 0); };
   prop(0x0081, 0); prop(0x0082, 0); prop(0x0083, 0); prop(0x0084, 0);
-  prop(0x4104, 1); // pib | fBid: blip is BSE #1
+  if (blip) prop(0x4104, 1); // pib | fBid: blip is BSE #1
   prop(0x0106, 0); prop(0x013f, 0);
   prop(0x0181, 0x00ffffff); prop(0x0183, 0); prop(0x01bf, 0x00100010); prop(0x01ff, 0x00080000);
   const optRec = opt.done();
@@ -1775,15 +1919,22 @@ function escherRec(inst: number, ver: number, type: number, inner: Uint8Array): 
 
 // A shape's property table (FOPT): the pib property (0x4104) selects blip #pib; the rest are the
 // fill/line defaults Word writes for a picture frame.
-function buildFopt(pib: number, behind = false): Uint8Array {
+function buildFopt(pib: number, behind = false, more: { ole?: number; link?: string } = {}): Uint8Array {
+  const props: [number, number, Uint8Array?][] = [[0x0081, 0], [0x0082, 0], [0x0083, 0], [0x0084, 0], [0x013f, 0], [0x0181, 0x00ffffff], [0x0183, 0], [0x01bf, 0x00100010], [0x01ff, 0x00080000]];
+  if (pib) props.push([0x4104, pib]); // pib | fBid: blip index (1-based)
+  if (more.link !== undefined) {
+    // pibName (UTF-16, NUL-ended) and pibFlags: the file the picture is linked to
+    const name = new Uint8Array((more.link.length + 1) * 2);
+    for (let i = 0; i < more.link.length; i++) { const c = more.link.charCodeAt(i); name[i * 2] = c & 0xff; name[i * 2 + 1] = c >> 8; }
+    props.push([0xc105, name.length, name], [0x0106, linkFlags(more.link, !!pib)]);
+  } else props.push([0x0106, 0]);
+  if (more.ole !== undefined) props.push([0x010b, more.ole]); // pictureId: the object's ObjectPool storage
+  if (behind) props.push([0x03bf, 0x00200020]); // fBehindDocument, with its fUse bit
+  props.sort((a, b) => (a[0] & 0x3fff) - (b[0] & 0x3fff));
   const b = new Buf();
-  const prop = (id: number, val: number) => { b.u16(id); b.u32(val >>> 0); };
-  prop(0x0081, 0); prop(0x0082, 0); prop(0x0083, 0); prop(0x0084, 0);
-  prop(0x4104, pib); // pib | fBid: blip index (1-based)
-  prop(0x0106, 0); prop(0x013f, 0);
-  prop(0x0181, 0x00ffffff); prop(0x0183, 0); prop(0x01bf, 0x00100010); prop(0x01ff, 0x00080000);
-  if (behind) prop(0x03bf, 0x00200020); // fBehindDocument, with its fUse bit
-  return escherRec(behind ? 12 : 11, 3, 0xf00b, b.done());
+  for (const [id, val] of props) { b.u16(id); b.u32(val >>> 0); }
+  for (const [, , data] of props) if (data) b.bytes(data);
+  return escherRec(props.length, 3, 0xf00b, b.done());
 }
 
 // Build the three structures a set of floats needs: the FSPA table (plcfspaMom), the OfficeArt
@@ -1801,13 +1952,6 @@ function buildFloats(anchors: FloatAnchor[], ccpText: number, delayBase: number,
     blips.push({ bt, uid: recBytes.slice(8, 24), blipRecLen: recBytes.length, foDelay });
     return blips.length;
   };
-  const floatBlip = (f: NonNullable<FloatAnchor["float"]>): number => {
-    const kind = BLIP_KINDS[f.mime]!;
-    const rec = new Buf();
-    escherHeader(rec, kind.inst, 0, kind.type, 16 + 1 + f.bytes.length);
-    rec.bytes(blipUid(f.bytes)); rec.u8(0xff); rec.bytes(f.bytes);
-    return addBlip(rec.done(), kind.bt);
-  };
 
   // One drawing per document part: the main text (dgid 1, spids from 1024) and the headers
   // (dgid 2, spids from 2048). Each takes a patriarch, then its shapes.
@@ -1817,7 +1961,7 @@ function buildFloats(anchors: FloatAnchor[], ccpText: number, delayBase: number,
     let nextSpid = base + 1;
     const shapes = list.map((a) => {
       const spid = nextSpid;
-      if (a.float) { nextSpid++; return { spid, pib: floatBlip(a.float), behind: (a.float.fl & 0x4000) !== 0, body: null as Uint8Array | null }; }
+      if (a.float) { for (const t of a.txids ?? []) txidSpid.set(t, spid); nextSpid++; return { spid, pib: a.float.blip ? addBlip(a.float.blip.rec, a.float.blip.bt) : 0, behind: (a.float.fl & 0x4000) !== 0, float: a.float, body: null as Uint8Array | null }; }
       const cLen = 8 + new DataView(a.shape!.buffer, a.shape!.byteOffset + 26 + 4, 4).getUint32(0, true);
       const body = a.shape!.slice(26, 26 + cLen);
       const carried = blipRecords(a.shape!.subarray(26 + cLen));
@@ -1853,8 +1997,9 @@ function buildFloats(anchors: FloatAnchor[], ccpText: number, delayBase: number,
     order.forEach((sh) => {
       if (sh.body) { spgr.bytes(sh.body); return; }
       const sp = new Buf();
-      sp.bytes(escherRec(0x4b, 2, 0xf00a, (() => { const g = new Buf(); g.u32(sh.spid); g.u32(0xa00); return g.done(); })())); // FSP: picture frame, fHaveSpt | fHaveAnchor
-      sp.bytes(buildFopt(sh.pib, "behind" in sh && !!sh.behind));
+      const fl = "float" in sh ? sh.float : undefined;
+      sp.bytes(escherRec(0x4b, 2, 0xf00a, (() => { const g = new Buf(); g.u32(sh.spid); g.u32(fl?.ole !== undefined ? 0xa10 : 0xa00); return g.done(); })())); // FSP: picture frame, fHaveSpt | fHaveAnchor (| fOleShape)
+      sp.bytes(buildFopt(sh.pib, "behind" in sh && !!sh.behind, { ole: fl?.ole, link: fl?.link }));
       sp.bytes(escherRec(0, 0, 0xf010, (() => { const g = new Buf(); g.u32(0x80000000); return g.done(); })())); // ClientAnchor
       spgr.bytes(escherRec(0, 0xf, 0xf004, sp.done()));
     });
@@ -1932,6 +2077,9 @@ export function htmlToDoc(bodyHtml: string, page?: PageGeometry, notes?: Note[],
     return cache.get(id)!;
   };
   writeCtx.used = new Set();
+  writeCtx.eqs = new Map();
+  writeCtx.poolIds = new Set();
+  if (src) { try { for (const c of readCfbStorage(src, ["ObjectPool"])?.children ?? []) writeCtx.poolIds.add(Number(c.name.slice(1))); } catch { /* no pool */ } }
   writeCtx.headings = src ? docHeadingStyles(src) : new Map();
   writeCtx.colW = page ? page.widthPx - page.margin.left - page.margin.right : 624;
   writeCtx.storyDepth = 0;
@@ -1943,6 +2091,8 @@ export function htmlToDoc(bodyHtml: string, page?: PageGeometry, notes?: Note[],
     writeCtx.reorder = false;
     writeCtx.ole = () => null;
     writeCtx.used = new Set();
+    writeCtx.eqs = new Map();
+    writeCtx.poolIds = new Set();
     writeCtx.headings = new Map();
     writeCtx.listDefs = [];
   }
@@ -2097,7 +2247,7 @@ function writeDoc(bodyHtml: string, page?: PageGeometry, notes?: Note[], comment
       if (r.cmtRange) cmtRangeCps.push({ id: r.cmtRange.id, end: r.cmtRange.end, cp: startCp });
       if (r.text === "\x13" || r.text === "\x14" || r.text === "\x15")
         fieldChars.push({ cp: startCp, ch: r.text.charCodeAt(0), flt: r.text === "\x13" ? (r.fldFlt ?? 0) : r.text === "\x14" ? 0xff : 0x80 });
-      if (r.float) floatAnchors.push({ cp: startCp, float: r.float });
+      if (r.float) floatAnchors.push({ cp: startCp, float: r.float, txids: r.txids });
       if (r.shape) floatAnchors.push({ cp: startCp, shape: r.shape, txids: r.txids, z: r.z });
       for (const ch of r.text) chars.push(ch.codePointAt(0)!);
       charRuns.push({ fcStart: fcAt(startCp), fcEnd: fcAt(chars.length), grpprl: chpxGrpprl(r, fontTable.ftc, rmIbst) });
@@ -2211,7 +2361,7 @@ function writeDoc(bodyHtml: string, page?: PageGeometry, notes?: Note[], comment
   if (floats) wd.set(floats.delay, delayBase);
 
   // 3. 1Table = STSH + PlcfSed + PlcfBteChpx + PlcfBtePapx + Clx + Sttbfffn.
-  const stsh = buildStshWithHeadings(styleLists);
+  const stsh = buildStshWithHeadings(styleLists, opts.source ? docDefaultLang(opts.source) : undefined);
   const sttb = fontTable.bytes;
   const tbl = new Buf();
   const fcStshf = 0;
@@ -2548,14 +2698,25 @@ function writeDoc(bodyHtml: string, page?: PageGeometry, notes?: Note[], comment
     { name: "WordDocument", data: wd },
     { name: "1Table", data: table },
     ...(dataBuf.length ? [{ name: "Data", data: dataBuf.done() }] : []),
-    { name: "SummaryInformation", data: b64(B64.SUMMARY) },
-    { name: "DocumentSummaryInformation", data: b64(B64.DOCSUMMARY) },
+    { name: "\x05SummaryInformation", data: propertySet(opts.source, "\x05SummaryInformation") ?? b64(B64.SUMMARY) },
+    { name: "\x05DocumentSummaryInformation", data: propertySet(opts.source, "\x05DocumentSummaryInformation") ?? b64(B64.DOCSUMMARY) },
   ], objectPool());
+}
+
+// The source's own property set stream (title, author, dates, editing time), kept as stored.
+function propertySet(src: Uint8Array | undefined, name: string): Uint8Array | undefined {
+  if (!src) return undefined;
+  try {
+    const d = readCfb(src).get(name);
+    return d && d.length >= 48 && d[0] === 0xfe && d[1] === 0xff ? d : undefined; // PropertySetStream byte order mark
+  } catch {
+    return undefined;
+  }
 }
 
 // The ObjectPool storage holding the embedded objects the written body still references.
 function objectPool(): CfbStorage[] {
-  const kids = [...writeCtx.used].map((id) => writeCtx.ole(id)).filter((s): s is CfbStorage => !!s);
+  const kids = [...writeCtx.used].map((id) => writeCtx.eqs.get(id) ?? writeCtx.ole(id)).filter((s): s is CfbStorage => !!s);
   return kids.length ? [{ name: "ObjectPool", children: kids }] : [];
 }
 

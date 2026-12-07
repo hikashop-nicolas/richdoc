@@ -11,6 +11,7 @@ import { odtToParts } from "./read";
 import { loadOdtEmbeddedFonts } from "./fonts";
 import { htmlToOdtAsync } from "./write";
 import { odtShapeHooks } from "./shape-hooks";
+import { odtChartHooks } from "./chart-hooks";
 
 // Public surface (also consumed by the tests).
 export { odtToHtml, odtToParts } from "./read";
@@ -89,6 +90,7 @@ export function createOdtAdapter(bytes: Uint8Array, preunzipped?: Record<string,
       return { start: cmark(), end: cmark(), ref };
     },
     shapes: odtShapeHooks(() => (unzipped ??= preunzipped ?? unzipSync(original))),
+    charts: odtChartHooks(() => (unzipped ??= preunzipped ?? unzipSync(original))),
     capabilities: {
       shapes: true,
       formFields: ["checkbox", "dropdown", "combo", "text", "date"],
