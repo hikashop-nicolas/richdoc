@@ -161,13 +161,18 @@ function buildOdtTabStops(doc: Document, stops: { pos: number; val?: string; lea
     breakAfter / masterPage fields carry a section break (a new page, optionally with a
     different page master) so editing a paragraph does not drop it. */
 // Modeled style:paragraph-properties attributes (rebuilt from the DOM on save).
-const MODELED_PP_W = ["fo:text-align", "fo:margin-left", "fo:line-height", "fo:margin-top", "fo:margin-bottom", "fo:break-before", "fo:break-after", "fo:background-color", "fo:border", "fo:border-top", "fo:border-right", "fo:border-bottom", "fo:border-left"];
+const MODELED_PP_W = ["fo:text-align", "fo:margin-left", "fo:line-height", "fo:margin-top", "fo:margin-bottom", "fo:break-before", "fo:break-after", "fo:background-color", "fo:border", "fo:border-top", "fo:border-right", "fo:border-bottom", "fo:border-left", "fo:text-indent", "fo:margin-right"];
 
-function paraStyleFor(doc: Document, auto: Element, created: Map<string, string>, p: { align?: string; indentPx?: number; lineHeight?: number; spaceBeforePx?: number; spaceAfterPx?: number; parent?: string; breakBefore?: string; breakAfter?: string; masterPage?: string; tabStops?: { pos: number; val?: string; leader?: string }[]; shading?: string; borders?: BlockBorderSide[]; stashXml?: string | null }): string | null {
+function paraStyleFor(doc: Document, auto: Element, created: Map<string, string>, p: { align?: string; indentPx?: number; lineHeight?: number; lineExactPx?: number; textIndentPx?: number; rightPx?: number; rtl?: boolean; spaceBeforePx?: number; spaceAfterPx?: number; parent?: string; breakBefore?: string; breakAfter?: string; masterPage?: string; tabStops?: { pos: number; val?: string; leader?: string }[]; shading?: string; borders?: BlockBorderSide[]; stashXml?: string | null }): string | null {
   const a = p.align ? ODF_ALIGN[p.align] : undefined;
-  const align = a && a !== "left" ? a : undefined;
+  // Right to left, start is the right edge: left is written as such, and so is right.
+  const rtl = !!p.rtl;
+  const align = a && (a !== "left" || rtl) ? a : undefined;
   const indentPx = p.indentPx && p.indentPx > 0 ? Math.round(p.indentPx) : undefined;
   const lineHeight = p.lineHeight && p.lineHeight > 0 ? p.lineHeight : undefined;
+  const lineExact = p.lineExactPx && p.lineExactPx > 0 ? Math.round(p.lineExactPx * 10) / 10 : undefined;
+  const textIndent = p.textIndentPx ? Math.round(p.textIndentPx) : undefined;
+  const right = p.rightPx && p.rightPx > 0 ? Math.round(p.rightPx) : undefined;
   const before = p.spaceBeforePx; // may be 0 (explicit "no space"); undefined = not set
   const after = p.spaceAfterPx;
   const { breakBefore, breakAfter, masterPage, stashXml } = p;
@@ -175,8 +180,8 @@ function paraStyleFor(doc: Document, auto: Element, created: Map<string, string>
   const shading = p.shading || undefined; // 6-hex (no #) paragraph shading
   const borders = p.borders && p.borders.length ? p.borders : undefined;
   // With no direct formatting and no section break / tabs / stash, reference the named style.
-  if (!align && !indentPx && !lineHeight && before === undefined && after === undefined && !breakBefore && !breakAfter && !masterPage && !tabStops && !shading && !borders && !stashXml) return null;
-  const key = `p_${align ?? ""}_${indentPx ?? ""}_${lineHeight ?? ""}_${before ?? ""}_${after ?? ""}_${p.parent ?? ""}_${breakBefore ?? ""}_${breakAfter ?? ""}_${masterPage ?? ""}_${tabStops ? JSON.stringify(tabStops) : ""}_${shading ?? ""}_${borders ? borders.map((b) => `${b.side}${b.px}${b.style}${b.hex}`).join(",") : ""}_${stashXml ?? ""}`;
+  if (!align && !indentPx && !lineHeight && !lineExact && !textIndent && !right && !rtl && before === undefined && after === undefined && !breakBefore && !breakAfter && !masterPage && !tabStops && !shading && !borders && !stashXml) return null;
+  const key = `p_${align ?? ""}_${indentPx ?? ""}_${lineHeight ?? ""}_${lineExact ?? ""}_${textIndent ?? ""}_${right ?? ""}_${rtl ? "r" : ""}_${before ?? ""}_${after ?? ""}_${p.parent ?? ""}_${breakBefore ?? ""}_${breakAfter ?? ""}_${masterPage ?? ""}_${tabStops ? JSON.stringify(tabStops) : ""}_${shading ?? ""}_${borders ? borders.map((b) => `${b.side}${b.px}${b.style}${b.hex}`).join(",") : ""}_${stashXml ?? ""}`;
   const existing = created.get(key);
   if (existing) return existing;
   const name = `OT_p${created.size}`;
@@ -206,9 +211,15 @@ function paraStyleFor(doc: Document, auto: Element, created: Map<string, string>
     pp = doc.createElementNS(NS.style, "style:paragraph-properties");
     st.insertBefore(pp, st.firstChild);
   }
-  if (align) pp.setAttributeNS(NS.fo, "fo:text-align", align === "right" ? "end" : align === "center" ? "center" : "justify");
+  if (align) pp.setAttributeNS(NS.fo, "fo:text-align", rtl && (align === "left" || align === "right") ? align : align === "right" ? "end" : align === "center" ? "center" : "justify");
+  if (rtl) pp.setAttributeNS(NS.style, "style:writing-mode", "rl-tb");
+  else if (/^rl/.test(pp.getAttribute("style:writing-mode") ?? "")) pp.removeAttribute("style:writing-mode");
   if (indentPx) pp.setAttributeNS(NS.fo, "fo:margin-left", `${Math.round((indentPx / (96 / 2.54)) * 1000) / 1000}cm`);
+  if (right) pp.setAttributeNS(NS.fo, "fo:margin-right", pxToCm(right));
+  if (textIndent) pp.setAttributeNS(NS.fo, "fo:text-indent", textIndent < 0 ? `-${pxToCm(-textIndent)}` : pxToCm(textIndent));
+  if (lineHeight || lineExact) for (const k of ["line-height-at-least", "line-spacing"]) pp.removeAttributeNS(NS.style, k);
   if (lineHeight) pp.setAttributeNS(NS.fo, "fo:line-height", `${Math.round(lineHeight * 100)}%`);
+  else if (lineExact) pp.setAttributeNS(NS.fo, "fo:line-height", pxToCm(lineExact));
   if (before !== undefined) pp.setAttributeNS(NS.fo, "fo:margin-top", pxToCm(before));
   if (after !== undefined) pp.setAttributeNS(NS.fo, "fo:margin-bottom", pxToCm(after));
   if (breakBefore) pp.setAttributeNS(NS.fo, "fo:break-before", breakBefore);
@@ -1676,7 +1687,12 @@ function blockToOdf(node: Node, ctx: OdfCtx): Element | null {
     const name = paraStyleFor(ctx.doc, ctx.auto, ctx.created, {
       align: el.style.textAlign || undefined,
       indentPx: parseFloat(el.style.marginLeft) || undefined,
-      lineHeight: parseFloat(el.style.lineHeight) || undefined,
+      // A line height in px is exact; max()/calc() are at-least/leading, kept by the stash.
+      lineHeight: /^[\d.]+$/.test(el.style.lineHeight) ? parseFloat(el.style.lineHeight) : undefined,
+      lineExactPx: /^[\d.]+px$/.test(el.style.lineHeight) ? parseFloat(el.style.lineHeight) : undefined,
+      textIndentPx: parseFloat(el.style.textIndent) || undefined,
+      rightPx: parseFloat(el.style.marginRight) || undefined,
+      rtl: el.style.direction === "rtl",
       spaceBeforePx: el.style.marginTop !== "" ? parseFloat(el.style.marginTop) || 0 : undefined,
       spaceAfterPx: el.style.marginBottom !== "" ? parseFloat(el.style.marginBottom) || 0 : undefined,
       parent: base,
@@ -2013,7 +2029,9 @@ function addOdtStyles(files: Record<string, Uint8Array>, styles: NewStyle[]): vo
         if (c["margin-left"]) pp.setAttributeNS(NS.fo, "fo:margin-left", pxToCm(parseFloat(c["margin-left"])));
         if (c["margin-top"]) pp.setAttributeNS(NS.fo, "fo:margin-top", pxToCm(parseFloat(c["margin-top"])));
         if (c["margin-bottom"]) pp.setAttributeNS(NS.fo, "fo:margin-bottom", pxToCm(parseFloat(c["margin-bottom"])));
-        if (c["line-height"]) pp.setAttributeNS(NS.fo, "fo:line-height", `${Math.round(parseFloat(c["line-height"]) * 100)}%`);
+        const lh = c["line-height"] ?? "";
+        if (/^[\d.]+$/.test(lh)) pp.setAttributeNS(NS.fo, "fo:line-height", `${Math.round(parseFloat(lh) * 100)}%`);
+        else if (/^[\d.]+px$/.test(lh)) pp.setAttributeNS(NS.fo, "fo:line-height", pxToCm(parseFloat(lh)));
         if (c["background-color"]) pp.setAttributeNS(NS.fo, "fo:background-color", c["background-color"]);
         for (const { side, b } of pBorders) pp.setAttributeNS(NS.fo, `fo:border-${side}`, `${pxToCm(b!.px)} ${b!.style} #${b!.hex.toLowerCase()}`);
         // Tab stops as part of the style: re-derive style:tab-stops from the css JSON.

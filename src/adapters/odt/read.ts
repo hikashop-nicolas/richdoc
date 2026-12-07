@@ -37,6 +37,37 @@ function lenToPx(v: string | null | undefined): number | undefined {
   const m = /^([\d.]+)(cm|mm|in|pt|px)$/.exec(v.trim());
   return m ? parseFloat(m[1]!) * PX_PER[m[2] as keyof typeof PX_PER] : undefined;
 }
+/** A signed ODF length (a first-line indent may be negative) to CSS px. */
+const signedPx = (v: string | null | undefined): number | undefined => {
+  const t = (v ?? "").trim();
+  const px = lenToPx(t.replace(/^-/, ""));
+  return px === undefined ? undefined : t.startsWith("-") ? -px : px;
+};
+
+/** Paragraph properties beyond the basic model, as CSS: first-line indent, right indent, exact /
+    at-least / leading line spacing and direction (start/end alignment follows the direction). */
+function paraExtraCss(pp: Element | undefined | null): { css: string[]; align?: string; rtl?: boolean } {
+  const css: string[] = [];
+  if (!pp) return { css };
+  const wm = pp.getAttribute("style:writing-mode") ?? "";
+  const rtl = wm.startsWith("rl") ? true : undefined;
+  if (rtl) css.push("direction:rtl");
+  const ti = signedPx(pp.getAttribute("fo:text-indent"));
+  if (ti) css.push(`text-indent:${Math.round(ti)}px`);
+  const mr = lenToPx(pp.getAttribute("fo:margin-right"));
+  if (mr && mr > 0) css.push(`margin-right:${Math.round(mr)}px`);
+  const lh = pp.getAttribute("fo:line-height");
+  const exact = lh && !lh.endsWith("%") ? lenToPx(lh) : undefined;
+  const least = lenToPx(pp.getAttribute("style:line-height-at-least"));
+  const gap = lenToPx(pp.getAttribute("style:line-spacing"));
+  // At least / leading have no CSS equal: shown near enough, kept on save by the style stash.
+  if (exact) css.push(`line-height:${Math.round(exact * 10) / 10}px`);
+  else if (least) css.push(`line-height:max(1.15em, ${Math.round(least)}px)`);
+  else if (gap) css.push(`line-height:calc(1.15em + ${Math.round(gap)}px)`);
+  const raw = pp.getAttribute("fo:text-align") ?? "";
+  const align = rtl && (raw === "start" || raw === "end") ? (raw === "start" ? "right" : "left") : undefined;
+  return { css, align, rtl };
+}
 
 /** Read a uniform page border from a page-layout-properties' fo:border (or fo:border-top). */
 function parseOdtPageBorder(props: Element, toPx: (v: string | null) => number | undefined): PageBorder | undefined {
@@ -442,7 +473,7 @@ const MODELED_ODT_TP = new Set([
   "fo:text-transform", "fo:font-variant",
 ]);
 const MODELED_ODT_PP = new Set([
-  "fo:text-align", "fo:margin-left", "fo:line-height", "fo:margin-top", "fo:margin-bottom",
+  "fo:text-align", "fo:margin-left", "fo:line-height", "fo:margin-top", "fo:margin-bottom", "fo:text-indent", "fo:margin-right",
   "fo:background-color", "fo:border", "fo:border-top", "fo:border-right", "fo:border-bottom", "fo:border-left",
   "fo:break-before", "fo:break-after",
 ]);
@@ -534,7 +565,9 @@ function collectParaStyles(doc: Document): Map<string, PFmt> {
     const name = st.getAttribute("style:name");
     if (!name) continue;
     const pp = st.getElementsByTagName("style:paragraph-properties")[0];
-    const align = ODF_ALIGN[pp?.getAttribute("fo:text-align") ?? ""];
+    const more = paraExtraCss(pp);
+    const align = more.align ?? ODF_ALIGN[pp?.getAttribute("fo:text-align") ?? ""];
+    const extra = more.css.length ? more.css.join(";") : undefined;
     const indentRaw = lenToPx(pp?.getAttribute("fo:margin-left"));
     const indentPx = indentRaw && indentRaw > 0 ? Math.round(indentRaw) : undefined;
     const lh = pp?.getAttribute("fo:line-height");
@@ -553,8 +586,8 @@ function collectParaStyles(doc: Document): Map<string, PFmt> {
     }
     if (bparts.length) bparts.push("padding:2px 6px");
     const border = bparts.length ? bparts.join(";") : undefined;
-    if (align || indentPx || lineHeight || spaceBeforePx !== undefined || spaceAfterPx !== undefined || shading || border)
-      map.set(name, { align, indentPx, lineHeight, spaceBeforePx, spaceAfterPx, shading, border });
+    if (align || indentPx || lineHeight || spaceBeforePx !== undefined || spaceAfterPx !== undefined || shading || border || extra)
+      map.set(name, { align, indentPx, lineHeight, spaceBeforePx, spaceAfterPx, shading, border, extra });
   }
   return map;
 }
@@ -713,8 +746,13 @@ function readOdtStyles(stylesXml: Uint8Array | undefined, faces: FontFaces = new
     const tp = s.getElementsByTagName("style:text-properties")[0];
     if (withPara) {
       const pp = s.getElementsByTagName("style:paragraph-properties")[0];
-      const align = ODF_ALIGN[pp?.getAttribute("fo:text-align") ?? ""];
-      if (align && align !== "left") out["text-align"] = align;
+      const more = paraExtraCss(pp);
+      const align = more.align ?? ODF_ALIGN[pp?.getAttribute("fo:text-align") ?? ""];
+      if (align && (align !== "left" || more.rtl)) out["text-align"] = align;
+      for (const d of more.css) {
+        const i = d.indexOf(":");
+        out[d.slice(0, i)] = d.slice(i + 1);
+      }
       const ml = lenToPx(pp?.getAttribute("fo:margin-left"));
       if (ml && ml > 0) out["margin-left"] = `${Math.round(ml)}px`;
       const mt = pp?.getAttribute("fo:margin-top");
@@ -1225,13 +1263,14 @@ function blockToHtml(el: Element, ctx: RCtx): string {
     // The paragraph style's own run font/size (the writer ignores these; the style stash keeps them).
     const css: string[] = [...(ctx.paraText.get(el.getAttribute("text:style-name") ?? "") ?? [])];
     if (!pf) return css.length ? ` style="${escapeAttr(css.join(";"))}"` : "";
-    if (pf.align && pf.align !== "left") css.push(`text-align:${pf.align}`);
+    if (pf.align && (pf.align !== "left" || pf.extra?.includes("direction:rtl"))) css.push(`text-align:${pf.align}`);
     if (pf.indentPx) css.push(`margin-left:${pf.indentPx}px`);
     if (pf.lineHeight) css.push(`line-height:${pf.lineHeight}`);
     if (pf.spaceBeforePx !== undefined) css.push(`margin-top:${pf.spaceBeforePx}px`);
     if (pf.spaceAfterPx !== undefined) css.push(`margin-bottom:${pf.spaceAfterPx}px`);
     if (pf.shading) css.push(`background-color:${pf.shading}`);
     if (pf.border) css.push(pf.border);
+    if (pf.extra) css.push(pf.extra);
     return css.length ? ` style="${escapeAttr(css.join(";"))}"` : "";
   };
   // The named paragraph style behind this block: a direct reference, or the parent of an

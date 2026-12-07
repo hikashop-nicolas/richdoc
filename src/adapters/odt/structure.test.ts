@@ -139,3 +139,34 @@ describe("odt sections and indexes", () => {
     expect(xml).toMatch(/<text:p>In one<\/text:p><text:section text:name="Inner"/);
   });
 });
+
+describe("odt paragraph indents, spacing and direction", () => {
+  const auto =
+    '<style:style style:name="P1" style:family="paragraph"><style:paragraph-properties fo:text-indent="-0.5cm" fo:margin-left="1cm" fo:margin-right="2cm" fo:line-height="0.6cm"/></style:style>' +
+    '<style:style style:name="P2" style:family="paragraph"><style:paragraph-properties style:line-height-at-least="0.8cm" fo:keep-with-next="always"/></style:style>' +
+    '<style:style style:name="P3" style:family="paragraph"><style:paragraph-properties fo:text-align="end" style:writing-mode="rl-tb"/></style:style>';
+  const src = odt('<text:p text:style-name="P1">Hanging</text:p><text:p text:style-name="P2">AtLeast</text:p><text:p text:style-name="P3">مرحبا</text:p>', auto);
+
+  it("shows first-line and right indents, exact and at-least line height, and direction", () => {
+    const html = odtToHtml(src);
+    expect(html).toMatch(/<p style="[^"]*text-indent:-19px[^"]*margin-right:76px[^"]*line-height:22\.7px[^"]*"[^>]*>Hanging/);
+    expect(html).toMatch(/line-height:max\(1\.15em, 30px\)[^>]*>AtLeast/);
+    // End, right to left, is the left edge.
+    expect(html).toMatch(/<p style="text-align:left;direction:rtl"[^>]*>مرحبا/);
+  });
+
+  it("writes them back after an edit", () => {
+    const xml = save(odtToHtml(src).replace(">Hanging<", ">Hanging edited<"), src);
+    const st = (n: string) => xml.match(new RegExp(`<style:style style:name="${n}"[^]*?</style:style>`))?.[0] ?? "";
+    const p1 = st(xml.match(/text:style-name="([^"]+)">Hanging edited/)![1]!);
+    expect(p1).toContain('fo:text-indent="-0.503cm"');
+    expect(p1).toContain('fo:margin-right="2.011cm"');
+    expect(p1).toContain('fo:line-height="0.601cm"');
+    const p2 = st(xml.match(/text:style-name="([^"]+)">AtLeast/)![1]!);
+    expect(p2).toContain('style:line-height-at-least="0.8cm"');
+    expect(p2).not.toContain("fo:line-height");
+    const p3 = st(xml.match(/text:style-name="([^"]+)">مرحبا/)![1]!);
+    expect(p3).toContain('fo:text-align="left"');
+    expect(p3).toContain('style:writing-mode="rl-tb"');
+  });
+});
