@@ -409,6 +409,9 @@ function readStyleNumbering(stylesXml: Uint8Array | undefined): Map<string, { nu
 // Paragraph styles that make headings: styleId -> level 1-9, from the style's id or name
 // ("heading 1" in any case, as localised Word files keep it) or its w:outlineLvl along basedOn.
 let STYLE_HEADING = new Map<string, number>();
+// The document's language when it hyphenates automatically (w:autoHyphenation): Chrome hyphenates
+// only text that carries a lang. Set by docxToParts.
+let HYPH_LANG = "";
 // Paragraph styles whose paragraphs start a new page (w:pageBreakBefore along basedOn).
 let STYLE_PBB = new Set<string>();
 function readStyleHeadings(stylesXml: Uint8Array | undefined, pbb?: Set<string>): Map<string, number> {
@@ -1354,6 +1357,7 @@ interface PInfo {
   styleId?: string; // a named paragraph style (w:pStyle val) that is not a heading
   pageBreakBefore: boolean;
   stylePbb?: boolean; // the paragraph's style starts a new page (display only)
+  lang?: string; // the document language, on a paragraph that hyphenates
   pprChange?: string; // a tracked paragraph-property change (w:pPrChange): its author
   keepNext?: boolean; // w:keepNext: paginate with the next paragraph
   styleNum?: string; // "numId:level" when the numbering comes from the paragraph style
@@ -1466,6 +1470,7 @@ function paragraphInfo(p: Element, numbering: Map<string, boolean>, numLevels?: 
     shading: paragraphShading(pPr),
     pageBreakBefore: onOff(kid(pPr, "w:pageBreakBefore")),
     pprChange: kid(pPr, "w:pPrChange")?.getAttribute("w:author") ?? (kid(pPr, "w:pPrChange") ? "" : undefined),
+    lang: HYPH_LANG && !onOff(kid(pPr, "w:suppressAutoHyphens")) ? HYPH_LANG : undefined,
     stylePbb: !kid(pPr, "w:pageBreakBefore") && STYLE_PBB.has(rawStyle) ? true : undefined,
     revPara: mark ? (mark.tagName === "w:del" ? "del" : "ins") : undefined,
     revAuthor: mark?.getAttribute("w:author") ?? undefined,
@@ -1504,7 +1509,7 @@ function blockStyleAttr(info: PInfo): string {
   const secGeomAttr = info.secGeom ? ` data-rdoc-secbreak="${escapeAttr(info.secGeom)}"` : "";
   const secHKey = info.secHeaderRid ? ` data-rdoc-secheaderkey="${escapeAttr(info.secHeaderRid)}"` : "";
   const secFKey = info.secFooterRid ? ` data-rdoc-secfooterkey="${escapeAttr(info.secFooterRid)}"` : "";
-  const lookAttr = (info.lineAtLeast ? ' data-rdoc-linerule="atLeast"' : "") + (info.rtl ? ' dir="rtl"' : "") +
+  const lookAttr = (info.lineAtLeast ? ' data-rdoc-linerule="atLeast"' : "") + (info.rtl ? ' dir="rtl"' : "") + (info.lang ? ` lang="${escapeAttr(info.lang)}"` : "") +
 (info.hLevel && (info.hStyle !== undefined || info.ownOutline) ? ` data-docx-hlevel="${info.hLevel}"` : "") + (info.hStyle !== undefined ? ` data-docx-hstyle="${escapeAttr(info.hStyle)}"` : "") +
     (info.hLevel && info.hLevel > 6 ? ` data-rdoc-level="${info.hLevel}"` : "") +
     (info.pprChange !== undefined ? ` data-rev-ppr="${escapeAttr(info.pprChange)}"` : ""); // a change bar (display only)
@@ -2040,10 +2045,19 @@ const cssAttrValue = (v: string): string => v.replace(/[\\"]/g, "\\$&");
 // At-least line spacing: the block's line height is a floor, a taller run's own line wins.
 const atLeastCss = (sel: string): string => `${sel} *{line-height:normal}\n`;
 
+/** The document's default language (w:docDefaults/w:rPrDefault w:lang), or "". */
+function docLanguage(stylesXml: Uint8Array | undefined): string {
+  if (!stylesXml) return "";
+  const doc = new DOMParser().parseFromString(strFromU8(stylesXml), "application/xml");
+  const rPr = doc.getElementsByTagName("w:rPrDefault")[0]?.getElementsByTagName("w:rPr")[0];
+  const v = kid(rPr, "w:lang")?.getAttribute("w:val") ?? "";
+  return /^[a-z]{2,3}(-[A-Za-z0-9]{2,8})*$/i.test(v) ? v : "";
+}
+
 /** Read named paragraph and character styles from styles.xml into picker lists plus the CSS
     that gives each its appearance (keyed on data-rdoc-style / data-rdoc-cstyle), resolving the
     w:basedOn chain. Character styles contribute run properties only. */
-function readStyles(stylesXml: Uint8Array | undefined): {
+function readStyles(stylesXml: Uint8Array | undefined, gridPitch?: number): {
   paragraphStyles: { id: string; name: string }[];
   characterStyles: { id: string; name: string }[];
   styleDefs: { id: string; kind: "paragraph" | "character"; css: Record<string, string> }[];
@@ -2181,6 +2195,11 @@ function readStyles(stylesXml: Uint8Array | undefined): {
     const normal = defId ? cssFor(paraById, defId, true, new Set()) : {};
     if (normal["line-height"]) delete base["--rdoc-linerule"];
     for (const k of ["margin-top", "margin-bottom", "line-height", "--rdoc-linerule", "text-align", "color", "text-indent", "margin-right", "direction"]) if (normal[k]) base[k] = normal[k]!;
+    // On a line grid a "single" line is one pitch: the multiple applies to the pitch, as a floor.
+    if (gridPitch && !/px$/.test(base["line-height"] ?? "")) {
+      base["line-height"] = `${Math.round(gridPitch * (Number(base["line-height"]) || 1) * 100) / 100}px`;
+      base["--rdoc-linerule"] = "atLeast";
+    }
     const body = Object.entries(base).map(([k, v]) => `${k}:${v}`).join(";");
     if (body) css += `.docxedit-doc p{${body}}\n`;
     if (base["--rdoc-linerule"]) css += atLeastCss('.docxedit-doc p:not([style*="line-height"])');
@@ -2240,6 +2259,9 @@ export function docxToParts(bytes: Uint8Array, preunzipped?: Record<string, Uint
   const rels = readRels(files["word/_rels/document.xml.rels"]);
   const comments = readComments(files["word/comments.xml"]);
   const num = readNumbering(files["word/numbering.xml"]);
+  const settings = files["word/settings.xml"] ? new DOMParser().parseFromString(strFromU8(files["word/settings.xml"]), "application/xml") : undefined;
+  const setting = (tag: string) => settings?.getElementsByTagName(tag)[0];
+  HYPH_LANG = onOff(setting("w:autoHyphenation")) ? docLanguage(files["word/styles.xml"]) : "";
   const ctx: RenderCtx = {
     raws: cut.raws,
     files,
@@ -2264,9 +2286,7 @@ export function docxToParts(bytes: Uint8Array, preunzipped?: Record<string, Uint
   };
   // Different odd & even pages is a document-level setting in word/settings.xml.
   const evenOdd = (() => {
-    const s = files["word/settings.xml"];
-    if (!s) return false;
-    const e = new DOMParser().parseFromString(strFromU8(s), "application/xml").getElementsByTagName("w:evenAndOddHeaders")[0];
+    const e = setting("w:evenAndOddHeaders");
     return !!e && (e.getAttributeNS(W, "val") ?? e.getAttribute("w:val") ?? "1") !== "0";
   })();
   // Distinct per-section header/footer parts, keyed by r:id (matching data-rdoc-sec*key on the
@@ -2321,7 +2341,13 @@ export function docxToParts(bytes: Uint8Array, preunzipped?: Record<string, Uint
       parentThread.replies.push(entry(id));
     }
   }
-  const ps = readStyles(files["word/styles.xml"]);
+  // A line grid (w:docGrid, Japanese / Chinese layouts) sets the plain paragraph's line pitch.
+  const grid = kid(sectPr, "w:docGrid");
+  const pitch = /^(lines|linesAndChars|snapToChars)$/.test(grid?.getAttribute("w:type") ?? "") ? twipToPx(grid?.getAttribute("w:linePitch")) : undefined;
+  const ps = readStyles(files["word/styles.xml"], pitch && pitch > 0 ? pitch : undefined);
+  // The page colour (w:background), shown on the page cards; hyphenation where the document asks.
+  const bg = kid(doc.documentElement ?? undefined, "w:background")?.getAttribute("w:color");
+  const pageCss = (bg && /^[0-9a-f]{6}$/i.test(bg) ? `.docxedit-page:not(.is-paginated),.docxedit-pagecard.docxedit-pagecard{background-color:#${bg}}\n` : "") + (HYPH_LANG ? ".docxedit-doc [lang]{hyphens:auto}\n" : "");
   return {
     body: html || "<p><br></p>",
     header: renderRefPart(files, headerTarget),
@@ -2339,7 +2365,7 @@ export function docxToParts(bytes: Uint8Array, preunzipped?: Record<string, Uint
     paragraphStyles: ps.paragraphStyles,
     characterStyles: ps.characterStyles,
     styleDefs: ps.styleDefs,
-    styleCss: ps.css + num.css + headingNumberCss(STYLE_NUM, num.levels) + [...TBL_STYLES].filter(([, t]) => t.pCss).map(([id, t]) => `.docxedit-doc table[data-rdoc-tstyle="${cssAttrValue(id)}"] p{${t.pCss}}\n`).join(""),
+    styleCss: pageCss + ps.css + num.css + headingNumberCss(STYLE_NUM, num.levels) + [...TBL_STYLES].filter(([, t]) => t.pCss).map(([id, t]) => `.docxedit-doc table[data-rdoc-tstyle="${cssAttrValue(id)}"] p{${t.pCss}}\n`).join(""),
     noteCss: ps.noteCss,
   };
 }

@@ -165,3 +165,29 @@ describe("docx picture cropping", () => {
     expect(saved(d)).toContain('<a:srcRect l="10000" t="20000" r="30000"/>');
   });
 });
+
+describe("docx page-level looks", () => {
+  it("shows the page colour, hyphenates in the document language and keeps a line grid's pitch", () => {
+    const d = zipSync({
+      "[Content_Types].xml": strToU8("<Types/>"),
+      "word/document.xml": strToU8(`<w:document ${NS}><w:background w:color="FFF2CC"/><w:body>${para("", "Silbentrennung")}${para("<w:suppressAutoHyphens/>", "nein")}<w:sectPr><w:docGrid w:type="lines" w:linePitch="360"/></w:sectPr></w:body></w:document>`),
+      "word/_rels/document.xml.rels": strToU8(`<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"></Relationships>`),
+      "word/settings.xml": strToU8(`<w:settings ${NS}><w:autoHyphenation/></w:settings>`),
+      "word/styles.xml": strToU8(`<w:styles ${NS}><w:docDefaults><w:rPrDefault><w:rPr><w:lang w:val="de-DE"/></w:rPr></w:rPrDefault></w:docDefaults></w:styles>`),
+    });
+    const { body, styleCss } = docxToParts(d);
+    expect(styleCss).toContain("background-color:#FFF2CC");
+    expect(styleCss).toContain(".docxedit-doc [lang]{hyphens:auto}");
+    expect(styleCss).toContain(".docxedit-doc p{line-height:24px;--rdoc-linerule:atLeast}");
+    expect(body).toMatch(/<p lang="de-DE"[^>]*>Silbentrennung/);
+    expect(body).toMatch(/<p(?![^>]*lang)[^>]*>nein/);
+  });
+
+  it("shows a page break before from the paragraph's style, without adding one on save", () => {
+    const st = `<w:style w:type="paragraph" w:styleId="Chapter"><w:name w:val="Chapter"/><w:pPr><w:pageBreakBefore/></w:pPr></w:style>`;
+    const d = docx(para("", "a") + para('<w:pStyle w:val="Chapter"/>', "b"), st);
+    const { body } = docxToParts(d);
+    expect(body).toMatch(/a<\/p><span[^>]*data-docx-pagebreak="auto"/);
+    expect(saved(d)).not.toContain("<w:br w:type=\"page\"/>");
+  });
+});
