@@ -20,7 +20,11 @@ export interface GraphicStyleInfo {
   bg?: string; // fo:background-color, else draw:fill-color of a solid draw:fill
   padding?: string; // fo:padding
   pads?: [string?, string?, string?, string?]; // fo:padding-top/-right/-bottom/-left, as written
+  clip?: string; // fo:clip, the picture's crop
 }
+
+// A picture's own adjustments on its graphic style, which have nothing to do with wrapping.
+const PICTURE_PROPS = ["fo:clip", "style:mirror", "draw:luminance", "draw:contrast", "draw:gamma", "draw:red", "draw:green", "draw:blue", "draw:color-mode", "draw:color-inversion", "draw:image-opacity"];
 
 /** Index every graphic-family style in a document by name -> its wrap properties. */
 export function collectGraphicStyles(doc: Document, lenToPx: (v: string | null) => number | undefined): Map<string, GraphicStyleInfo> {
@@ -47,6 +51,7 @@ export function collectGraphicStyles(doc: Document, lenToPx: (v: string | null) 
       pads: gp && ["top", "right", "bottom", "left"].some((k) => gp.hasAttribute(`fo:padding-${k}`))
         ? (["top", "right", "bottom", "left"].map((k) => gp.getAttribute(`fo:padding-${k}`) ?? undefined) as [string?, string?, string?, string?])
         : undefined,
+      clip: gp?.getAttribute("fo:clip") ?? undefined,
     });
   }
   return map;
@@ -140,7 +145,12 @@ export function applyFrameLayout(doc: Document, frame: Element, layout: ImageLay
     return;
   }
   frame.setAttributeNS(NS.text, "text:anchor-type", "paragraph");
-  frame.setAttributeNS(NS.draw, "draw:style-name", graphicStyleFor(doc, auto, created, layout));
+  // The new wrap style keeps the picture's crop and adjustments from the style it replaces.
+  const old = Array.from(auto.children).find((c) => c.getAttribute("style:family") === "graphic" && c.getAttribute("style:name") === frame.getAttribute("draw:style-name"));
+  const gp = old ? Array.from(old.children).find((c) => c.tagName === "style:graphic-properties") : undefined;
+  const keep: Record<string, string> = {};
+  for (const k of PICTURE_PROPS) { const v = gp?.getAttribute(k); if (v) keep[k] = v; }
+  frame.setAttributeNS(NS.draw, "draw:style-name", graphicStyleFor(doc, auto, created, layout, Object.keys(keep).length ? keep : undefined));
   const runThrough = layout.wrap === "behind" || layout.wrap === "front";
   if (runThrough || layout.absX) frame.setAttributeNS(NS.svg, "svg:x", pxToCm(layout.x)); else frame.removeAttributeNS(NS.svg, "x");
   if (runThrough || layout.absY) frame.setAttributeNS(NS.svg, "svg:y", pxToCm(layout.y)); else frame.removeAttributeNS(NS.svg, "y");

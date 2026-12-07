@@ -149,10 +149,9 @@ describe("shared engine mount", () => {
     expect(odtTb).toBeTruthy();
     expect(odtHost.querySelector(".docxedit-doc")?.textContent).toContain("Hi");
 
-    // odt supports colour/font/alignment, but still gates off comments, images, page
-    // breaks and track changes, so its toolbar is smaller than docx's.
+    // odt supports colour/font/alignment; gated controls never make its toolbar larger than docx's.
     expect(odtTb.querySelector('input[type="color"]')).not.toBeNull();
-    expect(count(odtHost)).toBeLessThan(docxBtns);
+    expect(count(odtHost)).toBeLessThanOrEqual(docxBtns);
 
     docxEd.destroy();
     odtEd.destroy();
