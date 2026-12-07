@@ -301,7 +301,7 @@ export function setupTrackChanges(deps: TrackChangesDeps) {
   // Accept/reject popover on a tracked change: who and when, then the two actions. Opened by a
   // click or by stepping to a change from the Review menu (which also focuses Accept).
   let current: HTMLElement | null = null;
-  const closePop = () => document.querySelector(".docxedit-change-pop")?.remove();
+  const closePop = () => wrap.querySelector(".docxedit-change-pop")?.remove();
   const openPop = (ch: HTMLElement, focus: boolean) => {
     closePop();
     current = ch;
@@ -424,5 +424,9 @@ export function setupTrackChanges(deps: TrackChangesDeps) {
     review.update();
   };
 
-  return { beginFormatChange, suggestBtn, acceptAllBtn, rejectAllBtn, reviewBtn: review.btn, updateChangeButtons };
+  const teardown = () => {
+    review.teardown();
+    closePop();
+  };
+  return { beginFormatChange, suggestBtn, acceptAllBtn, rejectAllBtn, reviewBtn: review.btn, updateChangeButtons, teardown };
 }

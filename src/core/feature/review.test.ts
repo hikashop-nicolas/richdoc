@@ -215,3 +215,30 @@ describe("review menu", () => {
     done();
   });
 });
+
+describe("review menu lifecycle", () => {
+  it("leaves no document or window listeners behind after destroy", () => {
+    const live = new Set<unknown>();
+    const key = (t: EventTarget, type: string, fn: unknown, opts: unknown) =>
+      JSON.stringify([t === window ? "w" : "d", type, typeof opts === "boolean" ? opts : !!(opts as { capture?: boolean } | undefined)?.capture]) + String(fns.indexOf(fn) < 0 ? fns.push(fn) - 1 : fns.indexOf(fn));
+    const fns: unknown[] = [];
+    const restore: (() => void)[] = [];
+    for (const t of [document, window] as EventTarget[]) {
+      const add = t.addEventListener, rem = t.removeEventListener;
+      t.addEventListener = function (type: string, fn: unknown, opts?: unknown) { live.add(key(t, type, fn, opts)); return add.call(this, type, fn as EventListener, opts as AddEventListenerOptions); } as typeof add;
+      t.removeEventListener = function (type: string, fn: unknown, opts?: unknown) { live.delete(key(t, type, fn, opts)); return rem.call(this, type, fn as EventListener, opts as EventListenerOptions); } as typeof rem;
+      restore.push(() => { t.addEventListener = add; t.removeEventListener = rem; });
+    }
+    try {
+      const { host, done } = mount(docx(`<w:p><w:ins w:id="1" w:author="Ann" w:date="2026-03-01T00:00:00Z"><w:r><w:t>added</w:t></w:r></w:ins></w:p>`));
+      openReview(host);
+      expect(host.querySelector(".docxedit-review-menu")?.hasAttribute("hidden")).toBe(false);
+      menuItem(host, "Next change").click();
+      done();
+      expect([...live]).toEqual([]);
+      expect(document.querySelector(".docxedit-review-menu, .docxedit-change-pop")).toBeNull();
+    } finally {
+      for (const r of restore) r();
+    }
+  });
+});

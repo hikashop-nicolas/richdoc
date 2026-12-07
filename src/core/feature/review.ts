@@ -215,7 +215,6 @@ export function setupReview(deps: ReviewDeps) {
     e.preventDefault();
   });
   const onDown = (e: PointerEvent) => {
-    if (!wrap.isConnected) return void document.removeEventListener("pointerdown", onDown, true);
     const n = e.target as Node;
     if (!menu.hidden && !menu.contains(n) && !btn.contains(n)) close();
   };
@@ -233,5 +232,9 @@ export function setupReview(deps: ReviewDeps) {
     },
     setMarkup,
     stepComment,
+    teardown() {
+      document.removeEventListener("pointerdown", onDown, true);
+      menu.remove();
+    },
   };
 }
