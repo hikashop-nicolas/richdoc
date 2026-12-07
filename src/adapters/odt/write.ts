@@ -74,9 +74,9 @@ function styleFor(doc: Document, auto: Element, created: Map<string, string>, f:
       if (tp) {
         for (const a of MODELED_TP_W) tp.removeAttribute(a);
         // Underline/strike still on: keep the original flavour attributes.
-        if (f.u && tp.getAttribute("style:text-underline-style")) keptU = true;
+        if (f.u && !f.uStyle && tp.getAttribute("style:text-underline-style")) keptU = true;
         else for (const a of UNDERLINE_TP) tp.removeAttribute(a);
-        if (f.strike && tp.getAttribute("style:text-line-through-style")) keptStrike = true;
+        if (f.strike && !f.dstrike && tp.getAttribute("style:text-line-through-style")) keptStrike = true;
         else for (const a of STRIKE_TP) tp.removeAttribute(a);
       }
     }
@@ -103,14 +103,18 @@ function styleFor(doc: Document, auto: Element, created: Map<string, string>, f:
     tp.setAttributeNS(NS.style, "style:font-style-complex", "italic");
   }
   if (f.u && !keptU) {
-    tp.setAttributeNS(NS.style, "style:text-underline-style", "solid");
-    tp.setAttributeNS(NS.style, "style:text-underline-width", "auto");
+    const u = f.uStyle ?? "";
+    tp.setAttributeNS(NS.style, "style:text-underline-style", u === "dotted" ? "dotted" : u === "dashed" ? "dash" : u === "wavy" ? "wave" : "solid");
+    tp.setAttributeNS(NS.style, "style:text-underline-width", u === "thick" ? "bold" : "auto");
     tp.setAttributeNS(NS.style, "style:text-underline-color", "font-color");
+    if (u === "double") tp.setAttributeNS(NS.style, "style:text-underline-type", "double");
   }
-  if (f.strike && !keptStrike) {
+  if ((f.strike || f.dstrike) && !keptStrike) {
     tp.setAttributeNS(NS.style, "style:text-line-through-style", "solid");
-    tp.setAttributeNS(NS.style, "style:text-line-through-type", "single");
+    tp.setAttributeNS(NS.style, "style:text-line-through-type", f.dstrike ? "double" : "single");
   }
+  if (f.hidden) tp.setAttributeNS(NS.text, "text:display", "none");
+  if (f.spacing) tp.setAttributeNS(NS.fo, "fo:letter-spacing", f.spacing);
   if (f.vertAlign) tp.setAttributeNS(NS.style, "style:text-position", f.vertAlign === "super" ? "super 58%" : "sub 58%");
   if (f.caps) tp.setAttributeNS(NS.fo, "fo:text-transform", "uppercase");
   if (f.smallCaps) tp.setAttributeNS(NS.fo, "fo:font-variant", "small-caps");
@@ -165,7 +169,33 @@ function buildOdtTabStops(doc: Document, stops: { pos: number; val?: string; lea
 // Modeled style:paragraph-properties attributes (rebuilt from the DOM on save).
 const MODELED_PP_W = ["fo:text-align", "fo:margin-left", "fo:line-height", "fo:margin-top", "fo:margin-bottom", "fo:break-before", "fo:break-after", "fo:background-color", "fo:border", "fo:border-top", "fo:border-right", "fo:border-bottom", "fo:border-left", "fo:text-indent", "fo:margin-right"];
 
-function paraStyleFor(doc: Document, auto: Element, created: Map<string, string>, p: { align?: string; indentPx?: number; lineHeight?: number; lineExactPx?: number; textIndentPx?: number; rightPx?: number; rtl?: boolean; spaceBeforePx?: number; spaceAfterPx?: number; parent?: string; breakBefore?: string; breakAfter?: string; masterPage?: string; tabStops?: { pos: number; val?: string; leader?: string }[]; shading?: string; borders?: BlockBorderSide[]; stashXml?: string | null }): string | null {
+// Attributes the paragraph popover owns once it has edited a paragraph.
+const PEDIT_PP_W = ["fo:text-indent", "fo:margin-right", "style:line-height-at-least", "fo:keep-with-next", "fo:keep-together", "fo:widows", "fo:orphans"];
+/** The paragraph popover's properties (exact indents, pt or at-least line height, keep and widow
+    flags, page break before) as ODF paragraph-properties attributes. */
+function popoverParaAttrs(el: HTMLElement): Record<string, string> | null {
+  const out: Record<string, string> = {};
+  if (el.hasAttribute("data-rdoc-pedit")) { // exact cm, paraStyleFor rounds to whole px
+    const first = parseFloat(el.style.textIndent) || 0;
+    if (first) out["fo:text-indent"] = pxToCm(first);
+    const right = parseFloat(el.style.marginRight) || 0;
+    if (right > 0) out["fo:margin-right"] = pxToCm(right);
+  }
+  const lh = el.style.lineHeight;
+  if (/(pt|px)$/.test(lh)) {
+    const px = parseFloat(lh) * (lh.endsWith("pt") ? 4 / 3 : 1);
+    out[el.getAttribute("data-rdoc-line-rule") === "atLeast" ? "style:line-height-at-least" : "fo:line-height"] = pxToCm(px);
+  }
+  const flag = (a: string): string | null => el.getAttribute(a);
+  if (flag("data-rdoc-keepnext") === "1") out["fo:keep-with-next"] = "always";
+  if (flag("data-rdoc-keeplines") === "1") out["fo:keep-together"] = "always";
+  const widow = flag("data-rdoc-widow");
+  if (widow) { out["fo:widows"] = widow === "1" ? "2" : "0"; out["fo:orphans"] = widow === "1" ? "2" : "0"; }
+  if (flag("data-rdoc-pbb") === "1") out["fo:break-before"] = "page";
+  return Object.keys(out).length || el.hasAttribute("data-rdoc-pedit") ? out : null;
+}
+
+function paraStyleFor(doc: Document, auto: Element, created: Map<string, string>, p: { align?: string; indentPx?: number; lineHeight?: number; lineExactPx?: number; textIndentPx?: number; rightPx?: number; rtl?: boolean; spaceBeforePx?: number; spaceAfterPx?: number; parent?: string; breakBefore?: string; breakAfter?: string; masterPage?: string; tabStops?: { pos: number; val?: string; leader?: string }[]; shading?: string; borders?: BlockBorderSide[]; stashXml?: string | null; extra?: Record<string, string> | null }): string | null {
   const a = p.align ? ODF_ALIGN[p.align] : undefined;
   // Right to left, start is the right edge: left is written as such, and so is right.
   const rtl = !!p.rtl;
@@ -181,9 +211,10 @@ function paraStyleFor(doc: Document, auto: Element, created: Map<string, string>
   const tabStops = p.tabStops && p.tabStops.length ? p.tabStops : undefined;
   const shading = p.shading || undefined; // 6-hex (no #) paragraph shading
   const borders = p.borders && p.borders.length ? p.borders : undefined;
+  const extra = p.extra ?? undefined; // paragraph popover attributes ({} = edited, all off)
   // With no direct formatting and no section break / tabs / stash, reference the named style.
-  if (!align && !indentPx && !lineHeight && !lineExact && !textIndent && !right && !rtl && before === undefined && after === undefined && !breakBefore && !breakAfter && !masterPage && !tabStops && !shading && !borders && !stashXml) return null;
-  const key = `p_${align ?? ""}_${indentPx ?? ""}_${lineHeight ?? ""}_${lineExact ?? ""}_${textIndent ?? ""}_${right ?? ""}_${rtl ? "r" : ""}_${before ?? ""}_${after ?? ""}_${p.parent ?? ""}_${breakBefore ?? ""}_${breakAfter ?? ""}_${masterPage ?? ""}_${tabStops ? JSON.stringify(tabStops) : ""}_${shading ?? ""}_${borders ? borders.map((b) => `${b.side}${b.px}${b.style}${b.hex}`).join(",") : ""}_${stashXml ?? ""}`;
+  if (!align && !indentPx && !lineHeight && !lineExact && !textIndent && !right && !rtl && before === undefined && after === undefined && !breakBefore && !breakAfter && !masterPage && !tabStops && !shading && !borders && !stashXml && !(extra && Object.keys(extra).length)) return null;
+  const key = `p_${align ?? ""}_${indentPx ?? ""}_${lineHeight ?? ""}_${lineExact ?? ""}_${textIndent ?? ""}_${right ?? ""}_${rtl ? "r" : ""}_${before ?? ""}_${after ?? ""}_${p.parent ?? ""}_${breakBefore ?? ""}_${breakAfter ?? ""}_${masterPage ?? ""}_${tabStops ? JSON.stringify(tabStops) : ""}_${shading ?? ""}_${borders ? borders.map((b) => `${b.side}${b.px}${b.style}${b.hex}`).join(",") : ""}_${stashXml ?? ""}_${extra ? JSON.stringify(extra) : ""}`;
   const existing = created.get(key);
   if (existing) return existing;
   const name = `OT_p${created.size}`;
@@ -199,6 +230,7 @@ function paraStyleFor(doc: Document, auto: Element, created: Map<string, string>
       pp = st.getElementsByTagName("style:paragraph-properties")[0] ?? null;
       if (pp) {
         for (const attr of MODELED_PP_W) pp.removeAttribute(attr);
+        if (extra) for (const attr of PEDIT_PP_W) pp.removeAttribute(attr); // set in the paragraph popover
         if (tabStops) for (const ts0 of Array.from(pp.getElementsByTagName("style:tab-stops"))) ts0.remove();
       }
     }
@@ -228,6 +260,7 @@ function paraStyleFor(doc: Document, auto: Element, created: Map<string, string>
   if (breakAfter) pp.setAttributeNS(NS.fo, "fo:break-after", breakAfter);
   if (shading) pp.setAttributeNS(NS.fo, "fo:background-color", `#${shading}`);
   for (const b of borders ?? []) pp.setAttributeNS(NS.fo, `fo:border-${b.side}`, `${pxToCm(b.px)} ${b.style} #${b.hex.toLowerCase()}`);
+  for (const [k, v] of Object.entries(extra ?? {})) if (v) pp.setAttributeNS(k.startsWith("style:") ? NS.style : NS.fo, k, v);
   const ts = buildOdtTabStops(doc, tabStops);
   if (ts) pp.appendChild(ts);
   const reused = equivalentStyleName(auto, st);
@@ -1225,6 +1258,11 @@ function htmlInlineToOdf(node: Node, parent: Element, f: Fmt, ctx: OdfCtx, rprSt
       cStyle: el.getAttribute("data-rdoc-cstyle") || f.cStyle,
       caps: el.style.getPropertyValue("text-transform") ? el.style.getPropertyValue("text-transform").includes("uppercase") : f.caps,
       smallCaps: el.style.getPropertyValue("font-variant") ? el.style.getPropertyValue("font-variant").includes("small-caps") : f.smallCaps,
+      dstrike: el.classList.contains("docx-dstrike") || f.dstrike,
+      hidden: el.classList.contains("docx-hidden") || f.hidden,
+      // pt comes from More text options; the reader shows the stashed value in px, display only.
+      spacing: el.style.letterSpacing.endsWith("pt") ? el.style.letterSpacing : f.spacing,
+      uStyle: el.getAttribute("data-rdoc-u") ?? f.uStyle,
     };
     htmlInlineToOdf(el, parent, next, ctx, stash4);
   }
@@ -1901,6 +1939,7 @@ function blockToOdf(node: Node, ctx: OdfCtx): Element | null {
       shading: toHex6(el.style.backgroundColor) || undefined,
       borders: blockBorders(el),
       stashXml: el.getAttribute("data-odt-ppr"),
+      extra: popoverParaAttrs(el),
     });
     // direct formatting -> an automatic style (parented to the named one); otherwise the named style itself
     if (name) block.setAttributeNS(NS.text, "text:style-name", name);
@@ -2214,6 +2253,14 @@ function addOdtStyles(files: Record<string, Uint8Array>, styles: NewStyle[]): vo
       st.setAttributeNS(NS.style, "style:name", s.id);
       st.setAttributeNS(NS.style, "style:display-name", s.name);
       st.setAttributeNS(NS.style, "style:family", s.kind === "paragraph" ? "paragraph" : "text");
+    }
+    else if (st.hasAttribute("style:display-name") || s.name !== s.id) st.setAttributeNS(NS.style, "style:display-name", s.name); // renamed
+    if (s.kind === "paragraph") {
+      for (const [attr, v] of [["style:parent-style-name", s.basedOn], ["style:next-style-name", s.next]] as const) {
+        if (v === undefined) continue;
+        if (v && v !== s.id) st.setAttributeNS(NS.style, attr, v);
+        else st.removeAttributeNS(NS.style, attr.slice(6)); // "" = the default style
+      }
     }
     if (s.kind === "paragraph") {
       const a = ODF_ALIGN[c["text-align"] ?? ""];

@@ -335,7 +335,15 @@ function capsOf(el: HTMLElement, prop: string, on: string, inherited?: boolean):
   return v ? v.includes(on) : inherited;
 }
 
-const fmtHasProps = (f: Fmt): boolean => !!(f.b || f.i || f.u || f.strike || f.caps !== undefined || f.smallCaps !== undefined || f.vertAlign || f.color || f.highlight || f.shading || f.sizeHalfPt || f.font || f.cStyle);
+const fmtHasProps = (f: Fmt): boolean => !!(f.b || f.i || f.u || f.strike || f.caps !== undefined || f.smallCaps !== undefined || f.vertAlign || f.color || f.highlight || f.shading || f.sizeHalfPt || f.font || f.cStyle || f.dstrike || f.hidden || f.spacingTw);
+// Underline flavours the text options popover sets (data-rdoc-u) -> w:u values.
+const U_VAL: Record<string, string> = { single: "single", double: "double", dotted: "dotted", dashed: "dash", wavy: "wave", thick: "thick" };
+/** CSS letter-spacing -> twips (0 for normal / none). */
+const letterSpacingTw = (v: string): number | undefined => {
+  if (!v) return undefined;
+  const n = parseFloat(v);
+  return Number.isFinite(n) ? Math.round(n * (v.endsWith("px") ? 15 : 20)) : 0;
+};
 
 /** Append the property elements for a Fmt to a w:rPr, in OOXML schema order. */
 function fillRPr(ctx: DocxCtx, rPr: Element, f: Fmt): void {
@@ -419,7 +427,7 @@ function buildRPr(ctx: DocxCtx, f: Fmt, change?: RprChange, stashXml?: string | 
           base.removeChild(c);
         } else if (tag === "w:u") {
           // Underline still on: keep the original element so its flavour/colour survive.
-          if (f.u) keptU = true;
+          if (f.u && !f.uStyle) keptU = true;
           else base.removeChild(c);
         } else if (tag === "w:rFonts" && f.font) {
           // ascii/hAnsi are re-set from the DOM below; keep eastAsia/cs attrs. A Latin theme
@@ -460,7 +468,10 @@ function buildRPr(ctx: DocxCtx, f: Fmt, change?: RprChange, stashXml?: string | 
   if (f.caps !== undefined) (f.caps ? flag("w:caps") : valEl("w:caps", "0"));
   if (f.smallCaps !== undefined) (f.smallCaps ? flag("w:smallCaps") : valEl("w:smallCaps", "0"));
   if (f.strike) flag("w:strike");
+  if (f.dstrike) flag("w:dstrike");
+  if (f.hidden) flag("w:vanish");
   if (f.color) valEl("w:color", f.color);
+  if (f.spacingTw) valEl("w:spacing", String(f.spacingTw));
   if (f.sizeHalfPt) {
     valEl("w:sz", String(f.sizeHalfPt));
     valEl("w:szCs", String(f.sizeHalfPt));
@@ -473,7 +484,7 @@ function buildRPr(ctx: DocxCtx, f: Fmt, change?: RprChange, stashXml?: string | 
     shd.setAttributeNS(W, "w:fill", f.shading);
     insertInOrder(out, shd, RPR_ORDER);
   }
-  if (f.u && !keptU) valEl("w:u", "single");
+  if (f.u && !keptU) valEl("w:u", U_VAL[f.uStyle ?? ""] ?? "single");
   if (f.vertAlign) valEl("w:vertAlign", f.vertAlign === "super" ? "superscript" : "subscript");
   if (change) {
     // A tracked formatting change: record the previous properties in w:rPrChange.
@@ -490,7 +501,7 @@ function buildRPr(ctx: DocxCtx, f: Fmt, change?: RprChange, stashXml?: string | 
 }
 // Modeled rPr children (owned by the DOM state and rebuilt on save); w:u and w:rFonts
 // get attribute-level treatment in buildRPr instead.
-const MODELED_RPR_W = new Set(["w:rStyle", "w:b", "w:i", "w:caps", "w:smallCaps", "w:strike", "w:vertAlign", "w:color", "w:sz", "w:szCs", "w:highlight", "w:shd", "w:rPrChange"]);
+const MODELED_RPR_W = new Set(["w:rStyle", "w:b", "w:i", "w:caps", "w:smallCaps", "w:strike", "w:dstrike", "w:vanish", "w:spacing", "w:vertAlign", "w:color", "w:sz", "w:szCs", "w:highlight", "w:shd", "w:rPrChange"]);
 
 function makeRun(ctx: DocxCtx, text: string, f: Fmt, del = false, change?: RprChange, rprStash?: string | null): Element {
   const r = ctx.doc.createElementNS(W, "w:r");
@@ -1241,6 +1252,10 @@ function appendInline(ctx: DocxCtx, node: Node, parent: Element, f: Fmt, del = f
       sizeHalfPt: fontSizeToHalfPt(el.style.fontSize) ?? f.sizeHalfPt,
       font: firstFontFamily(el.style.fontFamily) ?? f.font,
       cStyle: el.getAttribute("data-rdoc-cstyle") || f.cStyle,
+      dstrike: el.classList.contains("docx-dstrike") || (f.dstrike && el.getAttribute("data-rdoc-dstrike") !== "0"),
+      hidden: el.classList.contains("docx-hidden") || f.hidden,
+      spacingTw: letterSpacingTw(el.style.letterSpacing) ?? f.spacingTw,
+      uStyle: el.getAttribute("data-rdoc-u") ?? f.uStyle,
     };
     appendInline(ctx, el, parent, next, del, change, stash4);
   }
@@ -1269,7 +1284,16 @@ function makeParagraph(ctx: DocxCtx, src: HTMLElement, opts: { heading?: number;
   const p = ctx.doc.createElementNS(W, "w:p");
   const jc = JC_BY_ALIGN[src.style.textAlign || ""];
   const indentPx = parseFloat(src.style.marginLeft) || 0;
-  const lineHeight = parseFloat(src.style.lineHeight) || 0; // unitless multiple
+  const rightPx = parseFloat(src.style.marginRight) || 0;
+  const firstPx = parseFloat(src.style.textIndent) || 0; // > 0 first line, < 0 hanging
+  // A unitless line-height is a multiple; pt / px is an exact (or at-least) height.
+  const lhRaw = src.style.lineHeight;
+  const lhFixed = /(pt|px)$/.test(lhRaw) ? Math.round(parseFloat(lhRaw) * (lhRaw.endsWith("pt") ? 20 : 15)) : 0;
+  const lineHeight = lhFixed ? 0 : parseFloat(lhRaw) || 0;
+  const lineRule = src.getAttribute("data-rdoc-line-rule") === "atLeast" ? "atLeast" : "exact";
+  // Paragraph popover flags ("1" on, "0" off); data-rdoc-pedit says the DOM owns them over the stash.
+  const pEdited = src.hasAttribute("data-rdoc-pedit");
+  const flags: [string, string | null][] = [["w:keepNext", src.getAttribute("data-rdoc-keepnext")], ["w:keepLines", src.getAttribute("data-rdoc-keeplines")], ["w:widowControl", src.getAttribute("data-rdoc-widow")]];
   // Space before/after: only when set inline (margin-top/bottom present), so 0 round-trips too.
   const hasBefore = src.style.marginTop !== "";
   const hasAfter = src.style.marginBottom !== "";
@@ -1287,8 +1311,8 @@ function makeParagraph(ctx: DocxCtx, src: HTMLElement, opts: { heading?: number;
   const shadeHex = toHex6(src.style.backgroundColor); // paragraph shading -> w:shd
   const borders = blockBorders(src); // paragraph borders -> w:pBdr
   const pprStash = src.getAttribute("data-docx-ppr"); // unmodeled original pPr content to merge back
-  const pbb = keepsPageBreakBefore(src);
-  if (pbb || opts.heading || namedStyle || opts.listNumId || jc || revPara || sectXml || regenSect || tabStops || shadeHex || borders.length || indentPx > 0 || lineHeight > 0 || hasBefore || hasAfter || pprStash) {
+  const pbb = keepsPageBreakBefore(src) || src.getAttribute("data-rdoc-pbb") === "1"; // "1": set in the Paragraph popover
+  if (pbb || opts.heading || namedStyle || opts.listNumId || jc || revPara || sectXml || regenSect || tabStops || shadeHex || borders.length || indentPx > 0 || rightPx > 0 || firstPx || lineHeight > 0 || lhFixed || hasBefore || hasAfter || pprStash || flags.some(([, v]) => v)) {
     const pPr = ctx.doc.createElementNS(W, "w:pPr");
     if (opts.heading || namedStyle) {
       const st = ctx.doc.createElementNS(W, "w:pStyle");
@@ -1330,19 +1354,21 @@ function makeParagraph(ctx: DocxCtx, src: HTMLElement, opts: { heading?: number;
     const tabsEl = wTabsEl(ctx.doc, tabStops);
     if (tabsEl) pPr.appendChild(tabsEl);
     // schema order: w:spacing and w:ind come before w:jc; line + before/after share one element
-    if (lineHeight > 0 || hasBefore || hasAfter) {
+    if (lineHeight > 0 || lhFixed || hasBefore || hasAfter) {
       const sp = ctx.doc.createElementNS(W, "w:spacing");
       if (hasBefore) sp.setAttributeNS(W, "w:before", String(Math.round(beforePx * 15)));
       if (hasAfter) sp.setAttributeNS(W, "w:after", String(Math.round(afterPx * 15)));
-      if (lineHeight > 0) {
-        sp.setAttributeNS(W, "w:line", String(Math.round(lineHeight * 240)));
-        sp.setAttributeNS(W, "w:lineRule", "auto");
+      if (lineHeight > 0 || lhFixed) {
+        sp.setAttributeNS(W, "w:line", String(lhFixed || Math.round(lineHeight * 240)));
+        sp.setAttributeNS(W, "w:lineRule", lhFixed ? lineRule : "auto");
       }
       pPr.appendChild(sp);
     }
-    if (indentPx > 0) {
+    if (indentPx > 0 || rightPx > 0 || firstPx) {
       const ind = ctx.doc.createElementNS(W, "w:ind");
-      ind.setAttributeNS(W, "w:left", String(Math.round(indentPx * 15)));
+      if (indentPx > 0) ind.setAttributeNS(W, "w:left", String(Math.round(indentPx * 15)));
+      if (rightPx > 0) ind.setAttributeNS(W, "w:right", String(Math.round(rightPx * 15)));
+      if (firstPx) ind.setAttributeNS(W, firstPx > 0 ? "w:firstLine" : "w:hanging", String(Math.round(Math.abs(firstPx) * 15)));
       pPr.appendChild(ind);
     }
     if (jc) {
@@ -1370,7 +1396,13 @@ function makeParagraph(ctx: DocxCtx, src: HTMLElement, opts: { heading?: number;
       const sect = importPassthrough(ctx, sectXml);
       if (sect) pPr.appendChild(sect);
     }
-    if (pprStash) mergePPr(ctx, pPr, pprStash);
+    for (const [tag, v] of flags) {
+      if (v !== "1" && !(v === "0" && tag === "w:widowControl")) continue; // widow control is on by default
+      const e = ctx.doc.createElementNS(W, tag);
+      if (v === "0") e.setAttributeNS(W, "w:val", "0");
+      insertInOrder(pPr, e, PPR_ORDER);
+    }
+    if (pprStash) mergePPr(ctx, pPr, pprStash, pEdited);
     if (pbb) insertInOrder(pPr, ctx.doc.createElementNS(W, "w:pageBreakBefore"), PPR_ORDER);
     p.appendChild(pPr);
   }
@@ -1399,12 +1431,13 @@ function dropPlaceholderBr(el: Element): void {
 // Modeled pPr children (owned by the DOM state and rebuilt in makeParagraph);
 // w:spacing and w:ind get attribute-level treatment in mergePPr instead.
 const MODELED_PPR_W = new Set(["w:pStyle", "w:numPr", "w:pBdr", "w:shd", "w:tabs", "w:jc", "w:rPr", "w:sectPr", "w:pageBreakBefore"]);
+const PEDIT_PPR_W = new Set(["w:keepNext", "w:keepLines", "w:widowControl"]);
 
 /** Merge the stashed original pPr's unmodeled content into the freshly built pPr, at
     schema position. For w:spacing/w:ind only the unmodeled attributes are carried over
     (exact/atLeast line rules, first-line and hanging indents, ...); the DOM wins on the
     modeled ones so removals stick. */
-function mergePPr(ctx: DocxCtx, pPr: Element, stashXml: string): void {
+function mergePPr(ctx: DocxCtx, pPr: Element, stashXml: string, edited = false): void {
   const base = importPassthrough(ctx, stashXml);
   if (!base || base.tagName !== "w:pPr") return;
   for (const c of Array.from(base.children)) {
@@ -1431,6 +1464,11 @@ function mergePPr(ctx: DocxCtx, pPr: Element, stashXml: string): void {
       continue;
     }
     if (MODELED_PPR_W.has(tag)) continue;
+    if (edited) {
+      // Set in the paragraph popover: the DOM owns indents, line rule and the flow flags.
+      if (PEDIT_PPR_W.has(tag)) continue;
+      for (const a of tag === "w:ind" ? ["w:right", "w:end", "w:firstLine", "w:hanging", "w:firstLineChars", "w:hangingChars", "w:rightChars", "w:endChars"] : tag === "w:spacing" ? ["w:line", "w:lineRule"] : []) c.removeAttribute(a);
+    }
     if (tag === "w:spacing" || tag === "w:ind") {
       const built = Array.from(pPr.children).find((x) => x.tagName === tag);
       // A modeled value the DOM still shows as read keeps its exact twips (px rounding drift);
@@ -2826,6 +2864,7 @@ function addNewStyles(files: Record<string, Uint8Array>, styles: NewStyle[]): vo
   const SIDES = ["top", "right", "bottom", "left"] as const;
   const RPR_MODELED = new Set(["w:rFonts", "w:b", "w:i", "w:u", "w:strike", "w:color", "w:sz", "w:shd"]);
   const directChild = (parent: Element, tag: string): Element | undefined => Array.from(parent.children).find((c) => c.tagName === tag);
+  const defaultParaId = Array.from(doc.getElementsByTagName("w:style")).find((st) => (st.getAttributeNS(W, "type") ?? st.getAttribute("w:type")) === "paragraph" && /^(1|true|on)$/.test(st.getAttributeNS(W, "default") ?? st.getAttribute("w:default") ?? ""))?.getAttributeNS(W, "styleId") ?? (existingById.has("Normal") ? "Normal" : "");
   for (const s of styles) {
     const c = s.css;
     const prev = existingById.get(s.id);
@@ -2834,6 +2873,19 @@ function addNewStyles(files: Record<string, Uint8Array>, styles: NewStyle[]): vo
       st.setAttributeNS(W, "w:type", s.kind === "paragraph" ? "paragraph" : "character");
       st.setAttributeNS(W, "w:styleId", s.id);
       valEl(st, "w:name", s.name);
+    }
+    else directChild(st, "w:name")?.setAttributeNS(W, "w:val", s.name); // renamed
+    // Based on / next style, right after w:name in schema order; "" = the default paragraph style.
+    for (const [tag, v] of [["w:basedOn", s.basedOn], ["w:next", s.next]] as const) {
+      if (v === undefined || s.kind !== "paragraph") continue;
+      const old = directChild(st, tag);
+      if (old) st.removeChild(old);
+      const id = v || defaultParaId;
+      if (!id || id === s.id && tag === "w:basedOn") continue;
+      const e = el(tag);
+      e.setAttributeNS(W, "w:val", id);
+      const after = tag === "w:next" ? directChild(st, "w:basedOn") ?? directChild(st, "w:aliases") ?? directChild(st, "w:name") : directChild(st, "w:aliases") ?? directChild(st, "w:name");
+      st.insertBefore(e, after ? after.nextSibling : st.firstChild);
     }
     if (s.kind === "paragraph") {
       const hasBorder = SIDES.some((s) => parseCssBorder(c[`border-${s}`]));

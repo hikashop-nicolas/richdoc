@@ -122,6 +122,7 @@ export function createDocxAdapter(bytes: Uint8Array, preunzipped?: Record<string
       pageNumbering: "full",
       lineNumbering: "full",
       pageVAlign: true,
+      paragraphProps: true,
     },
   };
 }
