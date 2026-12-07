@@ -49,6 +49,7 @@ export interface PFmt {
   spaceAfterPx?: number; // fo:margin-bottom, in px
   shading?: string; // fo:background-color (paragraph shading), as CSS "#rrggbb"
   border?: string; // fo:border(-side) as a CSS declaration block ("border-top:1px solid #000;...")
+  extra?: string; // text-indent, margin-right, exact/at-least line height, direction, as CSS
 }
 export const ODF_ALIGN: Record<string, string> = { start: "left", left: "left", end: "right", right: "right", center: "center", justify: "justify" };
 

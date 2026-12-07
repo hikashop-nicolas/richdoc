@@ -165,18 +165,20 @@ function buildOdtTabStops(doc: Document, stops: { pos: number; val?: string; lea
     breakAfter / masterPage fields carry a section break (a new page, optionally with a
     different page master) so editing a paragraph does not drop it. */
 // Modeled style:paragraph-properties attributes (rebuilt from the DOM on save).
-const MODELED_PP_W = ["fo:text-align", "fo:margin-left", "fo:line-height", "fo:margin-top", "fo:margin-bottom", "fo:break-before", "fo:break-after", "fo:background-color", "fo:border", "fo:border-top", "fo:border-right", "fo:border-bottom", "fo:border-left"];
+const MODELED_PP_W = ["fo:text-align", "fo:margin-left", "fo:line-height", "fo:margin-top", "fo:margin-bottom", "fo:break-before", "fo:break-after", "fo:background-color", "fo:border", "fo:border-top", "fo:border-right", "fo:border-bottom", "fo:border-left", "fo:text-indent", "fo:margin-right"];
 
 // Attributes the paragraph popover owns once it has edited a paragraph.
 const PEDIT_PP_W = ["fo:text-indent", "fo:margin-right", "style:line-height-at-least", "fo:keep-with-next", "fo:keep-together", "fo:widows", "fo:orphans"];
-/** The paragraph popover's properties (first line / hanging, right indent, exact or at-least line
-    height, keep and widow flags, page break before) as ODF paragraph-properties attributes. */
+/** The paragraph popover's properties (exact indents, pt or at-least line height, keep and widow
+    flags, page break before) as ODF paragraph-properties attributes. */
 function popoverParaAttrs(el: HTMLElement): Record<string, string> | null {
   const out: Record<string, string> = {};
-  const first = parseFloat(el.style.textIndent) || 0;
-  if (first) out["fo:text-indent"] = pxToCm(first);
-  const right = parseFloat(el.style.marginRight) || 0;
-  if (right > 0) out["fo:margin-right"] = pxToCm(right);
+  if (el.hasAttribute("data-rdoc-pedit")) { // exact cm, paraStyleFor rounds to whole px
+    const first = parseFloat(el.style.textIndent) || 0;
+    if (first) out["fo:text-indent"] = pxToCm(first);
+    const right = parseFloat(el.style.marginRight) || 0;
+    if (right > 0) out["fo:margin-right"] = pxToCm(right);
+  }
   const lh = el.style.lineHeight;
   if (/(pt|px)$/.test(lh)) {
     const px = parseFloat(lh) * (lh.endsWith("pt") ? 4 / 3 : 1);
@@ -191,11 +193,16 @@ function popoverParaAttrs(el: HTMLElement): Record<string, string> | null {
   return Object.keys(out).length || el.hasAttribute("data-rdoc-pedit") ? out : null;
 }
 
-function paraStyleFor(doc: Document, auto: Element, created: Map<string, string>, p: { align?: string; indentPx?: number; lineHeight?: number; spaceBeforePx?: number; spaceAfterPx?: number; parent?: string; breakBefore?: string; breakAfter?: string; masterPage?: string; tabStops?: { pos: number; val?: string; leader?: string }[]; shading?: string; borders?: BlockBorderSide[]; stashXml?: string | null; extra?: Record<string, string> | null }): string | null {
+function paraStyleFor(doc: Document, auto: Element, created: Map<string, string>, p: { align?: string; indentPx?: number; lineHeight?: number; lineExactPx?: number; textIndentPx?: number; rightPx?: number; rtl?: boolean; spaceBeforePx?: number; spaceAfterPx?: number; parent?: string; breakBefore?: string; breakAfter?: string; masterPage?: string; tabStops?: { pos: number; val?: string; leader?: string }[]; shading?: string; borders?: BlockBorderSide[]; stashXml?: string | null; extra?: Record<string, string> | null }): string | null {
   const a = p.align ? ODF_ALIGN[p.align] : undefined;
-  const align = a && a !== "left" ? a : undefined;
+  // Right to left, start is the right edge: left is written as such, and so is right.
+  const rtl = !!p.rtl;
+  const align = a && (a !== "left" || rtl) ? a : undefined;
   const indentPx = p.indentPx && p.indentPx > 0 ? Math.round(p.indentPx) : undefined;
   const lineHeight = p.lineHeight && p.lineHeight > 0 ? p.lineHeight : undefined;
+  const lineExact = p.lineExactPx && p.lineExactPx > 0 ? Math.round(p.lineExactPx * 10) / 10 : undefined;
+  const textIndent = p.textIndentPx ? Math.round(p.textIndentPx) : undefined;
+  const right = p.rightPx && p.rightPx > 0 ? Math.round(p.rightPx) : undefined;
   const before = p.spaceBeforePx; // may be 0 (explicit "no space"); undefined = not set
   const after = p.spaceAfterPx;
   const { breakBefore, breakAfter, masterPage, stashXml } = p;
@@ -204,8 +211,8 @@ function paraStyleFor(doc: Document, auto: Element, created: Map<string, string>
   const borders = p.borders && p.borders.length ? p.borders : undefined;
   const extra = p.extra ?? undefined; // paragraph popover attributes ({} = edited, all off)
   // With no direct formatting and no section break / tabs / stash, reference the named style.
-  if (!align && !indentPx && !lineHeight && before === undefined && after === undefined && !breakBefore && !breakAfter && !masterPage && !tabStops && !shading && !borders && !stashXml && !(extra && Object.keys(extra).length)) return null;
-  const key = `p_${align ?? ""}_${indentPx ?? ""}_${lineHeight ?? ""}_${before ?? ""}_${after ?? ""}_${p.parent ?? ""}_${breakBefore ?? ""}_${breakAfter ?? ""}_${masterPage ?? ""}_${tabStops ? JSON.stringify(tabStops) : ""}_${shading ?? ""}_${borders ? borders.map((b) => `${b.side}${b.px}${b.style}${b.hex}`).join(",") : ""}_${stashXml ?? ""}_${extra ? JSON.stringify(extra) : ""}`;
+  if (!align && !indentPx && !lineHeight && !lineExact && !textIndent && !right && !rtl && before === undefined && after === undefined && !breakBefore && !breakAfter && !masterPage && !tabStops && !shading && !borders && !stashXml && !(extra && Object.keys(extra).length)) return null;
+  const key = `p_${align ?? ""}_${indentPx ?? ""}_${lineHeight ?? ""}_${lineExact ?? ""}_${textIndent ?? ""}_${right ?? ""}_${rtl ? "r" : ""}_${before ?? ""}_${after ?? ""}_${p.parent ?? ""}_${breakBefore ?? ""}_${breakAfter ?? ""}_${masterPage ?? ""}_${tabStops ? JSON.stringify(tabStops) : ""}_${shading ?? ""}_${borders ? borders.map((b) => `${b.side}${b.px}${b.style}${b.hex}`).join(",") : ""}_${stashXml ?? ""}_${extra ? JSON.stringify(extra) : ""}`;
   const existing = created.get(key);
   if (existing) return existing;
   const name = `OT_p${created.size}`;
@@ -236,9 +243,15 @@ function paraStyleFor(doc: Document, auto: Element, created: Map<string, string>
     pp = doc.createElementNS(NS.style, "style:paragraph-properties");
     st.insertBefore(pp, st.firstChild);
   }
-  if (align) pp.setAttributeNS(NS.fo, "fo:text-align", align === "right" ? "end" : align === "center" ? "center" : "justify");
+  if (align) pp.setAttributeNS(NS.fo, "fo:text-align", rtl && (align === "left" || align === "right") ? (align === "left" ? "end" : "start") : align === "right" ? "end" : align === "center" ? "center" : "justify");
+  if (rtl) pp.setAttributeNS(NS.style, "style:writing-mode", "rl-tb");
+  else if (/^rl/.test(pp.getAttribute("style:writing-mode") ?? "")) pp.removeAttribute("style:writing-mode");
   if (indentPx) pp.setAttributeNS(NS.fo, "fo:margin-left", `${Math.round((indentPx / (96 / 2.54)) * 1000) / 1000}cm`);
+  if (right) pp.setAttributeNS(NS.fo, "fo:margin-right", pxToCm(right));
+  if (textIndent) pp.setAttributeNS(NS.fo, "fo:text-indent", textIndent < 0 ? `-${pxToCm(-textIndent)}` : pxToCm(textIndent));
+  if (lineHeight || lineExact) for (const k of ["line-height-at-least", "line-spacing"]) pp.removeAttributeNS(NS.style, k);
   if (lineHeight) pp.setAttributeNS(NS.fo, "fo:line-height", `${Math.round(lineHeight * 100)}%`);
+  else if (lineExact) pp.setAttributeNS(NS.fo, "fo:line-height", pxToCm(lineExact));
   if (before !== undefined) pp.setAttributeNS(NS.fo, "fo:margin-top", pxToCm(before));
   if (after !== undefined) pp.setAttributeNS(NS.fo, "fo:margin-bottom", pxToCm(after));
   if (breakBefore) pp.setAttributeNS(NS.fo, "fo:break-before", breakBefore);
@@ -264,6 +277,8 @@ interface RefMeta {
   text: string;
   resolved: boolean;
   paraId: string;
+  annot?: string; // the annotation as read, reused while its text is unchanged
+  orig?: string; // its text as read
 }
 interface OdfCtx {
   doc: Document;
@@ -277,7 +292,7 @@ interface OdfCtx {
   refMeta: Map<string, RefMeta>; // comment id -> metadata, gathered from the body refs
   rangedIds: Set<string>; // comment ids that wrap a text range (vs a point comment)
   done: Map<string, boolean>; // resolve state keyed by comment paraId
-  changes: { id: string; type: "insertion" | "deletion"; author: string; date: string; deleted?: string }[]; // tracked changes to emit
+  changes: { id: string; type: "insertion" | "deletion" | "format"; author: string; date: string; deleted?: string }[]; // tracked changes to emit
   notesById?: Map<string, Note>; // footnote/endnote bodies, to rebuild inline text:note from refs
   forms?: Element | null; // office:forms as read (form controls), made when a new control needs it
   styleUses?: Map<string, number>; // graphic style-name -> how many frames use it (file and editor)
@@ -445,6 +460,14 @@ function fillControl(c: Element, info: FieldInfo, el: HTMLElement, props: boolea
 /** Build an office:annotation element for a comment id from its gathered metadata. */
 function makeAnnotation(ctx: OdfCtx, id: string): Element {
   const m = ctx.refMeta.get(id);
+  const resolvedNow = (m && ctx.done.get(m.paraId)) ?? m?.resolved ?? false;
+  const kept = m?.annot && m.text === m.orig ? importPassthrough(ctx.doc, m.annot) : null;
+  if (kept) {
+    kept.setAttributeNS(NS.office, "office:name", id);
+    if (resolvedNow) kept.setAttributeNS(NS.loext, "loext:resolved", "true");
+    else kept.removeAttribute("loext:resolved");
+    return kept;
+  }
   const an = ctx.doc.createElementNS(NS.office, "office:annotation");
   an.setAttributeNS(NS.office, "office:name", id);
   const resolved = (m && ctx.done.get(m.paraId)) ?? m?.resolved ?? false;
@@ -1020,6 +1043,11 @@ function htmlInlineToOdf(node: Node, parent: Element, f: Fmt, ctx: OdfCtx, rprSt
       parent.appendChild(ctx.doc.createElementNS(NS.text, "text:tab"));
       continue;
     }
+    // A page break typed in the text: the paragraph is split there (applyPageBreaks).
+    if (el.hasAttribute("data-docx-pagebreak")) {
+      if (el.getAttribute("data-docx-pagebreak") === "manual") parent.appendChild(ctx.doc.createElementNS(TMP_NS, "rdoc:pagebreak"));
+      continue;
+    }
     if (tag === "br") {
       parent.appendChild(ctx.doc.createElementNS(NS.text, "text:line-break"));
       continue;
@@ -1130,6 +1158,19 @@ function htmlInlineToOdf(node: Node, parent: Element, f: Fmt, ctx: OdfCtx, rprSt
       parent.appendChild(end);
       continue;
     }
+    if (el.classList.contains("docx-rpr-change")) {
+      // tracked formatting change: a change-start/end range over its text, a format-change region
+      const id = `ct${ctx.changes.length + 1}`;
+      ctx.changes.push({ id, type: "format", author: el.getAttribute("data-rev-author") ?? "", date: el.getAttribute("data-rev-date") ?? "" });
+      const start = ctx.doc.createElementNS(NS.text, "text:change-start");
+      start.setAttributeNS(NS.text, "text:change-id", id);
+      parent.appendChild(start);
+      htmlInlineToOdf(el, parent, f, ctx, stash4);
+      const end = ctx.doc.createElementNS(NS.text, "text:change-end");
+      end.setAttributeNS(NS.text, "text:change-id", id);
+      parent.appendChild(end);
+      continue;
+    }
     if (el.classList.contains("docx-del")) {
       // tracked deletion: a point marker in the body; the removed text lives in the region
       const id = `ct${ctx.changes.length + 1}`;
@@ -1188,7 +1229,8 @@ function htmlInlineToOdf(node: Node, parent: Element, f: Fmt, ctx: OdfCtx, rprSt
       smallCaps: el.style.getPropertyValue("font-variant") ? el.style.getPropertyValue("font-variant").includes("small-caps") : f.smallCaps,
       dstrike: el.classList.contains("docx-dstrike") || f.dstrike,
       hidden: el.classList.contains("docx-hidden") || f.hidden,
-      spacing: el.style.letterSpacing && el.style.letterSpacing !== "normal" ? el.style.letterSpacing : f.spacing,
+      // pt comes from More text options; the reader shows the stashed value in px, display only.
+      spacing: el.style.letterSpacing.endsWith("pt") ? el.style.letterSpacing : f.spacing,
       uStyle: el.getAttribute("data-rdoc-u") ?? f.uStyle,
     };
     htmlInlineToOdf(el, parent, next, ctx, stash4);
@@ -1274,23 +1316,76 @@ function listStyleFor(ctx: OdfCtx, ordered: boolean, start = 1): string {
   return name;
 }
 
-function htmlListToOdf(el: HTMLElement, ctx: OdfCtx, styled?: string): Element {
+/** The list's kind and label now, in the form the reader recorded (data-odt-lsig). */
+const listSigOf = (el: Element): string => {
+  const fmt = el.getAttribute("data-rdoc-lfmt");
+  return `${el.tagName.toLowerCase()}|${fmt ? `${fmt}|${el.getAttribute("data-rdoc-ltext") ?? ""}` : "|"}`;
+};
+/** True when a read list and all its sublists still have the kind and label they were read with. */
+function untouchedListTree(el: Element): boolean {
+  if (!el.hasAttribute("data-odt-lsig")) return false;
+  const lists = [el, ...Array.from(el.querySelectorAll("ul, ol"))];
+  return lists.every((l) => l.getAttribute("data-odt-lsig") === listSigOf(l));
+}
+const BLOCK_TAGS = /^(p|h[1-6]|div|table|ul|ol|blockquote|pre)$/;
+
+function htmlListToOdf(el: HTMLElement, ctx: OdfCtx, styled?: string, keep?: boolean): Element {
   const ordered = el.tagName.toLowerCase() === "ol";
   const start = ordered ? Math.max(1, parseInt(el.getAttribute("start") || "1", 10) || 1) : 1;
   const list = ctx.doc.createElementNS(NS.text, "text:list");
-  // A list styled in the editor: one list style from its levels, for the list and its sublists.
-  if (styled === undefined && isStyledTree(el)) styled = styledListStyle(ctx, treeLevels(el), start);
-  list.setAttributeNS(NS.text, "text:style-name", styled ?? listStyleFor(ctx, ordered, start));
+  const top = keep === undefined;
+  // A read list unchanged in kind and label keeps its own list style (indents, labels, fonts).
+  if (top) keep = untouchedListTree(el);
+  const own = keep ? el.getAttribute("data-odt-list") : null;
+  if (keep) {
+    if (own) list.setAttributeNS(NS.text, "text:style-name", own);
+    else if (top) list.setAttributeNS(NS.text, "text:style-name", listStyleFor(ctx, ordered, start));
+    try {
+      for (const [k, v] of JSON.parse(el.getAttribute("data-odt-lattrs") ?? "[]") as [string, string][]) {
+        const ns = k.startsWith("xml:") ? "http://www.w3.org/XML/1998/namespace" : NS.text;
+        if (k.startsWith("text:") || k.startsWith("xml:")) list.setAttributeNS(ns, k, v);
+      }
+    } catch {
+      /* no attributes kept */
+    }
+  } else {
+    // A list styled in the editor: one list style from its levels, for the list and its sublists.
+    if (styled === undefined && isStyledTree(el)) styled = styledListStyle(ctx, treeLevels(el), start);
+    list.setAttributeNS(NS.text, "text:style-name", styled ?? listStyleFor(ctx, ordered, start));
+  }
   for (const li of Array.from(el.children)) {
     if (li.tagName.toLowerCase() !== "li") continue;
-    const item = ctx.doc.createElementNS(NS.text, "text:list-item");
-    const p = ctx.doc.createElementNS(NS.text, "text:p");
-    htmlInlineToOdf(li, p, FMT0, ctx);
-    item.appendChild(p);
-    for (const nested of Array.from(li.children)) {
-      const nt = nested.tagName.toLowerCase();
-      if (nt === "ul" || nt === "ol") item.appendChild(htmlListToOdf(nested as HTMLElement, ctx, styled));
+    const item = ctx.doc.createElementNS(NS.text, li.hasAttribute("data-odt-header") ? "text:list-header" : "text:list-item");
+    const pstyle = li.getAttribute("data-odt-pstyle");
+    // Inline content runs become one paragraph each; blocks and sublists keep their order.
+    let run: Node[] = [];
+    const flush = (force = false): void => {
+      const has = run.some((n) => n.nodeType === 1 || (n.textContent ?? "").trim());
+      if (has || force) {
+        const holder = li.ownerDocument.createElement("p");
+        for (const n of run) holder.appendChild(n.cloneNode(true));
+        dropPlaceholderBr(holder);
+        const p = ctx.doc.createElementNS(NS.text, "text:p");
+        if (pstyle) p.setAttributeNS(NS.text, "text:style-name", pstyle);
+        htmlInlineToOdf(holder, p, FMT0, ctx);
+        item.appendChild(p);
+      }
+      run = [];
+    };
+    for (const n of Array.from(li.childNodes)) {
+      const tag = n.nodeType === 1 ? (n as Element).tagName.toLowerCase() : "";
+      if (tag && (n as Element).hasAttribute("data-docx-pagebreak")) continue; // shown only; the break rides the style
+      if (tag === "ul" || tag === "ol") {
+        flush();
+        item.appendChild(htmlListToOdf(n as HTMLElement, ctx, styled, keep));
+      } else if (BLOCK_TAGS.test(tag) && !(n as Element).classList.contains("docx-shape")) {
+        flush();
+        const b = htmlBlockToOdf(n, ctx);
+        if (b) item.appendChild(b);
+      } else run.push(n);
     }
+    // An item holding only a sublist stays so (a skipped level); an empty one keeps a paragraph.
+    flush(!item.firstChild);
     list.appendChild(item);
   }
   return list;
@@ -1576,7 +1671,145 @@ function dropPlaceholderBr(el: Element): void {
   }
 }
 
+// Section and index markers become placeholders, nested back into their element by nestWraps.
+const TMP_NS = "urn:richdoc:odt-tmp";
 function htmlBlockToOdf(node: Node, ctx: OdfCtx): Element | null {
+  if (node.nodeType === 1) {
+    const el = node as HTMLElement;
+    const open = el.getAttribute("data-odt-wrap-open"), close = el.getAttribute("data-odt-wrap-close");
+    if (open !== null || close !== null) {
+      const m = ctx.doc.createElementNS(TMP_NS, open !== null ? "rdoc:open" : "rdoc:close");
+      m.setAttribute("id", open ?? close ?? "");
+      m.setAttribute("kind", el.getAttribute("data-odt-wrap") ?? "");
+      if (open !== null) m.setAttribute("xml", el.getAttribute("data-odt-wrap-xml") ?? "");
+      return m;
+    }
+    const b = blockToOdf(el, ctx);
+    if (b && el.hasAttribute("data-odt-inidx")) b.setAttributeNS(TMP_NS, "rdoc:inidx", "1");
+    return b;
+  }
+  return blockToOdf(node, ctx);
+}
+
+/** Nest the blocks between each open/close placeholder pair into its section, or put the kept
+    index in place of its shown body. A lost close ends at its container's end; a lost open
+    leaves the blocks where they are. */
+function nestWraps(root: Element): void {
+  const isTmp = (e: Element | null, local: string) => !!e && e.namespaceURI === TMP_NS && e.localName === local;
+  const names = new Set<string>();
+  const walk = (parent: Element): void => {
+    for (let c = parent.firstElementChild; c; ) {
+      const next = c.nextElementSibling;
+      if (isTmp(c, "close")) c.remove();
+      else if (isTmp(c, "open")) {
+        const id = c.getAttribute("id"), kind = c.getAttribute("kind");
+        const made = importPassthrough(root.ownerDocument, c.getAttribute("xml") ?? "");
+        const name = made?.getAttribute("text:name") ?? "";
+        const dup = !!name && names.has(name);
+        if (name) names.add(name);
+        // The blocks up to the matching close.
+        const inside: Element[] = [];
+        let end = next;
+        while (end && !(isTmp(end, "close") && end.getAttribute("id") === id)) {
+          inside.push(end);
+          end = end.nextElementSibling;
+        }
+        const after = end ? end.nextElementSibling : null;
+        end?.remove();
+        if (made && !dup && kind === "index") {
+          for (const b of inside) if (b.hasAttributeNS(TMP_NS, "inidx")) b.remove();
+          parent.insertBefore(made, c);
+          // Anything typed beside the index stays after it.
+          for (const b of inside) if (b.parentNode) parent.insertBefore(b, c);
+        } else if (made && !dup) {
+          parent.insertBefore(made, c);
+          for (const b of inside) made.appendChild(b);
+          walk(made);
+        }
+        c.remove();
+        c = made && !dup ? after : next;
+        continue;
+      } else walk(c);
+      c = next;
+    }
+  };
+  walk(root);
+  for (const e of Array.from(root.getElementsByTagName("*"))) e.removeAttributeNS(TMP_NS, "inidx");
+}
+
+/** A paragraph style like `name` (automatic: a copy; named: a child) that starts a new page. */
+function breakStyleFor(ctx: OdfCtx, name: string): string {
+  const key = `pb:${name}`;
+  const had = ctx.created.get(key);
+  if (had) return had;
+  const auto = name ? Array.from(ctx.auto.children).find((c) => c.getAttribute("style:family") === "paragraph" && c.getAttribute("style:name") === name) : undefined;
+  const st = auto ? (auto.cloneNode(true) as Element) : ctx.doc.createElementNS(NS.style, "style:style");
+  st.setAttributeNS(NS.style, "style:family", "paragraph");
+  if (!auto && name) st.setAttributeNS(NS.style, "style:parent-style-name", name);
+  st.removeAttribute("style:master-page-name");
+  let pp = Array.from(st.children).find((c) => c.tagName === "style:paragraph-properties");
+  if (!pp) {
+    pp = ctx.doc.createElementNS(NS.style, "style:paragraph-properties");
+    st.insertBefore(pp, st.firstChild);
+  }
+  pp.setAttributeNS(NS.fo, "fo:break-before", "page");
+  const taken = new Set(Array.from(ctx.auto.children).map((c) => c.getAttribute("style:name")));
+  let n = 1;
+  while (taken.has(`OT_pb${n}`)) n++;
+  st.setAttributeNS(NS.style, "style:name", `OT_pb${n}`);
+  const out = equivalentStyleName(ctx.auto, st) ?? (ctx.auto.appendChild(st), `OT_pb${n}`);
+  ctx.created.set(key, out);
+  return out;
+}
+
+/** Turn page break placeholders into ODF: a paragraph split where the break was typed, the part
+    after it on a style with fo:break-before="page"; one between blocks breaks before the next. */
+function applyPageBreaks(root: Element, ctx: OdfCtx): void {
+  const isPara = (e: Element | null) => !!e && e.namespaceURI === NS.text && (e.localName === "p" || e.localName === "h");
+  const marks = Array.from(root.getElementsByTagNameNS(TMP_NS, "pagebreak"));
+  for (const m of marks) {
+    let p: Element | null = m.parentElement;
+    while (p && !isPara(p) && p !== root) p = p.parentElement;
+    if (!p || p === root || !isPara(p)) {
+      // Between blocks: the next paragraph starts the page (a new empty one when none follows).
+      let next = m.nextElementSibling;
+      if (!isPara(next)) {
+        next = ctx.doc.createElementNS(NS.text, "text:p");
+        m.parentNode!.insertBefore(next, m.nextSibling);
+      }
+      next!.setAttributeNS(NS.text, "text:style-name", breakStyleFor(ctx, next!.getAttribute("text:style-name") ?? ""));
+      m.remove();
+      continue;
+    }
+    // Split p at m, cloning the inline elements on the path for the part after it.
+    const path: Element[] = [];
+    for (let a = m.parentElement; a && a !== p; a = a.parentElement) path.unshift(a);
+    const containers = [p, ...path];
+    const clones = containers.map((c) => c.cloneNode(false) as Element);
+    for (let i = 1; i < clones.length; i++) clones[i - 1]!.appendChild(clones[i]!);
+    for (let i = containers.length - 1; i >= 0; i--) {
+      const ref: Node = i === containers.length - 1 ? m : containers[i + 1]!;
+      while (ref.nextSibling) clones[i]!.appendChild(ref.nextSibling);
+    }
+    m.remove();
+    const right = clones[0]!;
+    right.removeAttribute("xml:id");
+    right.removeAttribute("text:id");
+    for (const c of clones.slice(1).reverse()) if (!c.firstChild) c.remove();
+    const blank = (e: Element) => !(e.textContent ?? "").length && Array.from(e.getElementsByTagName("*")).every((x) => x.localName === "span");
+    const style = p.getAttribute("text:style-name") ?? "";
+    if (blank(p)) {
+      // Nothing before the break: this paragraph itself starts the page.
+      p.replaceChildren(...Array.from(right.childNodes));
+      p.setAttributeNS(NS.text, "text:style-name", breakStyleFor(ctx, style));
+      continue;
+    }
+    right.setAttributeNS(NS.text, "text:style-name", breakStyleFor(ctx, style));
+    p.parentNode!.insertBefore(right, p.nextSibling);
+  }
+}
+
+function blockToOdf(node: Node, ctx: OdfCtx): Element | null {
   if (node.nodeType === 3) {
     if (!(node.textContent ?? "").trim()) return null;
     const p = ctx.doc.createElementNS(NS.text, "text:p");
@@ -1598,16 +1831,24 @@ function htmlBlockToOdf(node: Node, ctx: OdfCtx): Element | null {
     return frame;
   }
   // A section-break page boundary is display-only; the real break rides the paragraph's style.
+  if (el.getAttribute("data-docx-pagebreak") === "manual") return ctx.doc.createElementNS(TMP_NS, "rdoc:pagebreak");
   if (el.getAttribute("data-docx-pagebreak")) return null;
   const stash = el.getAttribute("data-odt-xml");
   if (stash) return el.hasAttribute("data-shape-edit") ? editedShapeNode(el, stash, ctx) : importPassthrough(ctx.doc, stash);
   if (tag === "ul" || tag === "ol") return htmlListToOdf(el, ctx);
-  const applyAlign = (block: Element): void => {
-    const base = el.getAttribute("data-rdoc-style") || undefined; // a named paragraph style
+  const applyAlign = (block: Element, hlevel?: number): void => {
+    // A named paragraph style; a heading keeps its own style while its level is unchanged.
+    const hstyle = hlevel && Number(el.getAttribute("data-odt-hlevel")) === hlevel ? el.getAttribute("data-odt-hstyle") : null;
+    const base = el.getAttribute("data-rdoc-style") || hstyle || (hlevel ? null : el.getAttribute("data-odt-pstyle")) || undefined;
     const name = paraStyleFor(ctx.doc, ctx.auto, ctx.created, {
       align: el.style.textAlign || undefined,
       indentPx: parseFloat(el.style.marginLeft) || undefined,
-      lineHeight: /(pt|px)$/.test(el.style.lineHeight) ? undefined : parseFloat(el.style.lineHeight) || undefined,
+      // A line height in px is exact; max()/calc() are at-least/leading, kept by the stash.
+      lineHeight: /^[\d.]+$/.test(el.style.lineHeight) ? parseFloat(el.style.lineHeight) : undefined,
+      lineExactPx: /^[\d.]+px$/.test(el.style.lineHeight) ? parseFloat(el.style.lineHeight) : undefined,
+      textIndentPx: parseFloat(el.style.textIndent) || undefined,
+      rightPx: parseFloat(el.style.marginRight) || undefined,
+      rtl: el.style.direction === "rtl",
       spaceBeforePx: el.style.marginTop !== "" ? parseFloat(el.style.marginTop) || 0 : undefined,
       spaceAfterPx: el.style.marginBottom !== "" ? parseFloat(el.style.marginBottom) || 0 : undefined,
       parent: base,
@@ -1627,8 +1868,11 @@ function htmlBlockToOdf(node: Node, ctx: OdfCtx): Element | null {
   const m = /^h([1-6])$/.exec(tag);
   if (m) {
     const h = ctx.doc.createElementNS(NS.text, "text:h");
-    h.setAttributeNS(NS.text, "text:outline-level", String(Math.min(3, Number(m[1]))));
-    applyAlign(h);
+    // h6 stands for levels 6-10 (data-rdoc-level), the levels ODF allows.
+    const deep = m[1] === "6" ? Number(el.getAttribute("data-rdoc-level")) : 0;
+    const level = deep >= 6 && deep <= 10 ? deep : Number(m[1]);
+    h.setAttributeNS(NS.text, "text:outline-level", String(level));
+    applyAlign(h, level);
     dropPlaceholderBr(el);
     htmlInlineToOdf(el, h, FMT0, ctx);
     return h;
@@ -1719,6 +1963,8 @@ function applyHeaderFooter(files: Record<string, Uint8Array>, parts: { path: str
       if (block) el.appendChild(block);
     }
     seatHoisted(ctx);
+    nestWraps(el);
+    applyPageBreaks(el, ctx);
     if (!el.firstChild) el.appendChild(doc.createElementNS(NS.text, "text:p"));
   }
   addManifestEntries(files, ctx.pics);
@@ -1733,7 +1979,7 @@ function buildTrackedChanges(ctx: OdfCtx): Element | null {
   for (const ch of ctx.changes) {
     const region = ctx.doc.createElementNS(NS.text, "text:changed-region");
     region.setAttributeNS(NS.text, "text:id", ch.id);
-    const kind = ctx.doc.createElementNS(NS.text, ch.type === "insertion" ? "text:insertion" : "text:deletion");
+    const kind = ctx.doc.createElementNS(NS.text, ch.type === "insertion" ? "text:insertion" : ch.type === "format" ? "text:format-change" : "text:deletion");
     const info = ctx.doc.createElementNS(NS.office, "office:change-info");
     if (ch.author) {
       const cr = ctx.doc.createElementNS(NS.dc, "dc:creator");
@@ -1949,7 +2195,9 @@ function addOdtStyles(files: Record<string, Uint8Array>, styles: NewStyle[]): vo
         if (c["margin-left"]) pp.setAttributeNS(NS.fo, "fo:margin-left", pxToCm(parseFloat(c["margin-left"])));
         if (c["margin-top"]) pp.setAttributeNS(NS.fo, "fo:margin-top", pxToCm(parseFloat(c["margin-top"])));
         if (c["margin-bottom"]) pp.setAttributeNS(NS.fo, "fo:margin-bottom", pxToCm(parseFloat(c["margin-bottom"])));
-        if (c["line-height"]) pp.setAttributeNS(NS.fo, "fo:line-height", `${Math.round(parseFloat(c["line-height"]) * 100)}%`);
+        const lh = c["line-height"] ?? "";
+        if (/^[\d.]+$/.test(lh)) pp.setAttributeNS(NS.fo, "fo:line-height", `${Math.round(parseFloat(lh) * 100)}%`);
+        else if (/^[\d.]+px$/.test(lh)) pp.setAttributeNS(NS.fo, "fo:line-height", pxToCm(parseFloat(lh)));
         if (c["background-color"]) pp.setAttributeNS(NS.fo, "fo:background-color", c["background-color"]);
         for (const { side, b } of pBorders) pp.setAttributeNS(NS.fo, `fo:border-${side}`, `${pxToCm(b!.px)} ${b!.style} #${b!.hex.toLowerCase()}`);
         // Tab stops as part of the style: re-derive style:tab-stops from the css JSON.
@@ -2031,6 +2279,8 @@ function buildOdtFiles(html: string, original: Uint8Array, opts?: OdtOpts): Reco
       text: ref.getAttribute("data-comment-text") ?? "",
       resolved: ref.getAttribute("data-comment-resolved") === "1",
       paraId: ref.getAttribute("data-comment-paraid") ?? id,
+      annot: ref.getAttribute("data-odt-annot") ?? undefined,
+      orig: ref.getAttribute("data-comment-text") ?? "",
     });
   }
   const rangedIds = new Set(
@@ -2047,6 +2297,8 @@ function buildOdtFiles(html: string, original: Uint8Array, opts?: OdtOpts): Reco
     if (block) body.appendChild(block);
   }
   seatHoisted(ctx);
+  nestWraps(body);
+  applyPageBreaks(body, ctx);
   if (!body.firstChild) body.appendChild(doc.createElementNS(NS.text, "text:p"));
   const tc = buildTrackedChanges(ctx); // tracked-changes region goes first in office:text
   if (tc) body.insertBefore(tc, body.firstChild);

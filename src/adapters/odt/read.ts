@@ -12,6 +12,7 @@ import { fieldHtml } from "../../core/feature/form-fields";
 import { ODF_ALIGN, escapeHtml, escapeAttr, inlinePass, blockPass, passthroughAttr, serializePassthrough, FMT0, IMG_MIME, odtTableRows } from "./shared";
 import type { Fmt, PFmt } from "./shared";
 import { collectGraphicStyles, readOdtLayout } from "./image-layout";
+import { clipCss } from "./crop";
 import { odtChartSvgUrl, readOdtChart } from "./chart";
 import { chartXmlIn, objectDir } from "./chart-hooks";
 import type { GraphicStyleInfo } from "./image-layout";
@@ -37,6 +38,56 @@ function lenToPx(v: string | null | undefined): number | undefined {
   const m = /^([\d.]+)(cm|mm|in|pt|px)$/.exec(v.trim());
   return m ? parseFloat(m[1]!) * PX_PER[m[2] as keyof typeof PX_PER] : undefined;
 }
+/** A signed ODF length (a first-line indent may be negative) to CSS px. */
+const signedPx = (v: string | null | undefined): number | undefined => {
+  const t = (v ?? "").trim();
+  const px = lenToPx(t.replace(/^-/, ""));
+  return px === undefined ? undefined : t.startsWith("-") ? -px : px;
+};
+
+/** Display-only text effects as CSS: letter spacing, shadow, outline, relief; double underline
+    is reported apart since it goes on the <u>. The style stash keeps them on save. */
+function textFx(tp: Element | undefined | null): { css: string[]; double: boolean } {
+  const css: string[] = [];
+  if (!tp) return { css, double: false };
+  const ls = tp.getAttribute("fo:letter-spacing");
+  const lsPx = ls && ls !== "normal" ? signedPx(ls) : undefined;
+  if (lsPx) css.push(`letter-spacing:${Math.round(lsPx * 10) / 10}px`);
+  const sh = (tp.getAttribute("fo:text-shadow") ?? "").trim();
+  // Offsets alone get a soft grey, as LibreOffice draws them.
+  if (sh && sh !== "none") css.push(`text-shadow:${sh.split(/\s+/).every((p) => /^-?[\d.]+[a-z]*$/i.test(p)) ? `${sh} rgba(0,0,0,.35)` : sh}`);
+  if (tp.getAttribute("style:text-outline") === "true") css.push("-webkit-text-stroke:0.6px currentColor", "-webkit-text-fill-color:transparent");
+  const relief = tp.getAttribute("style:font-relief");
+  if (relief === "embossed") css.push("text-shadow:-1px -1px 0 rgba(255,255,255,.8),1px 1px 0 rgba(0,0,0,.35)");
+  else if (relief === "engraved") css.push("text-shadow:1px 1px 0 rgba(255,255,255,.8),-1px -1px 0 rgba(0,0,0,.35)");
+  const double = tp.getAttribute("style:text-underline-type") === "double" || tp.getAttribute("style:text-underline-style") === "double";
+  return { css, double };
+}
+
+/** Paragraph properties beyond the basic model, as CSS: first-line indent, right indent, exact /
+    at-least / leading line spacing and direction (start/end alignment follows the direction). */
+function paraExtraCss(pp: Element | undefined | null): { css: string[]; align?: string; rtl?: boolean } {
+  const css: string[] = [];
+  if (!pp) return { css };
+  const wm = pp.getAttribute("style:writing-mode") ?? "";
+  const rtl = wm.startsWith("rl") ? true : undefined;
+  if (rtl) css.push("direction:rtl");
+  const ti = signedPx(pp.getAttribute("fo:text-indent"));
+  if (ti) css.push(`text-indent:${Math.round(ti)}px`);
+  const mr = lenToPx(pp.getAttribute("fo:margin-right"));
+  if (mr && mr > 0) css.push(`margin-right:${Math.round(mr)}px`);
+  const lh = pp.getAttribute("fo:line-height");
+  const exact = lh && !lh.endsWith("%") ? lenToPx(lh) : undefined;
+  const least = lenToPx(pp.getAttribute("style:line-height-at-least"));
+  const gap = lenToPx(pp.getAttribute("style:line-spacing"));
+  // At least / leading have no CSS equal: shown near enough, kept on save by the style stash.
+  if (exact) css.push(`line-height:${Math.round(exact * 10) / 10}px`);
+  else if (least) css.push(`line-height:max(1.15em, ${Math.round(least)}px)`);
+  else if (gap) css.push(`line-height:calc(1.15em + ${Math.round(gap)}px)`);
+  const raw = pp.getAttribute("fo:text-align") ?? "";
+  const align = rtl && (raw === "start" || raw === "end") ? (raw === "start" ? "right" : "left") : undefined;
+  return { css, align, rtl };
+}
 
 /** Read a uniform page border from a page-layout-properties' fo:border (or fo:border-top). */
 function parseOdtPageBorder(props: Element, toPx: (v: string | null) => number | undefined): PageBorder | undefined {
@@ -56,7 +107,7 @@ function odtNumFormat(props: Element): string | undefined {
 
 /** Read context: the archive (for image data), the resolved style maps, and comment state. */
 interface ChangeInfo {
-  type: "insertion" | "deletion";
+  type: "insertion" | "deletion" | "format";
   author: string;
   date: string;
   deleted: string; // for deletions: the removed text
@@ -87,6 +138,8 @@ interface RCtx {
   openComment: Set<string>; // comment ranges currently open (reopened per paragraph)
   changes: Map<string, ChangeInfo>; // tracked-change id -> metadata
   openIns: Set<string>; // insertion ranges currently open (reopened per paragraph)
+  openFmt?: Set<string>; // format-change ranges currently open (reopened per paragraph)
+  handBack?: { close: [RangeKind, string][]; reopen: [RangeKind, string][] }; // ranges a nested element leaves to its parent
   graphicStyles: Map<string, GraphicStyleInfo>; // graphic style-name -> wrap properties
   hoist?: string[]; // block text boxes met in the paragraph being read, to place before it
   paraBreaks: Map<string, ParaBreak>; // paragraph style-name -> section break (the odt sectPr equivalent)
@@ -104,6 +157,9 @@ interface RCtx {
   shapes: ShapeCtx; // graphic styles and markers for drawing shapes
   controls?: Map<string, Element>; // form controls (office:forms) by id, for draw:control
   dataStyles?: Map<string, string>; // date/time data style name -> Word date pattern
+  autoParas?: Set<string>; // automatic paragraph style names (not usable as a parent)
+  textFx?: Map<string, { css: string[]; double: boolean }>; // text style-name -> display-only effects
+  hyph?: (styleName: string) => string | null; // a paragraph style's hyphenation language, when it hyphenates
 }
 
 /** Date and time data styles as Word patterns (dd/MM/yyyy, HH:mm), by style name. */
@@ -245,17 +301,23 @@ function readChanges(body: Element): Map<string, ChangeInfo> {
     if (!id) continue;
     const ins = region.getElementsByTagName("text:insertion")[0];
     const del = region.getElementsByTagName("text:deletion")[0];
-    const info = (ins ?? del)?.getElementsByTagName("office:change-info")[0];
+    const fmt = region.getElementsByTagName("text:format-change")[0];
+    const info = (ins ?? del ?? fmt)?.getElementsByTagName("office:change-info")[0];
     const author = info?.getElementsByTagName("dc:creator")[0]?.textContent ?? "";
     const date = info?.getElementsByTagName("dc:date")[0]?.textContent ?? "";
     if (ins) map.set(id, { type: "insertion", author, date, deleted: "" });
     else if (del) {
       const deleted = Array.from(del.getElementsByTagName("text:p")).map((p) => p.textContent ?? "").join("\n");
       map.set(id, { type: "deletion", author, date, deleted });
-    }
+    } else if (fmt) map.set(id, { type: "format", author, date, deleted: "" });
   }
   return map;
 }
+/** A tracked formatting change as the engine's change span; ODF keeps no previous formatting. */
+const fmtChangeOpen = (c: ChangeInfo | undefined): string => {
+  const who = c?.author ? `${c.author}${c.date ? " – " + c.date.slice(0, 10) : ""}` : "";
+  return `<span class="docx-rpr-change" data-old="{}" data-rev-author="${escapeAttr(c?.author ?? "")}" data-rev-date="${escapeAttr(c?.date ?? "")}" title="${escapeAttr(who)}">`;
+};
 const revAttrs = (c: ChangeInfo | undefined): string =>
   ` data-author="${escapeAttr(c?.author ?? "")}" data-date="${escapeAttr(c?.date ?? "")}"`;
 
@@ -272,10 +334,12 @@ function readAnnotation(an: Element): { author: string; date: string; text: stri
 }
 
 /** The clickable reference marker for a comment, carrying its metadata for save + panel. */
-function commentRef(name: string, m: { author: string; date: string; text: string; resolved: boolean }): string {
+function commentRef(name: string, m: { author: string; date: string; text: string; resolved: boolean }, an?: Element): string {
   const meta = m.author ? `${m.author}${m.date ? " – " + m.date.slice(0, 10) : ""}` : "";
+  // The body as read (lists, styled paragraphs), written back while its text is unchanged.
+  const keep = an && Array.from(an.children).some((c) => (c.tagName === "text:p" ? c.attributes.length > 0 || c.children.length > 0 : !/^(dc|meta):/.test(c.tagName))) ? ` data-odt-annot="${escapeAttr(serializePassthrough(an))}"` : "";
   return (
-    `<span class="docx-comment-ref" contenteditable="false" data-comment-id="${escapeAttr(name)}" data-comment-paraid="${escapeAttr(name)}"` +
+    `<span class="docx-comment-ref" contenteditable="false"${keep} data-comment-id="${escapeAttr(name)}" data-comment-paraid="${escapeAttr(name)}"` +
     ` data-comment-author="${escapeAttr(m.author)}" data-comment-date="${escapeAttr(m.date)}" data-comment-text="${escapeAttr(m.text)}"` +
     `${m.resolved ? ' data-comment-resolved="1"' : ""} data-comment-meta="${escapeAttr(meta)}"` +
     ` title="${escapeAttr(meta ? meta + ": " + m.text : m.text)}">\u{1F4AC}</span>`
@@ -337,7 +401,10 @@ function imageHtml(frame: Element, ctx: RCtx): string {
   if (!bytes) return inlinePass(frame); // can't resolve (object without a size, unknown): keep verbatim
   const ext = (href.split(".").pop() ?? "png").toLowerCase();
   const mime = IMG_MIME[ext] ?? "image/png";
-  return `<img src="data:${mime};base64,${bytesToBase64(bytes)}" alt="${escapeAttr(alt)}" contenteditable="false"${passthroughAttr(frame)}${dims}${lay}>`;
+  // A cropped picture shows only its kept part, stretched to the frame as LibreOffice does.
+  const crop = clipCss(ctx.graphicStyles.get(frame.getAttribute("draw:style-name") ?? "")?.clip, bytes, lenToPx);
+  const look = crop ? (lay.includes(' style="') ? lay.replace(' style="', ` style="${crop};`) : `${lay} style="${crop}"`) : lay;
+  return `<img src="data:${mime};base64,${bytesToBase64(bytes)}" alt="${escapeAttr(alt)}" contenteditable="false"${passthroughAttr(frame)}${dims}${look}>`;
 }
 
 /** An object's replacement picture as a URL the browser can show, or null (e.g. a StarView metafile). */
@@ -439,7 +506,7 @@ const MODELED_ODT_TP = new Set([
   "fo:text-transform", "fo:font-variant",
 ]);
 const MODELED_ODT_PP = new Set([
-  "fo:text-align", "fo:margin-left", "fo:line-height", "fo:margin-top", "fo:margin-bottom",
+  "fo:text-align", "fo:margin-left", "fo:line-height", "fo:margin-top", "fo:margin-bottom", "fo:text-indent", "fo:margin-right",
   "fo:background-color", "fo:border", "fo:border-top", "fo:border-right", "fo:border-bottom", "fo:border-left",
   "fo:break-before", "fo:break-after",
 ]);
@@ -513,10 +580,60 @@ function collectParaTextCss(doc: Document, faces: FontFaces): Map<string, string
     if (st.getAttribute("style:family") !== "paragraph") continue;
     const name = st.getAttribute("style:name");
     const tp = Array.from(st.children).find((c) => c.tagName === "style:text-properties");
-    const css = textPropsCss(tp, faces);
+    const css = [...textPropsCss(tp, faces), ...textFx(tp).css];
     if (name && css.length) map.set(name, css);
   }
   return map;
+}
+
+/** Text style-name -> its display-only effects, for the styles that have any. */
+function collectTextFx(doc: Document): Map<string, { css: string[]; double: boolean }> {
+  const map = new Map<string, { css: string[]; double: boolean }>();
+  for (const st of Array.from(doc.getElementsByTagName("style:style"))) {
+    if (st.getAttribute("style:family") !== "text") continue;
+    const fx = textFx(st.getElementsByTagName("style:text-properties")[0]);
+    if (fx.css.length || fx.double) map.set(st.getAttribute("style:name") ?? "", fx);
+  }
+  return map;
+}
+
+/** Whether a paragraph style hyphenates (fo:hyphenate through its parents and the default style),
+    and in which language: Chrome hyphenates only text that carries a lang. */
+function hyphenation(docs: (Document | undefined)[]): (styleName: string) => string | null {
+  type Own = { parent?: string; hyph?: boolean; lang?: string };
+  const own = new Map<string, Own>();
+  let def: Own = {};
+  const read = (st: Element): Own => {
+    const tp = Array.from(st.children).find((c) => c.tagName === "style:text-properties");
+    const h = tp?.getAttribute("fo:hyphenate");
+    const l = tp?.getAttribute("fo:language");
+    const c = tp?.getAttribute("fo:country");
+    return { parent: st.getAttribute("style:parent-style-name") ?? undefined, hyph: h ? h === "true" : undefined, lang: l && l !== "none" ? (c && c !== "none" ? `${l}-${c}` : l) : undefined };
+  };
+  for (const d of docs) {
+    if (!d) continue;
+    for (const st of Array.from(d.getElementsByTagName("style:style"))) if (st.getAttribute("style:family") === "paragraph") own.set(st.getAttribute("style:name") ?? "", read(st));
+    const ds = Array.from(d.getElementsByTagName("style:default-style")).find((x) => x.getAttribute("style:family") === "paragraph");
+    if (ds) def = read(ds);
+  }
+  if (!def.hyph && ![...own.values()].some((o) => o.hyph)) return () => null;
+  const memo = new Map<string, string | null>();
+  return (name) => {
+    if (memo.has(name)) return memo.get(name)!;
+    let hyph: boolean | undefined, lang: string | undefined;
+    const seen = new Set<string>();
+    for (let n: string | undefined = name; n && !seen.has(n); n = own.get(n)?.parent) {
+      seen.add(n);
+      const o = own.get(n);
+      hyph ??= o?.hyph;
+      lang ??= o?.lang;
+    }
+    hyph ??= def.hyph;
+    lang ??= def.lang;
+    const out = hyph ? lang ?? "en" : null;
+    memo.set(name, out);
+    return out;
+  };
 }
 
 /** True when any style sets an East Asian font or size, so East Asian runs need their own span. */
@@ -531,7 +648,9 @@ function collectParaStyles(doc: Document): Map<string, PFmt> {
     const name = st.getAttribute("style:name");
     if (!name) continue;
     const pp = st.getElementsByTagName("style:paragraph-properties")[0];
-    const align = ODF_ALIGN[pp?.getAttribute("fo:text-align") ?? ""];
+    const more = paraExtraCss(pp);
+    const align = more.align ?? ODF_ALIGN[pp?.getAttribute("fo:text-align") ?? ""];
+    const extra = more.css.length ? more.css.join(";") : undefined;
     const indentRaw = lenToPx(pp?.getAttribute("fo:margin-left"));
     const indentPx = indentRaw && indentRaw > 0 ? Math.round(indentRaw) : undefined;
     const lh = pp?.getAttribute("fo:line-height");
@@ -550,8 +669,8 @@ function collectParaStyles(doc: Document): Map<string, PFmt> {
     }
     if (bparts.length) bparts.push("padding:2px 6px");
     const border = bparts.length ? bparts.join(";") : undefined;
-    if (align || indentPx || lineHeight || spaceBeforePx !== undefined || spaceAfterPx !== undefined || shading || border)
-      map.set(name, { align, indentPx, lineHeight, spaceBeforePx, spaceAfterPx, shading, border });
+    if (align || indentPx || lineHeight || spaceBeforePx !== undefined || spaceAfterPx !== undefined || shading || border || extra)
+      map.set(name, { align, indentPx, lineHeight, spaceBeforePx, spaceAfterPx, shading, border, extra });
   }
   return map;
 }
@@ -710,8 +829,13 @@ function readOdtStyles(stylesXml: Uint8Array | undefined, faces: FontFaces = new
     const tp = s.getElementsByTagName("style:text-properties")[0];
     if (withPara) {
       const pp = s.getElementsByTagName("style:paragraph-properties")[0];
-      const align = ODF_ALIGN[pp?.getAttribute("fo:text-align") ?? ""];
-      if (align && align !== "left") out["text-align"] = align;
+      const more = paraExtraCss(pp);
+      const align = more.align ?? ODF_ALIGN[pp?.getAttribute("fo:text-align") ?? ""];
+      if (align && (align !== "left" || more.rtl)) out["text-align"] = align;
+      for (const d of more.css) {
+        const i = d.indexOf(":");
+        out[d.slice(0, i)] = d.slice(i + 1);
+      }
       const ml = lenToPx(pp?.getAttribute("fo:margin-left"));
       if (ml && ml > 0) out["margin-left"] = `${Math.round(ml)}px`;
       const mt = pp?.getAttribute("fo:margin-top");
@@ -754,6 +878,9 @@ function readOdtStyles(stylesXml: Uint8Array | undefined, faces: FontFaces = new
     const font = westernFont(tp, faces);
     if (font) out["font-family"] = `'${font.replace(/'/g, "")}'`;
     if (!own) {
+      // Display-only effects (letter spacing, shadow, outline, relief): not editable style props.
+      for (const d of textFx(tp).css) out[d.slice(0, d.indexOf(":"))] = d.slice(d.indexOf(":") + 1);
+      if (tp?.getAttribute("fo:hyphenate") === "true") out["hyphens"] = "auto";
       // East Asian font/size, read by the East Asian script spans (not an editable style prop).
       const ef = asianFont(tp, faces);
       if (ef) out["--rdoc-ea-font"] = eaFontCss(ef);
@@ -799,6 +926,17 @@ function readOdtStyles(stylesXml: Uint8Array | undefined, faces: FontFaces = new
 
 /** Map an automatic style-name -> its parent style-name (from content.xml), for the given
     family, so a block/run that uses an automatic style derived from a named one still shows it. */
+/** Names of the automatic styles of a family (office:automatic-styles). */
+function collectAutoNames(doc: Document, family: string): Set<string> {
+  const out = new Set<string>();
+  for (const auto of Array.from(doc.getElementsByTagName("office:automatic-styles")))
+    for (const s of Array.from(auto.children)) if (s.getAttribute("style:family") === family) out.add(s.getAttribute("style:name") ?? "");
+  return out;
+}
+
+// Parents of automatic styles only (styles.xml also holds named styles with parents).
+const autoOnly = (m: Map<string, string>, auto: Set<string>): Map<string, string> => new Map(Array.from(m).filter(([k]) => auto.has(k)));
+
 function collectAutoParents(doc: Document, family: string): Map<string, string> {
   const map = new Map<string, string>();
   for (const s of Array.from(doc.getElementsByTagName("style:style"))) {
@@ -905,10 +1043,44 @@ function textFieldHtml(el: Element): string {
   return fieldHtml({ kind: "dropdown", name: el.getAttribute("text:name") ?? "", options, value: shown || sel || options[0] || "" }, extra);
 }
 
-function inlineToHtml(el: Element, ctx: RCtx): string {
+// Ranges (insertions, comments, format changes) open across elements. A paragraph reopens the
+// ones still open; a nested element closes what it opened and hands it back to its parent.
+type RangeKind = "ins" | "comment" | "fmt";
+const rangeSet = (ctx: RCtx, k: RangeKind): Set<string> => (k === "ins" ? ctx.openIns : k === "comment" ? ctx.openComment : (ctx.openFmt ??= new Set()));
+const rangeOpen = (ctx: RCtx, k: RangeKind, id: string): string =>
+  k === "ins" ? `<ins class="docx-ins"${revAttrs(ctx.changes.get(id))}>` : k === "comment" ? `<span class="docx-comment" data-comment-id="${escapeAttr(id)}">` : fmtChangeOpen(ctx.changes.get(id));
+const rangeClose = (k: RangeKind): string => (k === "ins" ? "</ins>" : "</span>");
+
+/** The inline content of a nested element, then the ranges it left to its parent to close or reopen. */
+function nestedInline(el: Element, ctx: RCtx, mine: [RangeKind, string][], wrap: (inner: string) => string): string {
+  const saved = ctx.handBack;
+  ctx.handBack = { close: [], reopen: [] };
+  const inner = inlineToHtml(el, ctx, false);
+  const back = ctx.handBack;
+  ctx.handBack = saved;
+  let html = wrap(inner);
+  for (const [k, id] of back.close) {
+    const i = mine.findIndex(([mk, mid]) => mk === k && mid === id);
+    if (i >= 0) { mine.splice(i, 1); html += rangeClose(k); }
+    else ctx.handBack?.close.push([k, id]);
+  }
+  for (const [k, id] of back.reopen) { html += rangeOpen(ctx, k, id); mine.push([k, id]); }
+  return html;
+}
+
+function inlineToHtml(el: Element, ctx: RCtx, top = true): string {
   let html = "";
-  for (const id of ctx.openIns) html += `<ins class="docx-ins"${revAttrs(ctx.changes.get(id))}>`;
-  for (const id of ctx.openComment) html += `<span class="docx-comment" data-comment-id="${escapeAttr(id)}">`;
+  const mine: [RangeKind, string][] = [];
+  if (top) {
+    for (const k of ["ins", "comment", "fmt"] as const) for (const id of rangeSet(ctx, k)) { html += rangeOpen(ctx, k, id); mine.push([k, id]); }
+  }
+  const openRange = (k: RangeKind, id: string): void => { rangeSet(ctx, k).add(id); mine.push([k, id]); html += rangeOpen(ctx, k, id); };
+  const closeRange = (k: RangeKind, id: string): void => {
+    if (!rangeSet(ctx, k).delete(id)) return;
+    const i = mine.findIndex(([mk, mid]) => mk === k && mid === id);
+    if (i >= 0) { mine.splice(i, 1); html += rangeClose(k); }
+    else ctx.handBack?.close.push([k, id]); // opened by an enclosing element: it closes it
+  };
   for (const node of Array.from(el.childNodes)) {
     if (node.nodeType === 3) {
       const txt = node.textContent ?? "";
@@ -922,19 +1094,24 @@ function inlineToHtml(el: Element, ctx: RCtx): string {
       case "text:span": {
         const sn = child.getAttribute("text:style-name") ?? "";
         const f = ctx.styles.get(sn) ?? FMT0;
-        let inner = wrapFmt(inlineToHtml(child, ctx), f);
-        // Unmodeled style content (letter spacing, asian fonts, ...) rides along for merge-back.
-        const rstash = ctx.textStash.get(sn);
-        if (rstash && inner) inner = `<span data-odt-rpr="${escapeAttr(rstash)}">${inner}</span>`;
-        // A named character style behind the span (direct, or the parent of an automatic style).
-        const eff = ctx.namedCharStyles.has(sn) ? sn : ctx.namedCharStyles.has(ctx.textAutoParent.get(sn) ?? "") ? ctx.textAutoParent.get(sn)! : "";
-        if (eff) inner = `<span data-rdoc-cstyle="${escapeAttr(eff)}">${inner}</span>`;
-        html += inner;
+        html += nestedInline(child, ctx, mine, (raw) => {
+          let inner = wrapFmt(raw, f);
+          // Unmodeled style content (letter spacing, asian fonts, ...) rides along for merge-back.
+          const rstash = ctx.textStash.get(sn);
+          const fx = ctx.textFx?.get(sn);
+          if (fx?.double && f.u) inner = inner.replace(/^((?:<(?:strong|em)>)*)<u>/, '$1<u style="text-decoration-style:double">');
+          const fxCss = fx?.css.length ? ` style="${escapeAttr(fx.css.join(";"))}"` : "";
+          if (rstash && inner) inner = `<span data-odt-rpr="${escapeAttr(rstash)}"${fxCss}>${inner}</span>`;
+          // A named character style behind the span (direct, or the parent of an automatic style).
+          const eff = ctx.namedCharStyles.has(sn) ? sn : ctx.namedCharStyles.has(ctx.textAutoParent.get(sn) ?? "") ? ctx.textAutoParent.get(sn)! : "";
+          if (eff) inner = `<span data-rdoc-cstyle="${escapeAttr(eff)}">${inner}</span>`;
+          return inner;
+        });
         break;
       }
       case "text:a": {
         const href = child.getAttribute("xlink:href") ?? "";
-        html += `<a href="${escapeHtml(href)}">${inlineToHtml(child, ctx)}</a>`;
+        html += nestedInline(child, ctx, mine, (inner) => `<a href="${escapeHtml(href)}">${inner}</a>`);
         break;
       }
       case "draw:frame": {
@@ -947,29 +1124,24 @@ function inlineToHtml(el: Element, ctx: RCtx): string {
         const name = child.getAttribute("office:name") ?? `c${ctx.threads.length}`;
         const m = readAnnotation(child);
         ctx.threads.push({ id: name, author: m.author, date: m.date, text: m.text, reactions: [], paraId: name, replies: [], resolved: m.resolved });
-        html += commentRef(name, m);
-        if (ctx.rangedNames.has(name)) {
-          ctx.openComment.add(name);
-          html += `<span class="docx-comment" data-comment-id="${escapeAttr(name)}">`;
-        }
+        html += commentRef(name, m, child);
+        if (ctx.rangedNames.has(name)) openRange("comment", name);
         break;
       }
-      case "office:annotation-end": {
-        const name = child.getAttribute("office:name") ?? "";
-        if (ctx.openComment.delete(name)) html += "</span>";
+      case "office:annotation-end":
+        closeRange("comment", child.getAttribute("office:name") ?? "");
         break;
-      }
       case "text:change-start": {
         const id = child.getAttribute("text:change-id") ?? "";
-        if (ctx.changes.get(id)?.type === "insertion") {
-          ctx.openIns.add(id);
-          html += `<ins class="docx-ins"${revAttrs(ctx.changes.get(id))}>`;
-        }
+        const type = ctx.changes.get(id)?.type;
+        if (type === "insertion") openRange("ins", id);
+        else if (type === "format") openRange("fmt", id);
         break;
       }
       case "text:change-end": {
         const id = child.getAttribute("text:change-id") ?? "";
-        if (ctx.openIns.delete(id)) html += "</ins>";
+        closeRange("ins", id);
+        closeRange("fmt", id);
         break;
       }
       case "text:change": {
@@ -1010,7 +1182,7 @@ function inlineToHtml(el: Element, ctx: RCtx): string {
         // Furigana: text:ruby-base + text:ruby-text -> an HTML <ruby>base<rt>reading</rt></ruby>.
         const baseEl = Array.from(child.children).find((c) => c.tagName === "text:ruby-base");
         const textEl = Array.from(child.children).find((c) => c.tagName === "text:ruby-text");
-        const baseHtml = baseEl ? inlineToHtml(baseEl, ctx) : "";
+        const baseHtml = baseEl ? nestedInline(baseEl, ctx, [], (x) => x) : "";
         const rtHtml = textEl ? escapeHtml(textEl.textContent ?? "") : "";
         html += `<ruby>${baseHtml || "&#8203;"}<rt>${rtHtml}</rt></ruby>`;
         break;
@@ -1081,15 +1253,20 @@ function inlineToHtml(el: Element, ctx: RCtx): string {
         html += inlinePass(child);
     }
   }
-  for (let i = 0; i < ctx.openComment.size; i++) html += "</span>"; // reopened in the next paragraph
-  for (let i = 0; i < ctx.openIns.size; i++) html += "</ins>"; // reopened in the next paragraph
+  // Still open: closed here, reopened by the next paragraph (top) or by the parent element.
+  for (const [k, id] of mine.reverse()) {
+    html += rangeClose(k);
+    if (!top) ctx.handBack?.reopen.unshift([k, id]);
+  }
   return html;
 }
 
 function listToHtml(el: Element, ctx: RCtx, level = 1, styleName = ""): string {
   // A nested text:list usually omits the style-name; inherit the outer one to resolve the level.
-  const style = el.getAttribute("text:style-name") || styleName;
+  const own = el.getAttribute("text:style-name");
+  const style = own || styleName;
   const ordered = ctx.listStyles.get(style)?.[level - 1] ?? false;
+  const isItem = (c: Element) => c.tagName === "text:list-item";
   // A top-level ordered list starts at its style's start-value, or continues the previous list
   // when text:continue-numbering / continue-list is set (the odt equivalent of restart/continue).
   let startAttr = "";
@@ -1097,29 +1274,45 @@ function listToHtml(el: Element, ctx: RCtx, level = 1, styleName = ""): string {
     const cont = el.getAttribute("text:continue-numbering") === "true" || el.hasAttribute("text:continue-list");
     const explicit = ctx.listStarts.get(style) ?? 1;
     const start = cont ? ctx.listRun.last + 1 : explicit;
-    const count = Array.from(el.children).filter((c) => c.tagName === "text:list-item").length;
+    const count = Array.from(el.children).filter(isItem).length;
     ctx.listRun.last = start - 1 + count;
     if (start > 1) startAttr = ` start="${start}"`;
   }
   let items = "";
   for (const li of Array.from(el.children)) {
-    if (li.tagName !== "text:list-item") continue;
+    const header = li.tagName === "text:list-header";
+    if (!isItem(li) && !header) continue;
+    const kids = Array.from(li.children);
+    const blocks = kids.filter((c) => c.tagName !== "text:list");
+    // One plain paragraph stays inline in the item; anything more is written as blocks.
+    const inline = blocks.length === 0 || (blocks.length === 1 && blocks[0]!.tagName === "text:p");
     let inner = "";
-    for (const block of Array.from(li.children)) {
+    let pstyle = "";
+    for (const block of kids) {
       if (block.tagName === "text:list") inner += listToHtml(block, ctx, level + 1, style);
-      else {
+      else if (inline) {
         ctx.script.script = leadingScript(block.textContent ?? "");
-        inner += inlineToHtml(block, ctx);
-      }
+        pstyle = block.getAttribute("text:style-name") ?? "";
+        const [html, boxes] = withHoist(ctx, () => inlineToHtml(block, ctx));
+        inner += boxes + html;
+      } else inner += blockToHtml(block, ctx);
     }
-    items += `<li>${inner || "<br>"}</li>`;
+    let attrs = pstyle ? ` data-odt-pstyle="${escapeAttr(pstyle)}"` : "";
+    if (!inline) attrs += " data-odt-blocks";
+    if (header) attrs +=  ' data-odt-header style="list-style-type:none;counter-increment:list-item 0"';
+    items += `<li${attrs}>${inner || "<br>"}</li>`;
   }
   const tag = ordered ? "ol" : "ul";
   // The level's format and label, when not the usual one, shown and saved as an editor list style.
   const spec = ctx.listSpecs?.get(style)?.[level - 1];
   const plain = spec && defaultLevel(ordered, level - 1);
   const specAttr = spec && (spec.fmt === "bullet") === !ordered && !(plain!.fmt === spec.fmt && plain!.text === spec.text) ? ` data-rdoc-lfmt="${spec.fmt}" data-rdoc-ltext="${escapeAttr(spec.text)}"` : "";
-  return `<${tag}${startAttr}${specAttr}>${items}</${tag}>`;
+  // The list style as read, reused on save while the list's kind and label are unchanged.
+  let keep = ` data-odt-lsig="${escapeAttr(specAttr ? `${tag}|${spec!.fmt}|${spec!.text}` : `${tag}||`)}"`;
+  if (own) keep += ` data-odt-list="${escapeAttr(own)}"`;
+  const extra = Array.from(el.attributes).filter((a) => a.name !== "text:style-name").map((a) => [a.name, a.value]);
+  if (level === 1 && extra.length) keep += ` data-odt-lattrs="${escapeAttr(JSON.stringify(extra))}"`;
+  return `<${tag}${startAttr}${specAttr}${keep}>${items}</${tag}>`;
 }
 
 /** Render a table:table to an editable HTML table (cells editable, structure locked and
@@ -1176,27 +1369,49 @@ function withHoist(ctx: RCtx, f: () => string): [string, string] {
   return [html, boxes];
 }
 
+/** A text:h at its real outline level: h1-h6, levels 7-10 as h6 with data-rdoc-level. Its own
+    style (and level) ride along so a save keeps a custom heading style. */
+function headingHtml(el: Element, ctx: RCtx, attrs: string): string {
+  const lvl = Math.min(10, Math.max(1, parseInt(el.getAttribute("text:outline-level") ?? "1", 10) || 1));
+  const tag = `h${Math.min(6, lvl)}`;
+  const sn = el.getAttribute("text:style-name") ?? "";
+  // An automatic style stands for its parent; one without a parent names no style.
+  const named = ctx.autoParent.get(sn) ?? (ctx.autoParas?.has(sn) ? "" : sn);
+  let extra = lvl > 6 ? ` data-rdoc-level="${lvl}"` : "";
+  if (named) extra += ` data-odt-hstyle="${escapeAttr(named)}" data-odt-hlevel="${lvl}"`;
+  const [inner, boxes] = withHoist(ctx, () => inlineToHtml(el, ctx));
+  return `${boxes}<${tag}${attrs}${extra}>${inner || "<br>"}</${tag}>`;
+}
+
 function blockToHtml(el: Element, ctx: RCtx): string {
   const alignAttr = (): string => {
     const pf = ctx.paras.get(el.getAttribute("text:style-name") ?? "");
     // The paragraph style's own run font/size (the writer ignores these; the style stash keeps them).
     const css: string[] = [...(ctx.paraText.get(el.getAttribute("text:style-name") ?? "") ?? [])];
-    if (!pf) return css.length ? ` style="${escapeAttr(css.join(";"))}"` : "";
-    if (pf.align && pf.align !== "left") css.push(`text-align:${pf.align}`);
+    // Hyphenation needs the text's language; shown only, the styles keep it.
+    const lang = ctx.hyph?.(el.getAttribute("text:style-name") ?? "Standard");
+    if (lang) css.push("hyphens:auto");
+    const langAttr = lang ? ` lang="${escapeAttr(lang)}"` : "";
+    if (!pf) return (css.length ? ` style="${escapeAttr(css.join(";"))}"` : "") + langAttr;
+    if (pf.align && (pf.align !== "left" || pf.extra?.includes("direction:rtl"))) css.push(`text-align:${pf.align}`);
     if (pf.indentPx) css.push(`margin-left:${pf.indentPx}px`);
     if (pf.lineHeight) css.push(`line-height:${pf.lineHeight}`);
     if (pf.spaceBeforePx !== undefined) css.push(`margin-top:${pf.spaceBeforePx}px`);
     if (pf.spaceAfterPx !== undefined) css.push(`margin-bottom:${pf.spaceAfterPx}px`);
     if (pf.shading) css.push(`background-color:${pf.shading}`);
     if (pf.border) css.push(pf.border);
-    return css.length ? ` style="${escapeAttr(css.join(";"))}"` : "";
+    if (pf.extra) css.push(pf.extra);
+    return (css.length ? ` style="${escapeAttr(css.join(";"))}"` : "") + langAttr;
   };
   // The named paragraph style behind this block: a direct reference, or the parent of an
   // automatic style. Recorded as data-rdoc-style so it round-trips and drives the style CSS.
   const namedAttr = (): string => {
     const sn = el.getAttribute("text:style-name") ?? "";
     const eff = ctx.namedStyles.has(sn) ? sn : ctx.namedStyles.has(ctx.autoParent.get(sn) ?? "") ? ctx.autoParent.get(sn)! : "";
-    return eff ? ` data-rdoc-style="${escapeAttr(eff)}"` : "";
+    if (eff) return ` data-rdoc-style="${escapeAttr(eff)}"`;
+    // A style kept out of the picker (headings, "extra" class): carried for the writer only.
+    const hidden = ctx.autoParent.get(sn) ?? (ctx.autoParas?.has(sn) ? "" : sn);
+    return hidden ? ` data-odt-pstyle="${escapeAttr(hidden)}"` : "";
   };
   // A section break: fo:break-before/after or a new page master on this paragraph's style (the
   // odt equivalent of a docx w:sectPr). Stash the break carried by the paragraph's *own*
@@ -1229,9 +1444,7 @@ function blockToHtml(el: Element, ctx: RCtx): string {
   switch (el.tagName) {
     case "text:h": {
       ctx.script.script = leadingScript(el.textContent ?? "");
-      const lvl = Math.min(3, Math.max(1, parseInt(el.getAttribute("text:outline-level") ?? "1", 10) || 1));
-      const [inner, boxes] = withHoist(ctx, () => inlineToHtml(el, ctx));
-      return `${before}${boxes}<h${lvl}${alignAttr()}${breakAttr}${tabAttr}${pprAttr}>${inner || "<br>"}</h${lvl}>${after}`;
+      return `${before}${headingHtml(el, ctx, alignAttr() + breakAttr + tabAttr + pprAttr)}${after}`;
     }
     case "text:list":
       return listToHtml(el, ctx);
@@ -1248,12 +1461,63 @@ function blockToHtml(el: Element, ctx: RCtx): string {
     case "draw:frame":
       // A text box anchored to the page sits in the body itself, placed from the page.
       return textBoxHtml(el, ctx, "block") ?? blockPass(el);
+    case "text:section":
+      return sectionHtml(el, ctx);
+    case "text:table-of-content":
+    case "text:alphabetical-index":
+    case "text:illustration-index":
+    case "text:table-index":
+    case "text:object-index":
+    case "text:user-index":
+    case "text:bibliography":
+      return indexHtml(el, ctx);
     default:
       // A page-anchored shape sits in the body itself: drawn from the page's corner.
       if (isShapeTag(el.tagName)) return shapeHtml(el, ctx.shapes, "block") ?? blockPass(el);
       // Tables, tracked-changes, sequence-decls, sections, ... preserved verbatim.
       return blockPass(el);
   }
+}
+
+// Sections and indexes stay flat in the body so pages break inside them: an empty marker opens
+// and closes each one, and the writer nests the blocks between them back into the element.
+let wrapSeq = 0;
+// Section bounds as a faint line and index bodies on a faint ground, on screen only (as LibreOffice).
+const WRAP_CSS = "@media screen{.docxedit-doc .rdoc-odt-wrap{height:0;margin:0;padding:0;border-top:1px dotted rgba(128,128,128,.45)}.docxedit-doc [data-odt-inidx]{background-color:rgba(128,128,128,.08)}}@media print{.docxedit-doc .rdoc-odt-wrap{display:none}}\n";
+const wrapOpen = (kind: string, id: string, xml: string, label: string): string =>
+  `<div class="rdoc-odt-wrap" contenteditable="false" data-odt-wrap="${kind}" data-odt-wrap-open="${escapeAttr(id)}" data-odt-wrap-xml="${escapeAttr(xml)}" title="${escapeAttr(label)}"></div>`;
+const wrapClose = (kind: string, id: string): string => `<div class="rdoc-odt-wrap" contenteditable="false" data-odt-wrap="${kind}" data-odt-wrap-close="${escapeAttr(id)}"></div>`;
+
+/** A text:section: its blocks, editable, between markers carrying the section element. */
+function sectionHtml(el: Element, ctx: RCtx): string {
+  const shell = el.cloneNode(false) as Element;
+  let inner = "";
+  for (const c of Array.from(el.children)) {
+    if (c.tagName === "text:section-source" || c.tagName === "office:dde-source") shell.appendChild(c.cloneNode(true));
+    else inner += blockToHtml(c, ctx);
+  }
+  const id = `s${++wrapSeq}`;
+  return wrapOpen("section", id, serializePassthrough(shell), el.getAttribute("text:name") ?? "") + inner + wrapClose("section", id);
+}
+
+/** An index (table of contents, bibliography, ...): its body shown as read-only paragraphs, the
+    element kept whole for the save (LibreOffice regenerates the body on update). */
+function indexHtml(el: Element, ctx: RCtx): string {
+  const body = Array.from(el.children).find((c) => c.tagName === "text:index-body");
+  if (!body) return blockPass(el);
+  let inner = "";
+  for (const c of Array.from(body.children)) {
+    if (c.tagName === "text:index-title") for (const t of Array.from(c.children)) inner += blockToHtml(t, ctx);
+    else inner += blockToHtml(c, ctx);
+  }
+  const tpl = document.createElement("template");
+  tpl.innerHTML = inner;
+  for (const k of Array.from(tpl.content.children)) {
+    k.setAttribute("contenteditable", "false");
+    k.setAttribute("data-odt-inidx", "");
+  }
+  const id = `i${++wrapSeq}`;
+  return wrapOpen("index", id, serializePassthrough(el), el.getAttribute("text:name") ?? "") + tpl.innerHTML + wrapClose("index", id);
 }
 
 /** Header/footer HTML, read from the master page in styles.xml. */
@@ -1264,7 +1528,7 @@ function collectMasterBands(files: Record<string, Uint8Array>): Map<string, { he
   if (!raw) return out;
   const doc = new DOMParser().parseFromString(strFromU8(raw), "application/xml");
   const faces = collectFontFaces(doc);
-  const ctx: RCtx = { files, styles: collectTextStyles(doc, faces), paras: collectParaStyles(doc), cellStyles: collectCellStyles(doc), tableMargins: collectTableMargins(doc), listStyles: collectListStyles(doc), listSpecs: collectListSpecs(doc), namedStyles: new Set(), autoParent: new Map(), namedCharStyles: new Set(), textAutoParent: new Map(), threads: [], rangedNames: new Set(), openComment: new Set(), changes: new Map(), openIns: new Set(), graphicStyles: collectGraphicStyles(doc, lenToPx), paraBreaks: collectParaBreaks(doc), listStarts: collectListStarts(doc), listRun: { last: 0 }, tabStops: collectTabStops(doc, lenToPx), textStash: collectStyleStashes(doc, "text"), paraStash: collectStyleStashes(doc, "paragraph"), masterGeoms: collectMasterGeoms(files["styles.xml"], lenToPx), paraText: collectParaTextCss(doc, faces), eaSplit: hasAsianProps(raw), script: { script: "l" }, shapes: collectShapeStyles([doc], lenToPx), dataStyles: collectDataStyles([doc]) };
+  const ctx: RCtx = { files, styles: collectTextStyles(doc, faces), paras: collectParaStyles(doc), cellStyles: collectCellStyles(doc), tableMargins: collectTableMargins(doc), listStyles: collectListStyles(doc), listSpecs: collectListSpecs(doc), namedStyles: new Set(), autoParent: autoOnly(collectAutoParents(doc, "paragraph"), collectAutoNames(doc, "paragraph")), namedCharStyles: new Set(), textAutoParent: new Map(), threads: [], rangedNames: new Set(), openComment: new Set(), changes: new Map(), openIns: new Set(), graphicStyles: collectGraphicStyles(doc, lenToPx), paraBreaks: collectParaBreaks(doc), listStarts: collectListStarts(doc), listRun: { last: 0 }, tabStops: collectTabStops(doc, lenToPx), textStash: collectStyleStashes(doc, "text"), paraStash: collectStyleStashes(doc, "paragraph"), masterGeoms: collectMasterGeoms(files["styles.xml"], lenToPx), paraText: collectParaTextCss(doc, faces), eaSplit: hasAsianProps(raw), script: { script: "l" }, shapes: collectShapeStyles([doc], lenToPx), dataStyles: collectDataStyles([doc]), autoParas: collectAutoNames(doc, "paragraph"), textFx: collectTextFx(doc), hyph: hyphenation([doc]) };
   const render = (master: Element, tag: string): string => {
     const el = master.getElementsByTagName(tag)[0];
     if (!el) return "";
@@ -1322,7 +1586,7 @@ function parsePageGeometry(files: Record<string, Uint8Array>): PageGeometry | un
   return { widthPx: Math.round(w), heightPx: Math.round(h), margin: { top: m("top"), right: m("right"), bottom: m("bottom"), left: m("left") }, vertical, rtl, columns, columnGapPx: columns ? Math.round(lenToPx(gapAttr) ?? 36) : undefined, pageBorder, pageNumFormat: odtNumFormat(props), lineNumbers, lineNumberInterval, lineNumberRestart };
 }
 
-export function odtToParts(bytes: Uint8Array, preunzipped?: Record<string, Uint8Array>): { body: string; comments: CommentThread[]; header: string; footer: string; headerEven?: { html: string; path?: string }; footerEven?: { html: string; path?: string }; headerFirst?: { html: string; path?: string }; footerFirst?: { html: string; path?: string }; sectionBands?: Record<string, { html: string; path: string }>; notes?: { id: string; kind: "footnote" | "endnote"; html: string }[]; page?: PageGeometry; paragraphStyles?: { id: string; name: string }[]; characterStyles?: { id: string; name: string }[]; styleDefs?: { id: string; kind: "paragraph" | "character"; css: Record<string, string> }[]; styleCss?: string; noteCss?: string; defaultFont?: string; defaultFontEastAsia?: string; defaultSizeHalfPt?: number; fontFaces?: FontFaces } {
+export function odtToParts(bytes: Uint8Array, preunzipped?: Record<string, Uint8Array>): { body: string; comments: CommentThread[]; header: string; footer: string; headerEven?: { html: string; path?: string }; footerEven?: { html: string; path?: string }; headerFirst?: { html: string; path?: string }; footerFirst?: { html: string; path?: string }; sectionBands?: Record<string, { html: string; path: string }>; notes?: { id: string; kind: "footnote" | "endnote"; html: string }[]; page?: PageGeometry; paragraphStyles?: { id: string; name: string }[]; characterStyles?: { id: string; name: string }[]; styleDefs?: { id: string; kind: "paragraph" | "character"; css: Record<string, string> }[]; styleCss?: string; noteCss?: string; defaultFont?: string; defaultFontEastAsia?: string; defaultSizeHalfPt?: number; hyphenate?: boolean; lang?: string; fontFaces?: FontFaces } {
   const files = preunzipped ?? unzipSync(bytes);
   const { header, footer } = readHeaderFooter(files);
   // Per-master header/footer HTML, so a section that switches master shows its own. Keyed for the
@@ -1348,9 +1612,9 @@ export function odtToParts(bytes: Uint8Array, preunzipped?: Record<string, Uint8
   const stylesDoc = files["styles.xml"] ? new DOMParser().parseFromString(strFromU8(files["styles.xml"]), "application/xml") : undefined;
   const fontFaces = collectFontFaces(stylesDoc, doc);
   const defs = readOdtDefaults(files["styles.xml"], fontFaces);
-  const fontDefaults = { defaultFont: defs.font, defaultFontEastAsia: defs.eaFont, defaultSizeHalfPt: defs.sizePt ? Math.round(defs.sizePt * 2) : undefined, fontFaces };
+  const fontDefaults = { defaultFont: defs.font, defaultFontEastAsia: defs.eaFont, defaultSizeHalfPt: defs.sizePt ? Math.round(defs.sizePt * 2) : undefined, hyphenate: defs.hyphenate, lang: defs.lang, fontFaces };
   const ps = readOdtStyles(files["styles.xml"], fontFaces);
-  const styleCss = odtBaseCss(defs) + ps.css;
+  const styleCss = odtBaseCss(defs) + ps.css + WRAP_CSS;
   if (!content || !doc) return { body: "", comments: [], header, footer, page, styleCss, ...fontDefaults };
   const body = doc.getElementsByTagName("office:text")[0];
   if (!body) return { body: "", comments: [], header, footer, page, styleCss, ...fontDefaults };
@@ -1373,7 +1637,7 @@ export function odtToParts(bytes: Uint8Array, preunzipped?: Record<string, Uint8
     for (const [k, v] of collectListStarts(sdoc)) if (!listStarts.has(k)) listStarts.set(k, v);
     for (const [k, v] of collectTabStops(sdoc, lenToPx)) if (!tabStops.has(k)) tabStops.set(k, v);
   }
-  const ctx: RCtx = { files, styles: collectTextStyles(doc, fontFaces), paras: collectParaStyles(doc), cellStyles: collectCellStyles(doc), tableMargins: collectTableMargins(doc), listStyles: collectListStyles(doc), listSpecs: collectListSpecs(doc), namedStyles: ps.namedPara, autoParent: collectAutoParents(doc, "paragraph"), namedCharStyles: ps.namedChar, textAutoParent: collectAutoParents(doc, "text"), threads: [], rangedNames, openComment: new Set(), changes: readChanges(body), openIns: new Set(), graphicStyles, paraBreaks, listStarts, listRun: { last: 0 }, tabStops, textStash: collectStyleStashes(doc, "text"), paraStash: collectStyleStashes(doc, "paragraph"), masterGeoms: collectMasterGeoms(files["styles.xml"], lenToPx), masterBands, notes: [], paraText: collectParaTextCss(doc, fontFaces), eaSplit: hasAsianProps(files["styles.xml"], content), script: { script: "l" }, shapes: collectShapeStyles([doc, stylesDoc], lenToPx), dataStyles: collectDataStyles([doc, stylesDoc]) };
+  const ctx: RCtx = { files, styles: collectTextStyles(doc, fontFaces), paras: collectParaStyles(doc), cellStyles: collectCellStyles(doc), tableMargins: collectTableMargins(doc), listStyles: collectListStyles(doc), listSpecs: collectListSpecs(doc), namedStyles: ps.namedPara, autoParent: collectAutoParents(doc, "paragraph"), namedCharStyles: ps.namedChar, textAutoParent: collectAutoParents(doc, "text"), threads: [], rangedNames, openComment: new Set(), changes: readChanges(body), openIns: new Set(), graphicStyles, paraBreaks, listStarts, listRun: { last: 0 }, tabStops, textStash: collectStyleStashes(doc, "text"), paraStash: collectStyleStashes(doc, "paragraph"), masterGeoms: collectMasterGeoms(files["styles.xml"], lenToPx), masterBands, notes: [], paraText: collectParaTextCss(doc, fontFaces), eaSplit: hasAsianProps(files["styles.xml"], content), script: { script: "l" }, shapes: collectShapeStyles([doc, stylesDoc], lenToPx), dataStyles: collectDataStyles([doc, stylesDoc]), autoParas: collectAutoNames(doc, "paragraph"), textFx: collectTextFx(doc), hyph: hyphenation([stylesDoc, doc]) };
   ctx.controls = formControls(body);
   let html = "";
   for (const block of Array.from(body.children)) {

@@ -16,6 +16,7 @@ export interface DocDefaults {
   font?: string;
   eastAsia?: string;
   sizeHalfPt?: number;
+  lang?: string;
 }
 
 const wv = (el: Element | undefined | null, name: string): string | null => el?.getAttributeNS(W, name) ?? el?.getAttribute("w:" + name) ?? null;
@@ -83,6 +84,8 @@ export function readDocDefaults(files: Record<string, Uint8Array>, theme: ThemeF
     if (ea) out.eastAsia = ea;
     const sz = wv(childEl(rPr, "w:sz"), "val");
     if (sz && /^\d+$/.test(sz) && Number(sz) > 0) out.sizeHalfPt = Number(sz);
+    const lang = wv(childEl(rPr, "w:lang"), "val");
+    if (lang && /^[A-Za-z]{2,3}(-[A-Za-z0-9]+)*$/.test(lang)) out.lang = lang;
   };
   apply(childEl(childEl(doc.getElementsByTagName("w:docDefaults")[0], "w:rPrDefault"), "w:rPr"));
   const paras = new Map<string, Element>();
@@ -100,6 +103,15 @@ export function readDocDefaults(files: Record<string, Uint8Array>, theme: ThemeF
   }
   for (const st of chain) apply(childEl(st, "w:rPr"));
   return out;
+}
+
+/** Whether word/settings.xml turns on automatic hyphenation (w:autoHyphenation). */
+export function readAutoHyphenation(files: Record<string, Uint8Array>): boolean {
+  const s = files["word/settings.xml"];
+  const e = s ? parse(s).getElementsByTagName("w:autoHyphenation")[0] : undefined;
+  if (!e) return false;
+  const v = wv(e, "val");
+  return v !== "0" && v !== "false" && v !== "off";
 }
 
 /** The theme's colour scheme (dk1, lt1, dk2, lt2, accent1..6, hlink, folHlink) as RRGGBB. */
