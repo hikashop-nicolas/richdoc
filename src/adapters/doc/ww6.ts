@@ -550,11 +550,11 @@ function primHtml(p: Prim, z: number, relh: string, relv: string, text?: string)
   return `<span class="docx-shape" contenteditable="false" ${attrs.join(" ")}><span class="docx-shape-box"${geom ? " data-geom" : ""} style="${css.join(";")}">${geom ?? ""}${body}</span></span>`;
 }
 
-/** Word 6 drawings of the main text as shape markup by anchor CP. `story(k)` renders text box
- *  story k (block HTML). */
-export function ww6Drawings(wd: Uint8Array, story: (k: number) => string | undefined): Map<number, string> {
+/** Word 6 drawings as shape markup by anchor CP: the main text's (plcfdoaMom, 38) or the header
+ *  document's (plcfdoaHdr, 39). `story(k)` renders text box story k (block HTML). */
+export function ww6Drawings(wd: Uint8Array, story: (k: number) => string | undefined, plc = 38): Map<number, string> {
   const out = new Map<number, string>();
-  const doa = ww6Fc(wd, 38);
+  const doa = ww6Fc(wd, plc);
   if (doa.lcb < 14 || (doa.lcb - 4) % 10 !== 0) return out;
   const u32 = (o: number) => (wd[o]! | (wd[o + 1]! << 8) | (wd[o + 2]! << 16) | (wd[o + 3]! << 24)) >>> 0;
   const n = (doa.lcb - 4) / 10;
@@ -575,8 +575,8 @@ export function ww6Drawings(wd: Uint8Array, story: (k: number) => string | undef
 
 /** The Word 6 text box stories' CP ranges (relative to the subdocument): PlcftxbxTxt has no data
  *  per entry, and its last entry is a closing one. */
-export function ww6BoxStories(wd: Uint8Array): [number, number][] {
-  const plc = ww6Fc(wd, 56);
+export function ww6BoxStories(wd: Uint8Array, index = 56): [number, number][] {
+  const plc = ww6Fc(wd, index); // 56 main text boxes, 58 header ones
   const u32 = (o: number) => (wd[o]! | (wd[o + 1]! << 8) | (wd[o + 2]! << 16) | (wd[o + 3]! << 24)) >>> 0;
   const cps: number[] = [];
   for (let k = 0; k < plc.lcb / 4; k++) cps.push(u32(plc.fc + k * 4));

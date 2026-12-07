@@ -258,6 +258,20 @@ describe("Word 6 drawing objects", () => {
     expect(shapes[2]!.getAttribute("data-shape-y")).toBe("60");
   });
 
+  it("shows a header's drawings in the header", () => {
+    const body = "Body\r", head = "Head\r\r", box = "Boxed text\r\r";
+    const parts = docToParts(ww6Doc({
+      text: ascii(body + head + box), ccpText: body.length, ccpHdd: head.length, ccps: { 0x50: box.length }, hdd: [0, 5], grpfIhdt: 0x02,
+      extra: [[39, [...u32le(0), ...u32le(6), ...u32le(3000), 1, 0]], [58, [...u32le(0), ...u32le(11), ...u32le(12)]]],
+      raw: [[3000, DO]],
+    }));
+    const h = new DOMParser().parseFromString(parts.header ?? "", "text/html");
+    expect(Array.from(h.querySelectorAll(".docx-shape"), (s) => s.getAttribute("data-shape-prst"))).toEqual([null, "line", "ellipse"]);
+    expect(h.querySelector(".docx-shape")!.textContent).toBe("Boxed text");
+    expect(h.body.textContent).toContain("Head");
+    expect(parts.body).not.toContain("Boxed text");
+  });
+
   it("saves them as Word 97 drawings", () => {
     const back = new DOMParser().parseFromString(docToHtml(htmlToDoc(docToParts(doc()).body)), "text/html");
     const shapes = Array.from(back.querySelectorAll(".docx-shape"));

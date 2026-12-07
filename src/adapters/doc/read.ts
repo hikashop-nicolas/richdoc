@@ -1003,6 +1003,7 @@ function renderNoteBody(
   paraAt: (cp: number) => ParaProps | undefined = () => undefined,
   listLabel: (ilfo: number, ilvl: number) => ListLabel | null = () => null,
   anchorHtml: (cp: number) => string = () => "",
+  drawingAt?: (cp: number) => string, // a Word 6 drawing anchored at this CP
 ): string {
   const paras: string[] = [];
   // A table in the story (a header laid out in cells): rows of cells of paragraphs.
@@ -1053,6 +1054,8 @@ function renderNoteBody(
   let pendingOle: PendingOle | null = null; // an embedded object field being read
   for (let cp = start; cp < end && cp < full.length; cp++) {
     const c = full.charCodeAt(cp);
+    const drawn = drawingAt?.(cp);
+    if (drawn) { flushRun(); runHtml += drawn; }
     if (!leadStripped) {
       if (c === 0x02) continue;
       if (c === 0x09) { leadStripped = true; continue; }
@@ -1258,6 +1261,7 @@ function parseHeaderFooter(
   hFloats: DocFloat[] = [],
   wd?: Uint8Array,
   slots?: [number, number][], // Word 6: each story's CP range, already in the Word 97 layout
+  w6Draw?: Map<number, string>, // Word 6 header drawings as shape markup, by CP in the header document
 ): { header: string; footer: string; extra?: NonNullable<DocParts["hfExtra"]>; perSection?: { header: string; footer: string }[] } {
   const empty = { header: "", footer: "" };
   if (fib.ccpHdd <= 0) return empty;
@@ -1294,7 +1298,7 @@ function parseHeaderFooter(
     if (rb <= ra) return "";
     const a = base + ra, b = base + rb;
     usedH.clear(); // a story may be rendered more than once
-    let h = renderNoteBody(full, a, b, cpToFc, charSpans, imageAt, styleChpAt, paraAt, undefined, plainAt);
+    let h = renderNoteBody(full, a, b, cpToFc, charSpans, imageAt, styleChpAt, paraAt, undefined, plainAt, w6Draw?.size ? (c) => w6Draw.get(c - base) ?? "" : undefined);
     if (hBoxes.length) {
       let k = anchorsBefore(a);
       for (let c = a; c < b; c++) {
@@ -2229,7 +2233,13 @@ function readParts(bytes: Uint8Array): DocParts {
   const commentIds: string[] = [];
   const comments = soft(() => parseComments(full, fib, table, atnStart, cpToFc, charSpans, cmtRefMap, commentIds), [], () => { cmtRefMap.clear(); commentIds.length = 0; });
   const cmtRanges = soft(() => parseCommentRanges(table, text, fib.fc(FC.plcfandRef), fib.fc(FC.plcfAtnBkf), fib.fc(FC.plcfAtnBkl), commentIds), { open: new Map(), close: new Map() });
-  const { header, footer, extra: hfExtra, perSection } = soft(() => parseHeaderFooter(full, fib, table, cpToFc, charSpans, imageAt, styleChpAt, (cp) => lookup(paraSpans, cpToFc(cp)), soft(() => parseFloats(wd, table, fib, 1, 624, oleProg), []), wd, ww6?.word2 ? ww2HddSlots(wd, fib.fc(FC.plcfHdd), fib.fc(FC.plcfSed), sprmSize6) : ww6 ? ww6HddSlots(wd, fib.fc(FC.plcfHdd), fib.fc(FC.plcfSed)) : undefined), { header: "", footer: "", extra: undefined });
+  // Word 6 drawings of the header document, their text boxes from the header text box subdocument
+  const hDraw = ww6 && !ww6.word2 ? soft(() => {
+    const boxes = ww6BoxStories(wd, 58), at = fib.ccpText + fib.ccpFtn + fib.ccpHdd + fib.ccpAtn + fib.ccpEdn + fib.ccpTxbx;
+    const story = (k: number) => (boxes[k] ? renderNoteBody(full, at + boxes[k]![0], at + boxes[k]![1], cpToFc, charSpans, imageAt, undefined, paraAtCp) : undefined);
+    return ww6Drawings(wd, story, 39);
+  }, new Map<number, string>()) : undefined;
+  const { header, footer, extra: hfExtra, perSection } = soft(() => parseHeaderFooter(full, fib, table, cpToFc, charSpans, imageAt, styleChpAt, (cp) => lookup(paraSpans, cpToFc(cp)), soft(() => parseFloats(wd, table, fib, 1, 624, oleProg), []), wd, ww6?.word2 ? ww2HddSlots(wd, fib.fc(FC.plcfHdd), fib.fc(FC.plcfSed), sprmSize6) : ww6 ? ww6HddSlots(wd, fib.fc(FC.plcfHdd), fib.fc(FC.plcfSed)) : undefined, hDraw), { header: "", footer: "", extra: undefined });
   const textboxes = soft(() => parseTextboxes(full, fib, table, cpToFc, charSpans, imageAt, paraAtCp, subLabel), [] as string[]);
   // A floating object's EMBED field sits in the text box story of its shape (FTXBXS lid = spid).
   const objectStory = (spid: number): { k: number; id: number; instr: string } | null => {
