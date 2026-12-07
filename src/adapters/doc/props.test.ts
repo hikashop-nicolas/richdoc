@@ -63,3 +63,11 @@ describe(".doc per-section headers", () => {
     expect(parts.sectionBands).toBeUndefined();
   });
 });
+
+describe(".doc comment dates", () => {
+  it("writes and reads each comment's date", () => {
+    const body = '<p>Text<span class="docx-comment-ref" data-comment-id="c1">x</span></p>';
+    const parts = docToParts(htmlToDoc(body, undefined, undefined, [{ id: "c1", author: "Ann", text: "Note", date: "2024-03-05T14:30:00Z" }]));
+    expect(parts.comments?.[0]?.date).toBe("2024-03-05T14:30:00Z");
+  });
+});

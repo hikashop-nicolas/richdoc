@@ -1,6 +1,6 @@
 import { readCfb, readCfbStorage, writeCfb, type CfbStorage } from "./cfb";
 import { FC } from "./fib";
-import { docDefaultLang, docDop, docHeadingStyles, docListSource, docParaStyles, type DocParaStyle, type ListSource } from "./read";
+import { docDefaultLang, docDop, docHeadingStyles, docListSource, docNoteSprms, docParaStyles, type DocParaStyle, type ListSource } from "./read";
 import { B64, b64 } from "./templates";
 import type { Note, PageGeometry } from "../../core/types";
 import { blockBorders, imageSizePx, type BlockBorderSide } from "../../core/util";
@@ -22,6 +22,7 @@ export interface DocComment {
   id: string;
   author: string;
   text: string;
+  date?: string; // ISO date (and time), written to the comment's ATRDPost10
 }
 
 // The subdocuments appended after the main text, in the CP order Word lays them out.
@@ -999,12 +1000,14 @@ class Buf {
 // index in the font table (or -1 to omit).
 // Pack a "YYYY-MM-DD" date into a Word DTTM (0 when absent).
 function encodeDttm(date?: string): number {
-  const m = date?.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  const m = date?.match(/^(\d{4})-(\d{2})-(\d{2})(?:T(\d{2}):(\d{2}))?/);
   if (!m) return 0;
   const yr = Math.max(0, Number(m[1]) - 1900) & 0x1ff;
   const mon = Number(m[2]) & 0xf;
   const dom = Number(m[3]) & 0x1f;
-  return ((dom << 11) | (mon << 16) | (yr << 20)) >>> 0;
+  const hr = Number(m[4] ?? 0) & 0x1f, mint = Number(m[5] ?? 0) & 0x3f;
+  const wdy = new Date(Date.UTC(Number(m[1]), mon - 1, dom)).getUTCDay() & 7;
+  return (mint | (hr << 6) | (dom << 11) | (mon << 16) | (yr << 20) | (wdy << 29)) >>> 0;
 }
 
 function chpxGrpprl(r: Run, fontFtc: (name: string) => number, rmIbst: (author: string) => number = () => 0): Uint8Array {
@@ -1664,8 +1667,9 @@ function withStyleLang(std: Uint8Array, cbBase: number, lid: number): Uint8Array
 // Build a section-properties exception (SEPX): cb + grpprl of section sprms, from
 // richdoc's page geometry (px). Covers page size/margins, multi-column, vertical
 // (tategaki) and right-to-left flow.
-function buildSepx(page: PageGeometry, titlePage = false): Uint8Array {
+function buildSepx(page: PageGeometry, titlePage = false, notes?: Uint8Array): Uint8Array {
   const g = new Buf();
+  if (notes) g.bytes(notes); // the source's note numbering (restart, start, format)
   const tw = (px: number) => Math.round(px * 15); // px @96dpi -> twips
   g.u16(0xb01f); // sprmSXaPage
   g.u16(tw(page.widthPx));
@@ -2481,11 +2485,12 @@ function writeDoc(bodyHtml: string, page?: PageGeometry, notes?: Note[], comment
   const sections: { endCp: number; geom: PageGeometry | null }[] = sectionEnds.length
     ? [...sectionEnds.map((s) => ({ endCp: s.endCp, geom: s.geom as PageGeometry | null })), { endCp: ccpText, geom: page ?? defaultPage }]
     : [{ endCp: ccpText, geom: needSepx ? page ?? defaultPage : null }];
+  const noteSprms = opts.source ? docNoteSprms(opts.source) : undefined;
   let sepxCursor = afterFkp;
   const sepxBlobs: { off: number; bytes: Uint8Array }[] = [];
   const sedFcSepx = sections.map((s, k) => {
     if (!s.geom) return 0xffffffff;
-    const bytes = buildSepx(s.geom, k === 0 && !!hf?.titlePage);
+    const bytes = buildSepx(s.geom, k === 0 && !!hf?.titlePage, noteSprms);
     const off = sepxCursor;
     sepxBlobs.push({ off, bytes });
     sepxCursor += bytes.length;
@@ -2595,6 +2600,13 @@ function writeDoc(bodyHtml: string, page?: PageGeometry, notes?: Note[], comment
       dv.setInt32(26, ranged >= 0 ? ranged : -1, true);
       tbl.bytes(atrd);
     }
+    return { fc, lcb: tbl.length - fc };
+  })();
+  // ATRDPost10: each comment's date (and no parent), which the Word 97 ATRD has no room for.
+  const atrdExtra = ((): { fc: number; lcb: number } => {
+    if (!commentList.length) return { fc: 0, lcb: 0 };
+    const fc = tbl.length;
+    for (const c of commentList) { tbl.u32(encodeDttm(c?.date)); tbl.u16(0); tbl.u32(0); tbl.u32(0); tbl.u32(0); }
     return { fc, lcb: tbl.length - fc };
   })();
   // The annotation bookmark tables: one entry per commented range, giving the text it covers.
@@ -2841,6 +2853,7 @@ function writeDoc(bodyHtml: string, page?: PageGeometry, notes?: Note[], comment
       [FC.plcfHdrtxbxTxt, hdrTxbxTxt.fc, hdrTxbxTxt.lcb],
       [FC.plcffldHdrTxbx, fldHdrTxbxPlc.fc, fldHdrTxbxPlc.lcb],
       [FC.plcfTxbxHdrBkd, hdrTxbxBkd.fc, hdrTxbxBkd.lcb],
+      [FC.atrdExtra, atrdExtra.fc, atrdExtra.lcb],
     ],
   });
 
@@ -2879,6 +2892,15 @@ function patchFib(
   const rgLwOff = 34 + csw * 2 + 2;
   const cslw = dv.getUint16(34 + csw * 2, true);
   const blobOffset = rgLwOff + cslw * 4 + 2;
+  // FibRgFcLcb2002 (136 pairs) and its FibRgCswNew (nFibNew 0x0112), for fcAtrdExtra.
+  const pairs = dv.getUint16(blobOffset - 2, true);
+  if (pairs < 136) {
+    const end = blobOffset + 136 * 8;
+    wd.fill(0, blobOffset + pairs * 8, end + 6);
+    dv.setUint16(blobOffset - 2, 136, true);
+    dv.setUint16(end, 2, true); // cswNew
+    dv.setUint16(end + 2, 0x0112, true); // nFibNew
+  }
   dv.setUint32(rgLwOff + 0, opts.cbMac, true); // cbMac (fibRgLw[0])
   dv.setInt32(rgLwOff + 12, opts.ccpText, true); // ccpText (fibRgLw[3])
   dv.setInt32(rgLwOff + 16, opts.ccpFtn ?? 0, true); // ccpFtn (fibRgLw[4])

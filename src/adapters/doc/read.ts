@@ -105,6 +105,16 @@ function decodeDttm(v: Uint8Array): string {
   return `${yr}-${String(mon).padStart(2, "0")}-${String(dom).padStart(2, "0")}`;
 }
 
+// A DTTM at `at` as an ISO date and time ("" when zero or out of range).
+function dttmIso(t: Uint8Array, at: number): string {
+  if (at + 4 > t.length) return "";
+  const n = (t[at]! | (t[at + 1]! << 8) | (t[at + 2]! << 16) | (t[at + 3]! << 24)) >>> 0;
+  const mint = n & 0x3f, hr = (n >> 6) & 0x1f, dom = (n >> 11) & 0x1f, mon = (n >> 16) & 0xf, yr = ((n >> 20) & 0x1ff) + 1900;
+  if (!n || !mon || !dom) return "";
+  const p = (v: number) => String(v).padStart(2, "0");
+  return `${yr}-${p(mon)}-${p(dom)}T${p(hr)}:${p(mint)}:00Z`;
+}
+
 // Word's 16-entry text-highlight palette (sprmCHighlight ico).
 const HIGHLIGHT: Record<number, string> = {
   1: "#000000", 2: "#0000ff", 3: "#00ffff", 4: "#00ff00", 5: "#ff00ff", 6: "#ff0000",
@@ -819,6 +829,36 @@ function sepxSprms(wd: Uint8Array, fcSepx: number, ww6?: Ww6Info): Uint8Array | 
   return ww6 ? grpprl6to8(g) : g;
 }
 
+// Footnote / endnote restart, start and number format sprms of a section.
+const NOTE_SEPRMS = new Set([0x303c, 0x503f, 0x5040, 0x3041, 0x5042, 0x5043]);
+/** The source's first-section note numbering sprms (restart, start, format), as stored. */
+export function docNoteSprms(bytes: Uint8Array): Uint8Array | undefined {
+  try {
+    const cfb = readCfb(bytes);
+    const wd = cfb.get("WordDocument");
+    if (!wd) return undefined;
+    const fib = parseFib(wd);
+    const table = cfb.get(fib.tableStream);
+    const sed = fib.fc(FC.plcfSed);
+    if (!table || fib.ww6 || sed.lcb < 16) return undefined;
+    const n = Math.floor((sed.lcb - 4) / 16);
+    const fcSepx = new DataView(table.buffer, table.byteOffset).getUint32(sed.fc + 4 * (n + 1) + 2, true);
+    const g = sepxSprms(wd, fcSepx);
+    if (!g) return undefined;
+    const out: number[] = [];
+    for (let i = 0; i + 2 <= g.length;) {
+      const op = g[i]! | (g[i + 1]! << 8);
+      const spra = (op >> 13) & 7;
+      const len = spra === 6 ? g[i + 2]! + 1 : [1, 1, 2, 4, 2, 2, 0, 3][spra]!;
+      if (NOTE_SEPRMS.has(op)) out.push(...g.subarray(i, i + 2 + len));
+      i += 2 + len;
+    }
+    return out.length ? Uint8Array.from(out) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export function parseSepx(wd: Uint8Array, fcSepx: number, ww6?: Ww6Info): PageGeometry | undefined {
   const g = sepxSprms(wd, fcSepx, ww6);
   if (!g) return undefined;
@@ -1147,6 +1187,7 @@ function parseComments(
   const owners = parseAtnOwners(table, fib.fc(FC.grpXstAtnOwners).fc, fib.fc(FC.grpXstAtnOwners).lcb);
   const cAtn = Math.max(0, Math.min(refCps.length - 1, txtCps.length - 2));
   const atrdBase = ref.fc + refCps.length * 4;
+  const extra = fib.fc(FC.atrdExtra); // Word 2002+: each comment's date
   const dv = new DataView(table.buffer, table.byteOffset, table.byteLength);
   const out: CommentThread[] = [];
   for (let i = 0; i < cAtn; i++) {
@@ -1156,7 +1197,7 @@ function parseComments(
     refMap.set(refCps[i], id);
     const raw = renderNoteBody(full, subStart + txtCps[i], subStart + txtCps[i + 1], cpToFc, charSpans);
     const text = raw.replace(/<[^>]+>/g, "").trim(); // comment bodies are stored as plain text
-    out.push({ id, author: owners[ibst] ?? "Author", date: "", text, reactions: [], paraId: id, replies: [], resolved: false });
+    out.push({ id, author: owners[ibst] ?? "Author", date: extra.lcb >= (i + 1) * 18 ? dttmIso(table, extra.fc + i * 18) : "", text, reactions: [], paraId: id, replies: [], resolved: false });
   }
   return out;
 }

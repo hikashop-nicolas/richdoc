@@ -44,6 +44,7 @@ export const FC = {
   plcffldHdrTxbx: 59, // field table of the header textbox subdocument
   plcfTxbxBkd: 75, // textbox story break descriptors
   plcfTxbxHdrBkd: 76, // the same for header text boxes
+  atrdExtra: 112, // FibRgFcLcb2002: an ATRDPost10 per comment (its date)
 } as const;
 
 export interface Fib {
