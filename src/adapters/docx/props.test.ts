@@ -45,7 +45,7 @@ describe("docx paragraph indents and line rules", () => {
     expect(body).toContain('style="margin-left:48px;text-indent:24px"');
     expect(body).toContain('style="margin-left:96px;margin-right:48px;text-indent:-48px"');
     expect(body).toContain('style="line-height:24px"');
-    expect(body).toMatch(/style="line-height:32px" data-rdoc-linerule="atLeast"/);
+    expect(body).toMatch(/style="line-height:32px" data-rdoc-line-rule="atLeast"/);
     expect(body).not.toContain("data-docx-ppr"); // all modeled now
     const xml = saved(d);
     expect(xml).toContain('<w:ind w:left="720" w:firstLine="360"/>');
@@ -83,7 +83,7 @@ describe("docx paragraph indents and line rules", () => {
   it("gives style CSS first-line, right and exact / at-least line values", () => {
     const st = `<w:style w:type="paragraph" w:styleId="Body"><w:name w:val="Body"/><w:pPr><w:ind w:right="300" w:firstLine="567"/><w:spacing w:line="300" w:lineRule="atLeast"/></w:pPr></w:style>`;
     const { styleCss } = docxToParts(docx(para('<w:pStyle w:val="Body"/>'), st));
-    expect(styleCss).toContain('[data-rdoc-style="Body"]{margin-right:20px;text-indent:38px;line-height:20px;--rdoc-linerule:atLeast}');
+    expect(styleCss).toContain('[data-rdoc-style="Body"]{margin-right:20px;text-indent:38px;line-height:20px;--rdoc-line-rule:atLeast}');
     expect(styleCss).toContain('[data-rdoc-style="Body"]:not([style*="line-height"]) *{line-height:normal}');
   });
 });
@@ -167,20 +167,13 @@ describe("docx picture cropping", () => {
 });
 
 describe("docx page-level looks", () => {
-  it("shows the page colour, hyphenates in the document language and keeps a line grid's pitch", () => {
+  it("shows the page colour on the page cards", () => {
     const d = zipSync({
       "[Content_Types].xml": strToU8("<Types/>"),
-      "word/document.xml": strToU8(`<w:document ${NS}><w:background w:color="FFF2CC"/><w:body>${para("", "Silbentrennung")}${para("<w:suppressAutoHyphens/>", "nein")}<w:sectPr><w:docGrid w:type="lines" w:linePitch="360"/></w:sectPr></w:body></w:document>`),
+      "word/document.xml": strToU8(`<w:document ${NS}><w:background w:color="FFF2CC"/><w:body>${para("", "a")}</w:body></w:document>`),
       "word/_rels/document.xml.rels": strToU8(`<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"></Relationships>`),
-      "word/settings.xml": strToU8(`<w:settings ${NS}><w:autoHyphenation/></w:settings>`),
-      "word/styles.xml": strToU8(`<w:styles ${NS}><w:docDefaults><w:rPrDefault><w:rPr><w:lang w:val="de-DE"/></w:rPr></w:rPrDefault></w:docDefaults></w:styles>`),
     });
-    const { body, styleCss } = docxToParts(d);
-    expect(styleCss).toContain("background-color:#FFF2CC");
-    expect(styleCss).toContain(".docxedit-doc [lang]{hyphens:auto}");
-    expect(styleCss).toContain(".docxedit-doc p{line-height:24px;--rdoc-linerule:atLeast}");
-    expect(body).toMatch(/<p lang="de-DE"[^>]*>Silbentrennung/);
-    expect(body).toMatch(/<p(?![^>]*lang)[^>]*>nein/);
+    expect(docxToParts(d).styleCss).toContain(".docxedit-pagecard.docxedit-pagecard{background-color:#FFF2CC}");
   });
 
   it("shows a page break before from the paragraph's style, without adding one on save", () => {
@@ -198,7 +191,7 @@ describe("docx edited styles keep the new paragraph properties", () => {
     const d = docx(para('<w:pStyle w:val="Body"/>'), st);
     const parts = docxToParts(d);
     const css = parts.styleDefs!.find((s) => s.id === "Body")!.css;
-    expect(css).toMatchObject({ "text-indent": "38px", "margin-right": "20px", "line-height": "20px", "--rdoc-linerule": "atLeast" });
+    expect(css).toMatchObject({ "text-indent": "38px", "margin-right": "20px", "line-height": "20px", "--rdoc-line-rule": "atLeast" });
     const out = unzipSync(htmlToDocx(parts.body, d, undefined, { newStyles: [{ id: "Body", name: "Body", kind: "paragraph", css: { ...css, direction: "rtl" } }] }));
     expect(strFromU8(out["word/styles.xml"]!)).toContain('<w:pPr><w:keepNext/><w:bidi/><w:spacing w:line="300" w:lineRule="atLeast"/><w:ind w:right="300" w:firstLine="570"/></w:pPr>');
   });

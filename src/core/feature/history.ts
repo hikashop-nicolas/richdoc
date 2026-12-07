@@ -9,7 +9,8 @@
 // typing runs are captured lazily: commit("t") only marks a run open, and the
 // snapshot is taken once when the run closes (idle timeout, focus leaving the body,
 // a discrete operation, or undo itself). Discrete operations (mark() without a
-// coalesce key) snapshot immediately.
+// coalesce key) snapshot immediately. State outside the body (bands, notes, page
+// geometry, comments) rides along through captureExtra: a signature plus a restorer.
 
 export interface HistoryDeps {
   doc: HTMLElement;
@@ -20,6 +21,13 @@ export interface HistoryDeps {
   placeCaret: (block: HTMLElement, target: number) => void;
   /** Run the editor's own change plumbing after a restore (dirty + reflow). */
   onRestore: () => void;
+  /** The non-body state: `sig` compares two captures, `restore` puts this one back. */
+  captureExtra?: () => Extra;
+}
+
+export interface Extra {
+  sig: string;
+  restore: () => void;
 }
 
 interface Caret {
@@ -29,13 +37,14 @@ interface Caret {
 interface Snap {
   html: string; // interned cleaned body
   caret: Caret | null;
+  extra: Extra | null;
 }
 
 const CAP = 50;
 const RUN_IDLE_MS = 400;
 const WRAPPERS = ".docxedit-colpage, .docxedit-secpage, .docxedit-vband";
 
-export function setupHistory({ doc, cleanBody, charOffsetIn, placeCaret, onRestore }: HistoryDeps) {
+export function setupHistory({ doc, cleanBody, charOffsetIn, placeCaret, onRestore, captureExtra }: HistoryDeps) {
   // Image payload pool: data URLs are immutable, so every snapshot shares one copy.
   const imgPool = new Map<string, string>();
   const imgIds = new Map<string, string>();
@@ -76,7 +85,8 @@ export function setupHistory({ doc, cleanBody, charOffsetIn, placeCaret, onResto
     return { block: idx, off: charOffsetIn(blocks[idx]!, r.startContainer, r.startOffset) };
   };
 
-  const snap = (): Snap => ({ html: intern(cleanBody()), caret: captureCaret() });
+  const snap = (): Snap => ({ html: intern(cleanBody()), caret: captureCaret(), extra: captureExtra?.() ?? null });
+  const same = (a: Snap, b: Snap): boolean => a.html === b.html && a.extra?.sig === b.extra?.sig;
 
   const undoStack: Snap[] = [];
   const redoStack: Snap[] = [];
@@ -88,7 +98,7 @@ export function setupHistory({ doc, cleanBody, charOffsetIn, placeCaret, onResto
 
   const pushIfChanged = (): void => {
     const s = snap();
-    if (s.html === base.html) return;
+    if (same(s, base)) return;
     undoStack.push(base);
     if (undoStack.length > CAP) undoStack.shift();
     base = s;
@@ -122,12 +132,16 @@ export function setupHistory({ doc, cleanBody, charOffsetIn, placeCaret, onResto
     }
   };
 
-  const restore = (s: Snap): void => {
+  // Put `s` back, leaving `from`: only the parts that differ, so undoing a header edit
+  // neither rebuilds the body nor pulls the caret out of the header.
+  const restore = (s: Snap, from: Snap): void => {
     restoring = true;
     try {
-      doc.innerHTML = unintern(s.html);
+      const body = s.html !== from.html;
+      if (body) doc.innerHTML = unintern(s.html);
+      if (s.extra && s.extra.sig !== from.extra?.sig) s.extra.restore();
       onRestore(); // dirty + immediate reflow (repaginates, notes, cards, fields)
-      if (s.caret) {
+      if (body && s.caret) {
         const b = logicalBlocks()[s.caret.block];
         if (b) {
           doc.focus();
@@ -142,18 +156,20 @@ export function setupHistory({ doc, cleanBody, charOffsetIn, placeCaret, onResto
   const undo = (): boolean => {
     flushRun(); // capture an open typing run so redo can come back to it
     if (!undoStack.length) return false;
+    const from = base;
     redoStack.push(base);
     base = undoStack.pop()!;
-    restore(base);
+    restore(base, from);
     return true;
   };
 
   const redo = (): boolean => {
     flushRun();
     if (!redoStack.length) return false;
+    const from = base;
     undoStack.push(base);
     base = redoStack.pop()!;
-    restore(base);
+    restore(base, from);
     return true;
   };
 
@@ -174,6 +190,10 @@ export function setupHistory({ doc, cleanBody, charOffsetIn, placeCaret, onResto
     redo,
     canUndo: () => undoStack.length > 0 || pendingKey !== null,
     canRedo: () => redoStack.length > 0,
+    /** Take the current state as the starting point (after mount-time setup that is not an edit). */
+    rebase: () => {
+      if (!undoStack.length && !pendingKey) base = snap();
+    },
     teardown() {
       window.clearTimeout(runTimer);
       doc.removeEventListener("compositionstart", onCompStart);

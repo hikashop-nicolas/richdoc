@@ -34,10 +34,21 @@ export function setupStyles(deps: StylesDeps) {
   const block = document.createElement("select");
   block.title = t("paragraphStyle");
   block.setAttribute("aria-label", t("paragraphStyle"));
-  const BUILTIN_BLOCKS = new Set(["P", "H1", "H2", "H3"]);
-  const blockSc: Record<string, string> = { P: sc("0", { alt: true }), H1: sc("1", { alt: true }), H2: sc("2", { alt: true }), H3: sc("3", { alt: true }) };
-  for (const [v, key] of [["P", "styleParagraph"], ["H1", "styleH1"], ["H2", "styleH2"], ["H3", "styleH3"]] as const) {
-    block.add(new Option(`${t(key)}  (${blockSc[v]})`, v));
+  const BUILTIN_BLOCKS = new Set(["P", "H1", "H2", "H3", "H4", "H5", "H6"]);
+  for (const [v, key, k] of [["P", "styleParagraph", "0"], ["H1", "styleH1", "1"], ["H2", "styleH2", "2"], ["H3", "styleH3", "3"], ["H4", "styleH4", "4"], ["H5", "styleH5", "5"], ["H6", "styleH6", "6"]] as const) {
+    block.add(new Option(`${t(key)}  (${sc(k, { alt: true })})`, v));
+  }
+  // Built-in named styles every format knows; the document's own definition wins when it has one.
+  const BUILTIN_NAMED: { id: string; key: string; match: RegExp; css: Record<string, string> }[] = [
+    { id: "Title", key: "styleTitle", match: /^title$/i, css: { "font-size": "28pt" } },
+    { id: "Subtitle", key: "styleSubtitle", match: /^subtitle$/i, css: { "font-size": "15pt", color: "#595959" } },
+    { id: "Quote", key: "styleQuote", match: /^(quote|quotations?)$/i, css: { "font-style": "italic", "margin-left": "48px" } },
+  ];
+  const builtinOpts = new Map<string, HTMLOptionElement>();
+  for (const b of BUILTIN_NAMED) {
+    const o = new Option(t(b.key), `b:${b.id}`);
+    builtinOpts.set(b.id, o);
+    block.add(o);
   }
   // The document's own named paragraph styles (Title, Quote, ...), value = style id with a
   // "s:" prefix so it never collides with the built-in block tags. The list is mutable so a
@@ -51,6 +62,17 @@ export function setupStyles(deps: StylesDeps) {
   const paraEditOpt = new Option(t("editCurrentStyle"), "__editpara__");
   paraEditOpt.hidden = true; // shown only when the caret is in a styled paragraph
   block.add(paraEditOpt);
+  const paraUpdateOpt = new Option(t("updateStyleToMatch"), "__updatepara__");
+  paraUpdateOpt.hidden = true;
+  block.add(paraUpdateOpt);
+  const paraDeleteOpt = new Option(t("deleteCurrentStyle"), "__deletepara__");
+  paraDeleteOpt.hidden = true;
+  block.add(paraDeleteOpt);
+  // A built-in whose name the document already defines shows once, under the document styles.
+  const builtinId = (b: (typeof BUILTIN_NAMED)[number]): string | undefined => namedStyles.find((s) => b.match.test(s.name) || b.match.test(s.id))?.id;
+  const refreshBuiltins = (): void => {
+    for (const b of BUILTIN_NAMED) builtinOpts.get(b.id)!.hidden = !!builtinId(b);
+  };
   block.addEventListener("mousedown", () => {
     captureSel();
     getActiveEl().focus();
@@ -61,12 +83,31 @@ export function setupStyles(deps: StylesDeps) {
       createParagraphStyle();
     } else if (v === "__editpara__") {
       editCurrentParagraphStyle();
-    } else if (BUILTIN_BLOCKS.has(v)) {
+    } else if (v === "__updatepara__") {
+      updateCurrentParagraphStyle();
+    } else if (v === "__deletepara__") {
+      deleteCurrentParagraphStyle();
+    } else {
+      applyParagraphStyle(v);
+    }
+  });
+  // Apply a dropdown value: a block tag (P, H1-H6), a built-in named style (b:) or a named one (s:).
+  const applyParagraphStyle = (v: string): void => {
+    if (BUILTIN_BLOCKS.has(v)) {
       // a built-in block clears any named style on the affected paragraphs
       exec("formatBlock", v);
       for (const b of selectedBlocks()) b.removeAttribute("data-rdoc-style");
       mark();
-    } else if (v.startsWith("s:")) {
+      resync();
+      return;
+    }
+    if (v.startsWith("b:")) {
+      const b = BUILTIN_NAMED.find((x) => x.id === v.slice(2));
+      if (!b) return;
+      v = `s:${builtinId(b) ?? registerStyle("paragraph", b.id, { ...b.css }, { next: "" })}`;
+      refreshBuiltins();
+    }
+    if (v.startsWith("s:")) {
       // a named paragraph style: drop heading state, then tag the blocks with the style id
       getActiveEl().focus();
       document.execCommand("formatBlock", false, "P");
@@ -74,7 +115,7 @@ export function setupStyles(deps: StylesDeps) {
       mark();
       resync();
     }
-  });
+  };
 
   // Character styles: wrap the selection in a span carrying the style id (or strip it). The
   // appearance comes from the injected style CSS; the id round-trips to w:rStyle / text:style-name.
@@ -155,6 +196,7 @@ export function setupStyles(deps: StylesDeps) {
     newStyleCss.textContent = [...overrideCss.values()].join("\n");
   };
   // Create or update a style: refresh its definition, its live CSS, and its save record.
+  const styleRel = new Map<string, { basedOn?: string; next?: string }>();
   const upsertStyle = (kind: "paragraph" | "character", id: string, name: string, css: Record<string, string>): void => {
     styleDefMap.set(id, { kind, css });
     const attr = kind === "paragraph" ? "data-rdoc-style" : "data-rdoc-cstyle";
@@ -162,13 +204,20 @@ export function setupStyles(deps: StylesDeps) {
     if (body) overrideCss.set(id, `.docxedit-doc [${attr}="${id}"]{${body}}`);
     else overrideCss.delete(id);
     rebuildNewStyleCss();
+    const rec: NewStyle = { id, name, kind, css, ...styleRel.get(id) };
     const i = newStyles.findIndex((s) => s.id === id);
-    if (i >= 0) newStyles[i] = { id, name, kind, css };
-    else newStyles.push({ id, name, kind, css });
+    if (i >= 0) newStyles[i] = rec;
+    else newStyles.push(rec);
+  };
+  // A new display name for a style: the lists and every dropdown entry follow.
+  const renameStyle = (id: string, name: string): void => {
+    for (const s of [...namedStyles, ...charStyles]) if (s.id === id) s.name = name;
+    for (const o of [...Array.from(block.options), ...Array.from(cstyleSel.options)]) if (o.value === `s:${id}` || o.value === `c:${id}`) o.text = name;
   };
   // Register a brand-new style and add it to the matching dropdown.
-  const registerStyle = (kind: "paragraph" | "character", name: string, css: Record<string, string>): string => {
+  const registerStyle = (kind: "paragraph" | "character", name: string, css: Record<string, string>, rel: { basedOn?: string; next?: string } = {}): string => {
     const id = makeStyleId(name);
+    styleRel.set(id, rel);
     upsertStyle(kind, id, name, css);
     if (kind === "paragraph") {
       namedStyles.push({ id, name });
@@ -240,6 +289,7 @@ export function setupStyles(deps: StylesDeps) {
   dlgName.type = "text";
   dlgName.className = "docxedit-name-input";
   dlgName.placeholder = t("styleName");
+  dlgName.setAttribute("aria-label", t("styleName"));
   // Same look as the main toolbar: styled letters for B/I/U/S, the shared SVG for alignment.
   const toggleBtn = (label: string, title: string, styleClass: string): HTMLButtonElement => {
     const b = document.createElement("button");
@@ -330,6 +380,40 @@ export function setupStyles(deps: StylesDeps) {
   dBorderWidth.title = t("borderWidth");
   for (const w of [1, 2, 3, 4]) dBorderWidth.add(new Option(`${w} px`, String(w)));
   borderRow.append(dBorder, dBorderColor, dBorderStyle, dBorderWidth);
+  // Paragraph spacing, indent and line spacing (paragraph styles only).
+  const numField = (key: string, step: string): [HTMLLabelElement, HTMLInputElement] => {
+    const lab = document.createElement("label");
+    lab.className = "docxedit-dialog-num";
+    const inp = document.createElement("input");
+    inp.type = "number";
+    inp.min = "0";
+    inp.step = step;
+    lab.append(document.createTextNode(t(key)), inp);
+    return [lab, inp];
+  };
+  const [beforeLab, dBefore] = numField("spaceBeforePt", "1");
+  const [afterLab, dAfter] = numField("spaceAfterPt", "1");
+  const [indentLab, dIndent] = numField("indentLeftCm", "0.1");
+  const dLine = document.createElement("select");
+  dLine.title = t("lineSpacing");
+  dLine.setAttribute("aria-label", t("lineSpacing"));
+  for (const [v, l] of [["", t("lineSpacing")], ["1", "1.0"], ["1.15", "1.15"], ["1.5", "1.5"], ["2", "2.0"], ["2.5", "2.5"], ["3", "3.0"]]) dLine.add(new Option(l, v));
+  const spaceRow = document.createElement("div");
+  spaceRow.className = "docxedit-dialog-row";
+  spaceRow.append(beforeLab, afterLab, indentLab, dLine);
+  // Based on and next style (paragraph styles only).
+  const relRow = document.createElement("div");
+  relRow.className = "docxedit-dialog-row";
+  const relSel = (key: string): [HTMLLabelElement, HTMLSelectElement] => {
+    const lab = document.createElement("label");
+    lab.className = "docxedit-dialog-num";
+    const sel = document.createElement("select");
+    lab.append(document.createTextNode(t(key)), sel);
+    return [lab, sel];
+  };
+  const [basedLab, dBased] = relSel("styleBasedOn");
+  const [nextLab, dNext] = relSel("styleNext");
+  relRow.append(basedLab, nextLab);
   const dCreate = document.createElement("button");
   dCreate.type = "button";
   dCreate.className = "docxedit-menu-item docxedit-dialog-primary";
@@ -341,7 +425,7 @@ export function setupStyles(deps: StylesDeps) {
   const btnRow = document.createElement("div");
   btnRow.className = "docxedit-dialog-row docxedit-dialog-actions";
   btnRow.append(dCancel, dCreate);
-  panel.append(dlgTitle, dlgName, fmtRow, alignRow, sizeRow, bgRow, borderRow, btnRow);
+  panel.append(dlgTitle, dlgName, fmtRow, alignRow, sizeRow, bgRow, borderRow, spaceRow, relRow, btnRow);
   wrap.appendChild(overlay);
   makeDialogAccessible(overlay);
 
@@ -353,7 +437,6 @@ export function setupStyles(deps: StylesDeps) {
     dlgRange = null;
     dlgEditId = null;
     dlgPassthrough = {};
-    dlgName.disabled = false;
     resync(); // reset the dropdowns off the "New..." entry
   };
   // Build the style CSS from the dialog controls, carrying through props with no control
@@ -384,6 +467,13 @@ export function setupStyles(deps: StylesDeps) {
         for (const s of sides) css[`border-${s}`] = spec;
         css["padding"] = "2px 6px";
       }
+      const px = (v: string, per: number): string | null => (v.trim() === "" || !(parseFloat(v) >= 0) ? null : `${Math.round(parseFloat(v) * per * 100) / 100}px`);
+      for (const [k, v] of [["margin-top", px(dBefore.value, 4 / 3)], ["margin-bottom", px(dAfter.value, 4 / 3)], ["margin-left", px(dIndent.value, 96 / 2.54)]] as const) {
+        if (v) css[k] = v;
+        else delete css[k];
+      }
+      if (dLine.value) css["line-height"] = dLine.value;
+      else delete css["line-height"];
     }
     return css;
   };
@@ -416,6 +506,23 @@ export function setupStyles(deps: StylesDeps) {
     dBorderWidth.value = String(firstB ? Math.min(4, Math.max(1, firstB.px)) : 1);
     dlgPassthrough = {};
     for (const p of ["margin-left", "margin-top", "margin-bottom", "line-height", "--rdoc-tabstops"]) if (pre[p]) dlgPassthrough[p] = pre[p]!;
+    const num = (v: string | undefined, per: number): string => (v && parseFloat(v) >= 0 ? String(Math.round((parseFloat(v) / per) * 10) / 10) : "");
+    dBefore.value = num(pre["margin-top"], 4 / 3);
+    dAfter.value = num(pre["margin-bottom"], 4 / 3);
+    dIndent.value = num(pre["margin-left"], 96 / 2.54);
+    const lh = pre["line-height"] ?? "";
+    if (lh && !Array.from(dLine.options).some((o) => o.value === lh)) dLine.add(new Option(lh, lh));
+    dLine.value = lh;
+  };
+  // The based-on and next-style lists: Normal plus the document's paragraph styles, minus the style itself.
+  const fillRelations = (selfId: string | null, rel: { basedOn?: string; next?: string }): void => {
+    for (const [sel, v] of [[dBased, rel.basedOn], [dNext, rel.next]] as const) {
+      sel.replaceChildren(new Option(t("styleParagraph"), ""), ...namedStyles.filter((s) => s.id !== selfId).map((s) => new Option(s.name, s.id)));
+      if (sel === dNext && selfId) sel.add(new Option(t("styleSame"), selfId), 1);
+      if (v && !Array.from(sel.options).some((o) => o.value === v)) sel.add(new Option(styleName(v), v));
+      sel.value = v ?? "";
+      sel.dataset.initial = sel.value;
+    }
   };
   const openStyleDialog = (kind: "paragraph" | "character"): void => {
     restoreSel(); // the <select> click may have dropped the editor selection
@@ -439,8 +546,8 @@ export function setupStyles(deps: StylesDeps) {
     dlgName.value = "";
     dlgName.disabled = false;
     fillDialog(pre);
-    alignRow.hidden = kind !== "paragraph";
-    borderRow.hidden = kind !== "paragraph";
+    fillRelations(null, {});
+    for (const r of [alignRow, borderRow, spaceRow, relRow]) r.hidden = kind !== "paragraph";
     overlay.hidden = false;
     dlgName.focus();
   };
@@ -456,11 +563,10 @@ export function setupStyles(deps: StylesDeps) {
     dlgBlocks = [];
     dlgRange = null;
     dlgTitle.textContent = t("editStyle") + ": " + styleName(id);
-    dlgName.value = styleName(id);
-    dlgName.disabled = true; // renaming a style id is not supported
+    dlgName.value = styleName(id); // renaming keeps the id: only the display name changes
     fillDialog(def.css);
-    alignRow.hidden = kind !== "paragraph";
-    borderRow.hidden = kind !== "paragraph";
+    fillRelations(id, styleRel.get(id) ?? {});
+    for (const r of [alignRow, borderRow, spaceRow, relRow]) r.hidden = kind !== "paragraph";
     overlay.hidden = false;
     dCreate.focus();
   };
@@ -471,11 +577,16 @@ export function setupStyles(deps: StylesDeps) {
       return;
     }
     const css = dialogCss();
+    // Only a changed relation is written ("" = Normal), so a file style keeps what the dialog cannot show.
+    const changed = (sel: HTMLSelectElement): string | undefined => (sel.value !== sel.dataset.initial ? sel.value : undefined);
+    const rel = dlgKind === "paragraph" ? { ...(dlgEditId ? styleRel.get(dlgEditId) : {}), ...(changed(dBased) !== undefined ? { basedOn: changed(dBased) } : {}), ...(changed(dNext) !== undefined ? { next: changed(dNext) } : {}) } : {};
     if (dlgEditId) {
+      styleRel.set(dlgEditId, rel);
       upsertStyle(dlgKind, dlgEditId, name, css); // update the definition in place
+      renameStyle(dlgEditId, name);
       mark();
     } else if (dlgKind === "paragraph") {
-      const id = registerStyle("paragraph", name, css);
+      const id = registerStyle("paragraph", name, css, rel);
       for (const b of dlgBlocks) {
         b.setAttribute("data-rdoc-style", id);
         // captured direct formatting now lives in the style; clear it so it is not written twice
@@ -525,6 +636,38 @@ export function setupStyles(deps: StylesDeps) {
     if (id && styleDefMap.get(id)?.kind === "paragraph") editStyle("paragraph", id);
     else resync();
   };
+  const usersOf = (id: string): HTMLElement[] => regions.flatMap((r) => Array.from(r.querySelectorAll<HTMLElement>("[data-rdoc-style]")).filter((b) => b.getAttribute("data-rdoc-style") === id));
+  // Redefine the caret's paragraph style from the paragraph as it looks now; its direct formatting moves into the style.
+  const updateCurrentParagraphStyle = (): void => {
+    restoreSel();
+    const host = styledAncestor("data-rdoc-style");
+    const id = host?.getAttribute("data-rdoc-style");
+    if (!host || !id) return resync();
+    const css = { ...(styleDefMap.get(id)?.css ?? {}), ...captureCharCss(), ...captureParaCss(host) };
+    upsertStyle("paragraph", id, styleName(id), css);
+    for (const b of usersOf(id)) {
+      for (const p of ["textAlign", "marginLeft", "lineHeight", "marginTop", "marginBottom", "backgroundColor"] as const) b.style[p] = "";
+    }
+    mark();
+    resync();
+  };
+  // Delete the caret's paragraph style: paragraphs using it go back to Normal and it leaves the list.
+  const deleteCurrentParagraphStyle = (): void => {
+    restoreSel();
+    const id = styledAncestor("data-rdoc-style")?.getAttribute("data-rdoc-style");
+    if (!id) return resync();
+    for (const b of usersOf(id)) b.removeAttribute("data-rdoc-style");
+    const i = namedStyles.findIndex((x) => x.id === id);
+    if (i >= 0) namedStyles.splice(i, 1);
+    for (const o of Array.from(block.options)) if (o.value === `s:${id}`) o.remove();
+    const n = newStyles.findIndex((x) => x.id === id);
+    if (n >= 0 && !(parts.paragraphStyles ?? []).some((x) => x.id === id)) newStyles.splice(n, 1); // never saved: drop it
+    overrideCss.delete(id);
+    rebuildNewStyleCss();
+    refreshBuiltins();
+    mark();
+    resync();
+  };
   const editCurrentCharacterStyle = (): void => {
     restoreSel();
     const id = styledAncestor("data-rdoc-cstyle")?.getAttribute("data-rdoc-cstyle");
@@ -532,18 +675,62 @@ export function setupStyles(deps: StylesDeps) {
     else resync();
   };
 
-  // The paragraph + character style pickers live in the bottom bar's left slot.
-  styleBar.append(block, cstyleSel);
+  // Enter at the end of a styled paragraph: the new one takes the style's next style.
+  const onInput = (e: Event): void => {
+    if ((e as InputEvent).inputType !== "insertParagraph") return;
+    const cur = selectedBlocks()[0];
+    const prev = cur?.previousElementSibling as HTMLElement | null;
+    const id = prev?.getAttribute("data-rdoc-style");
+    const next = id ? styleRel.get(id)?.next : undefined;
+    if (!cur || next === undefined || cur.textContent !== "" || cur.getAttribute("data-rdoc-style") !== id) return;
+    if (next) cur.setAttribute("data-rdoc-style", next);
+    else cur.removeAttribute("data-rdoc-style");
+    resync();
+  };
+  for (const r of regions) r.addEventListener("input", onInput);
+
+  // The paragraph + character style pickers live in the bottom bar's left slot. On a phone they
+  // fold behind one Styles button and open above the bar at full width (CSS decides which shows).
+  const pickers = document.createElement("span");
+  pickers.className = "rdoc-style-pickers";
+  pickers.setAttribute("role", "group");
+  pickers.setAttribute("aria-label", t("stylesMenu"));
+  pickers.append(block, cstyleSel);
+  const stylesBtn = document.createElement("button");
+  stylesBtn.type = "button";
+  stylesBtn.className = "docxedit-bottombar-btn rdoc-styles-btn";
+  stylesBtn.textContent = "¶";
+  stylesBtn.title = t("stylesMenu");
+  stylesBtn.setAttribute("aria-label", t("stylesMenu"));
+  stylesBtn.setAttribute("aria-expanded", "false");
+  const setPickersOpen = (open: boolean): void => {
+    pickers.classList.toggle("is-open", open);
+    stylesBtn.setAttribute("aria-expanded", String(open));
+  };
+  stylesBtn.addEventListener("mousedown", (e) => { e.preventDefault(); captureSel(); });
+  stylesBtn.addEventListener("click", (e) => {
+    e.stopPropagation();
+    setPickersOpen(!pickers.classList.contains("is-open"));
+    if (pickers.classList.contains("is-open")) block.focus();
+  });
+  for (const s of [block, cstyleSel]) s.addEventListener("change", () => setPickersOpen(false));
+  pickers.addEventListener("keydown", (e) => { if (e.key === "Escape" && pickers.classList.contains("is-open")) { e.preventDefault(); setPickersOpen(false); stylesBtn.focus(); } });
+  const onDocClick = (e: MouseEvent): void => { if (!pickers.contains(e.target as Node) && e.target !== stylesBtn) setPickersOpen(false); };
+  document.addEventListener("click", onDocClick);
+  styleBar.append(stylesBtn, pickers);
+  refreshBuiltins();
 
   // Reflect the caret position in the two dropdowns (and whether "Edit current style" shows).
   const syncStyleState = (el: Element): void => {
     const styled = el.closest("[data-rdoc-style]") as HTMLElement | null;
     const styleId = styled && regions.some((r) => r.contains(styled)) ? styled.getAttribute("data-rdoc-style") : null;
     const editablePara = !!(styleId && namedStyles.some((s) => s.id === styleId));
-    const tag = el.closest("h1,h2,h3,p")?.tagName ?? "";
+    const tag = el.closest("h1,h2,h3,h4,h5,h6,p")?.tagName ?? "";
     if (editablePara) block.value = `s:${styleId}`;
-    else block.value = tag === "H1" || tag === "H2" || tag === "H3" ? tag : "P";
+    else block.value = BUILTIN_BLOCKS.has(tag) ? tag : "P";
     paraEditOpt.hidden = !editablePara; // only offer "Edit current style" when one is applied
+    paraUpdateOpt.hidden = !editablePara;
+    paraDeleteOpt.hidden = !editablePara;
     // reflect the character style enclosing the caret (or none)
     const cstyled = el.closest("[data-rdoc-cstyle]") as HTMLElement | null;
     const cId = cstyled && regions.some((r) => r.contains(cstyled)) ? cstyled.getAttribute("data-rdoc-cstyle") : null;
@@ -553,5 +740,6 @@ export function setupStyles(deps: StylesDeps) {
     cstyleEditOpt.hidden = !editableChar;
   };
 
-  return { block, cstyleSel, syncStyleState };
+  const teardown = (): void => document.removeEventListener("click", onDocClick);
+  return { block, cstyleSel, syncStyleState, applyParagraphStyle, teardown };
 }

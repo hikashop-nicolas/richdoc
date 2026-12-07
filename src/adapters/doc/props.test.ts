@@ -28,10 +28,10 @@ describe(".doc character properties", () => {
 
 describe(".doc paragraph properties", () => {
   it("keeps first-line, left and right indents and line spacing", () => {
-    const html = rt('<p style="margin-left:48px;text-indent:-24px;margin-right:32px;line-height:2">a</p><p style="line-height:20px">b</p><p style="line-height:18px" data-rdoc-linerule="atLeast">c</p>');
+    const html = rt('<p style="margin-left:48px;text-indent:-24px;margin-right:32px;line-height:2">a</p><p style="line-height:20px">b</p><p style="line-height:18px" data-rdoc-line-rule="atLeast">c</p>');
     expect(html).toMatch(/<p style="margin-left:48px;text-indent:-24px;margin-right:32px;line-height:2">a/);
     expect(html).toMatch(/<p style="line-height:20px">b/);
-    expect(html).toMatch(/<p style="line-height:18px" data-rdoc-linerule="atLeast">c/);
+    expect(html).toMatch(/<p style="line-height:18px" data-rdoc-line-rule="atLeast">c/);
   });
   it("keeps shading, tab stops, keep options and direction", () => {
     const tabs = JSON.stringify([{ pos: 96, val: "center" }, { pos: 480, val: "right", leader: "dot" }]).replace(/"/g, "&quot;");

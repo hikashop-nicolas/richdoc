@@ -42,6 +42,10 @@ export interface Fmt {
   cStyle?: string; // named character style id (w:rStyle)
   caps?: boolean; // w:caps: shown in capitals
   smallCaps?: boolean; // w:smallCaps
+  dstrike?: boolean; // w:dstrike (class docx-dstrike)
+  hidden?: boolean; // w:vanish (class docx-hidden)
+  spacingTw?: number; // w:spacing: character spacing in twips (CSS letter-spacing)
+  uStyle?: string; // w:u flavour set in the editor (data-rdoc-u): double, dotted, dash, wave, thick
 }
 export const FMT0: Fmt = { b: false, i: false, u: false, strike: false };
 export const escapeHtml = (s: string): string => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");

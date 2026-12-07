@@ -409,9 +409,6 @@ function readStyleNumbering(stylesXml: Uint8Array | undefined): Map<string, { nu
 // Paragraph styles that make headings: styleId -> level 1-9, from the style's id or name
 // ("heading 1" in any case, as localised Word files keep it) or its w:outlineLvl along basedOn.
 let STYLE_HEADING = new Map<string, number>();
-// The document's language when it hyphenates automatically (w:autoHyphenation): Chrome hyphenates
-// only text that carries a lang. Set by docxToParts.
-let HYPH_LANG = "";
 // Paragraph styles whose paragraphs start a new page (w:pageBreakBefore along basedOn).
 let STYLE_PBB = new Set<string>();
 function readStyleHeadings(stylesXml: Uint8Array | undefined, pbb?: Set<string>): Map<string, number> {
@@ -1357,9 +1354,9 @@ interface PInfo {
   styleId?: string; // a named paragraph style (w:pStyle val) that is not a heading
   pageBreakBefore: boolean;
   stylePbb?: boolean; // the paragraph's style starts a new page (display only)
-  lang?: string; // the document language, on a paragraph that hyphenates
   pprChange?: string; // a tracked paragraph-property change (w:pPrChange): its author
   keepNext?: boolean; // w:keepNext: paginate with the next paragraph
+  keepLines?: boolean; // w:keepLines: never break the paragraph across pages
   styleNum?: string; // "numId:level" when the numbering comes from the paragraph style
   dropCap?: string; // w:framePr/@w:dropCap: "drop" (in the text) or "margin"
   frame?: { side: "left" | "right" | "center"; widthPx?: number }; // a w:framePr text frame (not a drop cap)
@@ -1435,6 +1432,8 @@ function paragraphInfo(p: Element, numbering: Map<string, boolean>, numLevels?: 
   const stops = parseWTabs(pPr);
   const kn = pPr ? Array.from(pPr.children).find((c) => c.tagName === "w:keepNext") : undefined;
   const keepNext = !!kn && !/^(0|false|off)$/.test(kn.getAttribute("w:val") ?? "");
+  const kl = pPr ? Array.from(pPr.children).find((c) => c.tagName === "w:keepLines") : undefined;
+  const keepLines = !!kl && !/^(0|false|off)$/.test(kl.getAttribute("w:val") ?? "");
   const fp = pPr ? Array.from(pPr.children).find((c) => c.tagName === "w:framePr") : undefined;
   const dc = fp?.getAttribute("w:dropCap");
   const xAlign = fp?.getAttribute("w:xAlign");
@@ -1444,6 +1443,7 @@ function paragraphInfo(p: Element, numbering: Map<string, boolean>, numLevels?: 
     frame,
     dropCap: dc === "drop" || dc === "margin" ? dc : undefined,
     keepNext,
+    keepLines,
     styleNum: styleNum ? `${styleNum.numId}:${styleNum.level}` : undefined,
     heading: isList ? 0 : heading,
     hLevel: heading && !isList ? heading : undefined,
@@ -1470,7 +1470,6 @@ function paragraphInfo(p: Element, numbering: Map<string, boolean>, numLevels?: 
     shading: paragraphShading(pPr),
     pageBreakBefore: onOff(kid(pPr, "w:pageBreakBefore")),
     pprChange: kid(pPr, "w:pPrChange")?.getAttribute("w:author") ?? (kid(pPr, "w:pPrChange") ? "" : undefined),
-    lang: HYPH_LANG && !onOff(kid(pPr, "w:suppressAutoHyphens")) ? HYPH_LANG : undefined,
     stylePbb: !kid(pPr, "w:pageBreakBefore") && STYLE_PBB.has(rawStyle) ? true : undefined,
     revPara: mark ? (mark.tagName === "w:del" ? "del" : "ins") : undefined,
     revAuthor: mark?.getAttribute("w:author") ?? undefined,
@@ -1509,11 +1508,11 @@ function blockStyleAttr(info: PInfo): string {
   const secGeomAttr = info.secGeom ? ` data-rdoc-secbreak="${escapeAttr(info.secGeom)}"` : "";
   const secHKey = info.secHeaderRid ? ` data-rdoc-secheaderkey="${escapeAttr(info.secHeaderRid)}"` : "";
   const secFKey = info.secFooterRid ? ` data-rdoc-secfooterkey="${escapeAttr(info.secFooterRid)}"` : "";
-  const lookAttr = (info.lineAtLeast ? ' data-rdoc-linerule="atLeast"' : "") + (info.rtl ? ' dir="rtl"' : "") + (info.lang ? ` lang="${escapeAttr(info.lang)}"` : "") +
-(info.hLevel && (info.hStyle !== undefined || info.ownOutline) ? ` data-docx-hlevel="${info.hLevel}"` : "") + (info.hStyle !== undefined ? ` data-docx-hstyle="${escapeAttr(info.hStyle)}"` : "") +
+  const lookAttr = (info.lineAtLeast ? ' data-rdoc-line-rule="atLeast"' : "") + (info.rtl ? ' dir="rtl"' : "") +
+    (info.hLevel && (info.hStyle !== undefined || info.ownOutline) ? ` data-docx-hlevel="${info.hLevel}"` : "") + (info.hStyle !== undefined ? ` data-docx-hstyle="${escapeAttr(info.hStyle)}"` : "") +
     (info.hLevel && info.hLevel > 6 ? ` data-rdoc-level="${info.hLevel}"` : "") +
     (info.pprChange !== undefined ? ` data-rev-ppr="${escapeAttr(info.pprChange)}"` : ""); // a change bar (display only)
-  const tabAttr = lookAttr + (info.tabStops ? ` data-rdoc-tabstops="${escapeAttr(info.tabStops)}"` : "") + (info.keepNext ? " data-rdoc-keepnext" : "") + (info.dropCap ? ` data-rdoc-dropcap="${info.dropCap}"` : "") + (info.frame ? ` data-rdoc-frame="${info.frame.side}"` : "");
+  const tabAttr = lookAttr + (info.tabStops ? ` data-rdoc-tabstops="${escapeAttr(info.tabStops)}"` : "") + (info.keepNext ? " data-rdoc-keepnext" : "") + (info.keepLines ? " data-rdoc-keeplines" : "") + (info.dropCap ? ` data-rdoc-dropcap="${info.dropCap}"` : "") + (info.frame ? ` data-rdoc-frame="${info.frame.side}"` : "");
   // Unmodeled paragraph properties + the list's original numbering id, for merge-back on save.
   const pprAttr = info.pPrXml ? ` data-docx-ppr="${escapeAttr(info.pPrXml)}"` : "";
   const numAttr = (info.isList && info.numId ? ` data-docx-numid="${escapeAttr(info.numId)}"` : "") + (info.styleNum ? ` data-docx-stylenum="${info.styleNum}"` : "");
@@ -2028,7 +2027,12 @@ function parsePageGeometry(sectPr: Element | undefined, evenOdd = false): PageGe
   const va = sectPr.getElementsByTagName("w:vAlign")[0];
   const vaVal = va?.getAttributeNS(W, "val") ?? va?.getAttribute("w:val") ?? "";
   const pageVAlign = /^(center|both|bottom)$/.test(vaVal) ? (vaVal as "center" | "both" | "bottom") : undefined;
-  return { widthPx: Math.round(w), heightPx: Math.round(h), margin: { top: m("top"), right: m("right"), bottom: m("bottom"), left: m("left") }, vertical, rtl, columns, columnGapPx: columns ? Math.round(colGap ?? 36) : undefined, titlePage: titlePage || undefined, evenOdd: evenOdd || undefined, pageBorder, pageNumStart, pageNumFormat, lineNumbers, lineNumberInterval, lineNumberRestart, lineNumberStart, pageVAlign };
+  // Document grid (East Asian layout): with a line grid, lines advance by w:linePitch.
+  const dg = sectPr.getElementsByTagName("w:docGrid")[0];
+  const dgType = dg?.getAttributeNS(W, "type") ?? dg?.getAttribute("w:type") ?? "";
+  const pitch = /^(lines|linesAndChars|snapToChars)$/.test(dgType) ? twipToPx(dg?.getAttributeNS(W, "linePitch") ?? dg?.getAttribute("w:linePitch")) : undefined;
+  const linePitchPx = pitch && pitch > 4 && pitch < 200 ? Math.round(pitch * 100) / 100 : undefined;
+  return { widthPx: Math.round(w), heightPx: Math.round(h), margin: { top: m("top"), right: m("right"), bottom: m("bottom"), left: m("left") }, vertical, rtl, columns, columnGapPx: columns ? Math.round(colGap ?? 36) : undefined, titlePage: titlePage || undefined, evenOdd: evenOdd || undefined, pageBorder, pageNumStart, pageNumFormat, lineNumbers, lineNumberInterval, lineNumberRestart, lineNumberStart, pageVAlign, linePitchPx };
 }
 
 /** The archive key for a relationship target relative to word/ (e.g. "header1.xml"). */
@@ -2045,19 +2049,10 @@ const cssAttrValue = (v: string): string => v.replace(/[\\"]/g, "\\$&");
 // At-least line spacing: the block's line height is a floor, a taller run's own line wins.
 const atLeastCss = (sel: string): string => `${sel} *{line-height:normal}\n`;
 
-/** The document's default language (w:docDefaults/w:rPrDefault w:lang), or "". */
-function docLanguage(stylesXml: Uint8Array | undefined): string {
-  if (!stylesXml) return "";
-  const doc = new DOMParser().parseFromString(strFromU8(stylesXml), "application/xml");
-  const rPr = doc.getElementsByTagName("w:rPrDefault")[0]?.getElementsByTagName("w:rPr")[0];
-  const v = kid(rPr, "w:lang")?.getAttribute("w:val") ?? "";
-  return /^[a-z]{2,3}(-[A-Za-z0-9]{2,8})*$/i.test(v) ? v : "";
-}
-
 /** Read named paragraph and character styles from styles.xml into picker lists plus the CSS
     that gives each its appearance (keyed on data-rdoc-style / data-rdoc-cstyle), resolving the
     w:basedOn chain. Character styles contribute run properties only. */
-function readStyles(stylesXml: Uint8Array | undefined, gridPitch?: number): {
+function readStyles(stylesXml: Uint8Array | undefined): {
   paragraphStyles: { id: string; name: string }[];
   characterStyles: { id: string; name: string }[];
   styleDefs: { id: string; kind: "paragraph" | "character"; css: Record<string, string> }[];
@@ -2117,11 +2112,11 @@ function readStyles(stylesXml: Uint8Array | undefined, gridPitch?: number): {
       if (before !== undefined) out["margin-top"] = `${Math.round(before)}px`;
       if (after !== undefined) out["margin-bottom"] = `${Math.round(after)}px`;
       if (line > 0) {
-        delete out["--rdoc-linerule"];
+        delete out["--rdoc-line-rule"];
         if (rule === "auto") out["line-height"] = String(Math.round((line / 240) * 100) / 100);
         else if (rule === "exact" || rule === "atLeast") {
           out["line-height"] = `${Math.round((line / 15) * 100) / 100}px`;
-          if (rule === "atLeast") out["--rdoc-linerule"] = "atLeast";
+          if (rule === "atLeast") out["--rdoc-line-rule"] = "atLeast";
         }
       }
       const pShd = kid(pPr, "w:shd")?.getAttribute("w:fill");
@@ -2170,7 +2165,7 @@ function readStyles(stylesXml: Uint8Array | undefined, gridPitch?: number): {
       const decls = cssFor(byId, id, kind === "paragraph", new Set()); // resolved, for the rendered appearance
       const body = Object.entries(decls).map(([k, v]) => `${k}:${v}`).join(";");
       if (body) css += `.docxedit-doc [${attr}="${cssAttrValue(id)}"]{${body}}\n`;
-      if (decls["--rdoc-linerule"]) css += atLeastCss(`.docxedit-doc [${attr}="${cssAttrValue(id)}"]:not([style*="line-height"])`);
+      if (decls["--rdoc-line-rule"]) css += atLeastCss(`.docxedit-doc [${attr}="${cssAttrValue(id)}"]:not([style*="line-height"])`);
     }
     list.sort((a, b) => a.name.localeCompare(b.name));
     return list;
@@ -2189,20 +2184,15 @@ function readStyles(stylesXml: Uint8Array | undefined, gridPitch?: number): {
       if (before !== undefined) base["margin-top"] = `${Math.round(before)}px`;
       if (after !== undefined) base["margin-bottom"] = `${Math.round(after)}px`;
       if (line > 0 && rule === "auto") base["line-height"] = String(Math.round((line / 240) * 100) / 100);
-      else if (line > 0 && (rule === "exact" || rule === "atLeast")) { base["line-height"] = `${Math.round((line / 15) * 100) / 100}px`; if (rule === "atLeast") base["--rdoc-linerule"] = "atLeast"; }
+      else if (line > 0 && (rule === "exact" || rule === "atLeast")) { base["line-height"] = `${Math.round((line / 15) * 100) / 100}px`; if (rule === "atLeast") base["--rdoc-line-rule"] = "atLeast"; }
     }
     const defId = [...paraById].find(([, st]) => /^(1|true)$/.test(wv(st, "default") ?? ""))?.[0];
     const normal = defId ? cssFor(paraById, defId, true, new Set()) : {};
-    if (normal["line-height"]) delete base["--rdoc-linerule"];
-    for (const k of ["margin-top", "margin-bottom", "line-height", "--rdoc-linerule", "text-align", "color", "text-indent", "margin-right", "direction"]) if (normal[k]) base[k] = normal[k]!;
-    // On a line grid a "single" line is one pitch: the multiple applies to the pitch, as a floor.
-    if (gridPitch && !/px$/.test(base["line-height"] ?? "")) {
-      base["line-height"] = `${Math.round(gridPitch * (Number(base["line-height"]) || 1) * 100) / 100}px`;
-      base["--rdoc-linerule"] = "atLeast";
-    }
+    if (normal["line-height"]) delete base["--rdoc-line-rule"];
+    for (const k of ["margin-top", "margin-bottom", "line-height", "--rdoc-line-rule", "text-align", "color", "text-indent", "margin-right", "direction"]) if (normal[k]) base[k] = normal[k]!;
     const body = Object.entries(base).map(([k, v]) => `${k}:${v}`).join(";");
     if (body) css += `.docxedit-doc p{${body}}\n`;
-    if (base["--rdoc-linerule"]) css += atLeastCss('.docxedit-doc p:not([style*="line-height"])');
+    if (base["--rdoc-line-rule"]) css += atLeastCss('.docxedit-doc p:not([style*="line-height"])');
   }
   const paragraphStyles = collect(paraById, "paragraph", "data-rdoc-style", (id) => /^heading[1-9]$/i.test(id.replace(/\s+/g, "")));
   // Headings render as <h1>..<h6>, not data-rdoc-style: give them their style's look too.
@@ -2216,7 +2206,7 @@ function readStyles(stylesXml: Uint8Array | undefined, gridPitch?: number): {
     const h = `h${Math.min(6, lvl)}`;
     const sel = id === `Heading${lvl}` || id.replace(/\s+/g, "").toLowerCase() === `heading${lvl}` ? (lvl > 6 ? `.docxedit-doc h6[data-rdoc-level="${lvl}"]` : `.docxedit-doc ${h}`) : `.docxedit-doc ${h}[data-docx-hstyle="${cssAttrValue(id)}"]`;
     css += `${sel}{${body}}\n`;
-    if (decls["--rdoc-linerule"]) css += atLeastCss(`${sel}:not([style*="line-height"])`);
+    if (decls["--rdoc-line-rule"]) css += atLeastCss(`${sel}:not([style*="line-height"])`);
   }
   const characterStyles = collect(charById, "character", "data-rdoc-cstyle", () => false);
   // The footnote/endnote body style's inheritable text props, applied to the note area so notes
@@ -2261,7 +2251,6 @@ export function docxToParts(bytes: Uint8Array, preunzipped?: Record<string, Uint
   const num = readNumbering(files["word/numbering.xml"]);
   const settings = files["word/settings.xml"] ? new DOMParser().parseFromString(strFromU8(files["word/settings.xml"]), "application/xml") : undefined;
   const setting = (tag: string) => settings?.getElementsByTagName(tag)[0];
-  HYPH_LANG = onOff(setting("w:autoHyphenation")) ? docLanguage(files["word/styles.xml"]) : "";
   const ctx: RenderCtx = {
     raws: cut.raws,
     files,
@@ -2341,13 +2330,10 @@ export function docxToParts(bytes: Uint8Array, preunzipped?: Record<string, Uint
       parentThread.replies.push(entry(id));
     }
   }
-  // A line grid (w:docGrid, Japanese / Chinese layouts) sets the plain paragraph's line pitch.
-  const grid = kid(sectPr, "w:docGrid");
-  const pitch = /^(lines|linesAndChars|snapToChars)$/.test(grid?.getAttribute("w:type") ?? "") ? twipToPx(grid?.getAttribute("w:linePitch")) : undefined;
-  const ps = readStyles(files["word/styles.xml"], pitch && pitch > 0 ? pitch : undefined);
-  // The page colour (w:background), shown on the page cards; hyphenation where the document asks.
+  const ps = readStyles(files["word/styles.xml"]);
+  // The page colour (w:background), shown on the page cards.
   const bg = kid(doc.documentElement ?? undefined, "w:background")?.getAttribute("w:color");
-  const pageCss = (bg && /^[0-9a-f]{6}$/i.test(bg) ? `.docxedit-page:not(.is-paginated),.docxedit-pagecard.docxedit-pagecard{background-color:#${bg}}\n` : "") + (HYPH_LANG ? ".docxedit-doc [lang]{hyphens:auto}\n" : "");
+  const pageCss = (bg && /^[0-9a-f]{6}$/i.test(bg) ? `.docxedit-page:not(.is-paginated),.docxedit-pagecard.docxedit-pagecard{background-color:#${bg}}\n` : "");
   return {
     body: html || "<p><br></p>",
     header: renderRefPart(files, headerTarget),
