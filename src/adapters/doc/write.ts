@@ -2436,8 +2436,13 @@ function writeDoc(bodyHtml: string, page?: PageGeometry, notes?: Note[], comment
       charRuns.push({ fcStart: fcAt(startCp), fcEnd: fcAt(chars.length), grpprl: chpxGrpprl(r, fontTable.ftc, rmIbst) });
     }
     chars.push(p.endChar ?? 0x0d); // paragraph / cell / row mark
-    // The paragraph's CHPX must also cover its mark; extend the last run to include it.
-    charRuns[charRuns.length - 1].fcEnd = fcAt(chars.length);
+    // The mark takes the last run's CHPX, but never a special char's: a list marker formats
+    // from the mark, and Word for the web drops a bullet whose mark has sprmCFSpec.
+    const last = runList[runList.length - 1]!;
+    if (last.special || last.oleId !== undefined || last.picLoc !== undefined) {
+      const plain: Run = { ...last, text: "", special: false, oleId: undefined, picLoc: undefined, formData: undefined, iss: last.fnRef ? undefined : last.iss };
+      charRuns.push({ fcStart: fcAt(chars.length - 1), fcEnd: fcAt(chars.length), grpprl: chpxGrpprl(plain, fontTable.ftc, rmIbst) });
+    } else charRuns[charRuns.length - 1].fcEnd = fcAt(chars.length);
     paraRuns.push({ fcStart: fcAt(paraStartCp), fcEnd: fcAt(chars.length), grpprl: hugePapx(papxGrpprl(p, textTw), dataBuf), istd: p.istd });
     if (p.secBreak) sectionEnds.push({ endCp: chars.length, geom: p.secBreak });
   }

@@ -115,4 +115,29 @@ describe("doc structures Word for the web requires", () => {
     const { fib, end } = textLen(htmlToDoc("<p>Body.</p>", undefined, undefined, undefined, { header: "<p>Head</p>" }));
     expect(end).toBe(fib.ccpText + fib.ccpHdd + 1);
   });
+
+  it("keeps sprmCFSpec off a paragraph mark that follows a comment or note reference", () => {
+    const body = '<ul><li><span class="docx-comment" data-comment-id="a">Dot</span><span class="docx-comment-ref" data-comment-id="a"></span></li></ul>';
+    const doc = htmlToDoc(body, undefined, undefined, [{ id: "a", author: "Al", text: "x" }]);
+    const s = readCfb(doc);
+    const wd = s.get("WordDocument")!;
+    const { at } = open(doc);
+    // Every CHPX run in the FKPs: its text and its grpprl.
+    const bte = u32s(at(FC.plcfBteChpx)), n = (bte.length - 1) / 2;
+    const runs: { text: string; grpprl: number[] }[] = [];
+    for (const pn of bte.slice(n + 1)) {
+      const f = wd.subarray(pn * 512, pn * 512 + 512), crun = f[511]!, fcs = u32s(f.subarray(0, 4 * (crun + 1)));
+      for (let k = 0; k < crun; k++) {
+        const bx = f[4 * (crun + 1) + k]!;
+        const text = String.fromCharCode(...Array.from({ length: (fcs[k + 1]! - fcs[k]!) / 2 }, (_, i) => wd[fcs[k]! + 2 * i]!));
+        runs.push({ text, grpprl: bx ? Array.from(f.subarray(bx * 2 + 1, bx * 2 + 1 + f[bx * 2]!)) : [] });
+      }
+    }
+    const ref = runs.find((r) => r.text.startsWith("\x05"))!;
+    expect(ref.text).toBe("\x05");
+    expect(ref.grpprl.slice(0, 2)).toEqual([0x55, 0x08]);
+    const mark = runs[runs.indexOf(ref) + 1]!;
+    expect(mark.text).toBe("\r");
+    expect(mark.grpprl.slice(0, 2)).not.toEqual([0x55, 0x08]);
+  });
 });
