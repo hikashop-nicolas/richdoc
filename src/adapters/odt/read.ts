@@ -1348,11 +1348,33 @@ function listToHtml(el: Element, ctx: RCtx, level = 1, styleName = ""): string {
 
 /** Render a table:table to an editable HTML table (cells editable, structure locked and
     preserved as passthrough), mirroring the docx adapter so the engine treats both alike. */
+// A table-row style's min-row-height / row-height in px, per document.
+const ROW_H = new WeakMap<Document, Map<string, number>>();
+function rowHeightPx(tr: Element): number | undefined {
+  const name = tr.getAttribute("table:style-name");
+  if (!name) return undefined;
+  const doc = tr.ownerDocument;
+  let m = ROW_H.get(doc);
+  if (!m) {
+    m = new Map();
+    for (const st of Array.from(doc.getElementsByTagName("style:style"))) {
+      if (st.getAttribute("style:family") !== "table-row") continue;
+      const rp = st.getElementsByTagName("style:table-row-properties")[0];
+      const px = lenToPx(rp?.getAttribute("style:min-row-height") ?? rp?.getAttribute("style:row-height"));
+      if (px && px > 0) m.set(st.getAttribute("style:name") ?? "", Math.round(px));
+    }
+    ROW_H.set(doc, m);
+  }
+  return m.get(name);
+}
+
 function odtTableHtml(el: Element, ctx: RCtx): string {
   let rows = "";
   let thead = "";
   for (const tr of odtTableRows(el)) {
     let cells = "";
+    const rh = rowHeightPx(tr);
+    const trAttr = rh ? ` style="height:${rh}px"` : "";
     for (const tc of Array.from(tr.children)) {
       if (tc.tagName !== "table:table-cell") continue; // skip table:covered-table-cell (covered by a span)
       const span = Number(tc.getAttribute("table:number-columns-spanned")) || 1;
@@ -1374,8 +1396,8 @@ function odtTableHtml(el: Element, ctx: RCtx): string {
       cells += `<td${cs}${rs}${cellStyle}${look}${borders}><div class="docx-cell" contenteditable="true">${inner || "<br>"}</div></td>`;
     }
     // Rows of table:table-header-rows repeat on each page: the <thead>.
-    if (!rows && tr.parentElement?.tagName === "table:table-header-rows") thead += `<tr>${cells}</tr>`;
-    else rows += `<tr>${cells}</tr>`;
+    if (!rows && tr.parentElement?.tagName === "table:table-header-rows") thead += `<tr${trAttr}>${cells}</tr>`;
+    else rows += `<tr${trAttr}>${cells}</tr>`;
   }
   if (thead) rows = `<thead>${thead}</thead><tbody>${rows}</tbody>`;
   // Preserve the table style-name and the column declarations so a structural edit keeps styling.

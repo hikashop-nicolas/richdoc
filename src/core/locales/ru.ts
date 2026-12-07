@@ -627,6 +627,7 @@ const dict: Dict = {
   tableWidthCm: "см",
   tableAlign: "Выравнивание таблицы",
   tableIndent: "Отступ (см)",
+  tableRowHeight: "Высота строки (см)",
   tableGridHint: "Размер таблицы: выберите стрелками, вставьте клавишей Enter",
   tableColumns: "Столбцы",
   tableRows: "Строки",

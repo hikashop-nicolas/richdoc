@@ -627,6 +627,7 @@ const dict: Dict = {
   tableWidthCm: "厘米",
   tableAlign: "表格对齐方式",
   tableIndent: "缩进 (厘米)",
+  tableRowHeight: "行高 (厘米)",
   tableGridHint: "表格大小：用方向键选择，按 Enter 插入",
   tableColumns: "列",
   tableRows: "行",

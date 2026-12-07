@@ -94,7 +94,7 @@ interface Para {
   spaceAfterTw?: number; // space below the paragraph (twips) -> sprmPDyaAfter
   endChar?: number; // paragraph terminator (0x0D normally, 0x07 for table cells/rows)
   // depth: nesting level (1 = top table); a nested cell/row ends on 0x0D with the inner flags.
-  table?: { cell?: boolean; ttp?: boolean; cols?: number; shd?: (number | null)[]; header?: boolean; depth?: number; width?: number; tc?: TcLayout[]; look?: TableLook };
+  table?: { cell?: boolean; ttp?: boolean; cols?: number; shd?: (number | null)[]; header?: boolean; depth?: number; width?: number; tc?: TcLayout[]; look?: TableLook; rowH?: number };
   noteBoundary?: SubKind; // first para of a note/comment (or its subdoc's trailing mark)
   hddStory?: number; // first paragraph of header/footer story slot 0..5 (even/odd/first)
   boxStory?: { part: 0 | 1; k: number }; // first paragraph of text box story k (k = count: the closing mark); part 1 = headers
@@ -834,7 +834,10 @@ function tableParas(table: Element, depth: number, width = 8640): Para[] {
       c = p.col + p.cs;
     }
     const header = tr.parentElement?.tagName.toLowerCase() === "thead";
-    out.push({ align: 0, runs: [], istd: 0, endChar: depth > 1 ? undefined : 0x07, table: { ttp: true, cols: tc.length, shd: shd.some((c) => c != null) ? shd : undefined, header: header || undefined, depth, width, tc, look } });
+    // Row height: the source's (exact stays exact) while unchanged, else at least the set height.
+    const hPx = parseFloat((tr as HTMLElement).style.height), srcH = Number(tr.getAttribute("data-doc-rowh")) || 0;
+    const rowH = !(hPx > 0) ? undefined : srcH && Math.abs(Math.abs(srcH) / 15 - hPx) < 1 ? srcH : Math.min(31680, Math.round(hPx * 15));
+    out.push({ align: 0, runs: [], istd: 0, endChar: depth > 1 ? undefined : 0x07, table: { ttp: true, cols: tc.length, shd: shd.some((c) => c != null) ? shd : undefined, header: header || undefined, depth, width, tc, look, rowH } });
   });
   return out;
 }
@@ -1241,6 +1244,8 @@ function papxGrpprl(p: Para, textTw = 8640): Uint8Array {
       b.u16(operand.length + 1); // Word counts one more than the operand it writes
       b.bytes(operand);
     });
+    const rh = p.table.rowH;
+    if (rh) add(0x9407, (b) => b.u16(rh & 0xffff)); // sprmTDyaRowHeight: > 0 at least, < 0 exact
     const lk = p.table.look;
     if (lk) {
       add(0x5400, (b) => b.u16(lk.jc)); // sprmTJc90

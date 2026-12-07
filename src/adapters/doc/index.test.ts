@@ -927,6 +927,10 @@ describe("table bar properties", () => {
     const again = at(t.outerHTML + "<p>z</p>");
     expect([again.style.width, again.style.marginLeft, again.getAttribute("data-doc-grid")]).toEqual(["40%", "30px", "450,3906"]);
     expect(at("<table><tr><td>a</td></tr></table><p>z</p>").hasAttribute("data-rdoc-tprops")).toBe(false);
+    // Row heights: an exact one stays exact while unchanged, a changed one is at least that.
+    const rows = (h: string) => Array.from(at(h).querySelectorAll("tr")).map((tr) => [tr.style.height, tr.getAttribute("data-doc-rowh")]);
+    expect(rows('<table><tr style="height:40px" data-doc-rowh="-600"><td>a</td></tr><tr style="height:50px" data-doc-rowh="-600"><td>b</td></tr></table><p>z</p>'))
+      .toEqual([["40px", "-600"], ["50px", "750"]]);
   });
 
   it("saves each paragraph of an editor table cell as its own paragraph", () => {

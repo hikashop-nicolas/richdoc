@@ -1811,7 +1811,7 @@ function buildNewTable(ctx: DocxCtx, tableEl: HTMLElement): Element {
       th.setAttributeNS(W, "w:val", String(Math.round(rh * 15))); // px -> twips
       th.setAttributeNS(W, "w:hRule", "atLeast");
       trPr.appendChild(th);
-    }
+    } else if (!(rh > 0) && oldH) oldH.parentNode?.removeChild(oldH); // set back to automatic
     for (const o of Array.from(trPr.getElementsByTagName("w:tblHeader"))) o.parentNode?.removeChild(o);
     if (tr.parentElement?.tagName === "THEAD") trPr.appendChild(ctx.doc.createElementNS(W, "w:tblHeader"));
     if (trPr.children.length) wtr.insertBefore(trPr, wtr.firstChild); // w:trPr must precede the cells

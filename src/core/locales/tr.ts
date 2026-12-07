@@ -627,6 +627,7 @@ const dict: Dict = {
   tableWidthCm: "cm",
   tableAlign: "Tablo hizalaması",
   tableIndent: "Girinti (cm)",
+  tableRowHeight: "Satır yüksekliği (cm)",
   tableGridHint: "Tablo boyutu: seçmek için ok tuşları, eklemek için Enter",
   tableColumns: "Sütunlar",
   tableRows: "Satırlar",

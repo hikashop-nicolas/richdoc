@@ -627,6 +627,7 @@ const dict: Dict = {
   tableWidthCm: "cm",
   tableAlign: "Alignement du tableau",
   tableIndent: "Retrait (cm)",
+  tableRowHeight: "Hauteur de ligne (cm)",
   tableGridHint: "Taille du tableau : flèches pour choisir, Entrée pour insérer",
   tableColumns: "Colonnes",
   tableRows: "Lignes",

@@ -627,6 +627,7 @@ const dict: Dict = {
   tableWidthCm: "cm",
   tableAlign: "表の配置",
   tableIndent: "インデント (cm)",
+  tableRowHeight: "行の高さ (cm)",
   tableGridHint: "表のサイズ：方向キーで選択、Enter キーで挿入",
   tableColumns: "列",
   tableRows: "行",

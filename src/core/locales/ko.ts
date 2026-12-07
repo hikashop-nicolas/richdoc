@@ -627,6 +627,7 @@ const dict: Dict = {
   tableWidthCm: "cm",
   tableAlign: "표 맞춤",
   tableIndent: "들여쓰기(cm)",
+  tableRowHeight: "행 높이(cm)",
   tableGridHint: "표 크기: 화살표 키로 선택하고 Enter 키로 삽입",
   tableColumns: "열",
   tableRows: "행",

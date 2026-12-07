@@ -223,5 +223,21 @@ describe("table properties", () => {
       expect(Math.round(parseFloat(out.style.marginLeft))).toBe(38);
       m.done();
     });
+    it(`sets the caret row's height and back to automatic, saved in ${f.name}`, { timeout: 30000 }, async () => {
+      const m = mount(f);
+      m.caretIn("A2");
+      m.btn("Table properties").click();
+      const h = m.host.querySelector<HTMLInputElement>('.rdoc-pop[aria-label="Table properties"] input[aria-label="Row height (cm)"]')!;
+      expect(h.value).toBe("");
+      h.value = "2";
+      h.dispatchEvent(new Event("change"));
+      expect(m.cell("A2").closest("tr")!.style.height).toBe("76px");
+      const rowsOf = async () => Array.from(new DOMParser().parseFromString(f.read(await m.ed.getBytes()), "text/html").querySelectorAll("tr")).map((tr) => tr.style.height);
+      expect(await rowsOf()).toEqual(["", "76px"]);
+      h.value = "";
+      h.dispatchEvent(new Event("change"));
+      expect(await rowsOf()).toEqual(["", ""]);
+      m.done();
+    });
   }
 });

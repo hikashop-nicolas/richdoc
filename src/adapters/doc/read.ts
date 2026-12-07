@@ -271,6 +271,7 @@ interface ParaProps {
   brcFull?: Set<string>; // sides set by the full-colour border sprm
   spaceAfterTw?: number; // sprmPDyaAfter: space below the paragraph (twips)
   cellShd?: (string | null)[]; // per-cell background colour (#rrggbb) from sprmTDefTableShd, on a ttp
+  rowH?: number; // sprmTDyaRowHeight: twips, > 0 at least, < 0 exact
   tlook?: { jc?: number; fts?: number; w?: number; ind?: number }; // sprmTJc / sprmTTableWidth / sprmTWidthIndent
   tdef?: TDef; // sprmTDefTable: the row's cell boundaries and per-cell merge / vertical alignment
   firstLineTw?: number; // sprmPDxaLeft1: first-line indent (negative = hanging), twips
@@ -500,6 +501,7 @@ function decodeParaSprms(g: Uint8Array): ParaProps {
     const v = g.subarray(i, i + len);
     i += len;
     if (op === 0xd608) p.tdef = parseTDef(v);
+    else if (op === 0x9407 && len >= 2) p.rowH = dv.getInt16(i - len, true);
     else if ((op === 0x548a || op === 0x5400) && len >= 2) p.tlook = { ...p.tlook, jc: v[0]! };
     else if (op === 0xf614 && len >= 3) p.tlook = { ...p.tlook, fts: v[0]!, w: v[1]! | (v[2]! << 8) };
     else if (op === 0xf661 && len >= 3 && v[0] === 3) p.tlook = { ...p.tlook, ind: dv.getInt16(i - len + 1, true) };
@@ -2524,6 +2526,7 @@ function buildHtml(
   let tableRowHdr: boolean[] = [];
   let tableRowShd: (string | null)[][] = []; // per-row, per-cell background colour (parallel to tableRows)
   let tableRowDef: (TDef | undefined)[] = []; // per-row cell boundaries and merges
+  let tableRowH: (number | undefined)[] = []; // per-row height (sprmTDyaRowHeight)
   let rowCells: string[] = [];
   let cellParas: string[] = []; // finished paragraphs of the current cell
   // Tables nested in a cell: nest[k] is the open table at depth k + 2.
@@ -2554,7 +2557,8 @@ function buildHtml(
     const tableW = (pct ? `;width:${pct}%` : lk?.fts === 1 && (jc || lk.ind) ? "" : colPx ? `;width:${colPx.reduce((a, b) => a + b, 0)}px` : ";width:100%")
       + (jc === "center" ? ";margin-left:auto;margin-right:auto" : jc === "right" ? ";margin-left:auto" : indPx ? `;margin-left:${indPx}px` : "");
     const lookAttr = jc || pct || indPx ? (jc ? ` data-rdoc-talign="${jc}"` : "") + ` data-rdoc-tprops=""` : "";
-    const row = (cells: string[], r: number): string => `<tr>${cells.map((c, i) => {
+    const trOf = (r: number): string => { const h = tableRowH[r]; return h ? `<tr style="height:${Math.round(Math.abs(h) / 15)}px" data-doc-rowh="${h}">` : "<tr>"; };
+    const row = (cells: string[], r: number): string => `${trOf(r)}${cells.map((c, i) => {
       const L = lay?.cells[r]![i];
       if (L?.covered) return "";
       const bg = tableRowShd[r]?.[i];
@@ -2579,6 +2583,7 @@ function buildHtml(
     tableRowShd = [];
     tableRowHdr = [];
     tableRowDef = [];
+    tableRowH = [];
     tableFrame = undefined;
     tablePos = undefined;
     tableLk = undefined;
@@ -2661,6 +2666,7 @@ function buildHtml(
         tableRowHdr.push(!!pp.tableHeader);
         tableRowShd.push(pp.cellShd ?? []);
         tableRowDef.push(pp.tdef);
+        tableRowH.push(pp.rowH);
         if (tableRows.length === 1 && (pp.itap ?? 1) <= 1) tableLk = pp.tlook;
         rowCells = [];
       } else {
