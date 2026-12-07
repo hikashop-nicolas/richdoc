@@ -94,4 +94,17 @@ describe("touch selection bar", () => {
     expect(xml).toMatch(/<w:b\/>[\s\S]*hello/);
     m.done();
   });
+
+  it("More opens the formatting controls and they stay open", () => {
+    const m = mount(true);
+    selRect = rect(100, 120);
+    m.select();
+    m.btn("More formatting").click(); // the same click then bubbles to the document
+    vi.advanceTimersByTime(10);
+    const group = m.host.querySelector<HTMLElement>(".docxedit-tb-groupmenu")!;
+    const open = !group.hidden || m.host.querySelector<HTMLElement>(".docxedit-tb-slot .docxedit-tb-bold") !== null;
+    expect(open).toBe(true);
+    if (!group.hidden) expect(group.querySelector(".docxedit-tb-bold")).toBeTruthy();
+    m.done();
+  });
 });

@@ -1482,11 +1482,12 @@ export function setupToolbar(deps: ToolbarDeps) {
   // The floating formatting bar and the keyboard shortcuts each live in a sibling module.
   const floatBar = setupFloatBar({ wrap, regions, inEditingHost, getActiveEl, beginFormatChange, exec, queryState, withSc, vertical });
   // On touch, the selection gets its own bar; "more" opens the formatting controls.
-  const touchBar = setupTouchBar({ wrap, inEditingHost, getActiveEl, beginFormatChange, exec, queryState, insertLink, openMore: () => {
+  // Deferred: the tap that asked for it still has to reach the document click handler, which would close it.
+  const touchBar = setupTouchBar({ wrap, inEditingHost, getActiveEl, beginFormatChange, exec, queryState, insertLink, openMore: () => setTimeout(() => {
+    if (overflow.contains(styleGroup.slot) || overflow.contains(boldBtn)) { overflow.style.top = `${toolbar.offsetHeight}px`; overflow.hidden = false; }
     if (styleGroup.slot.contains(styleGroup.btn)) { if (styleGroup.menu.hidden) styleGroup.btn.click(); styleGroup.menu.querySelector<HTMLElement>("button")?.focus(); }
-    else if (overflow.contains(boldBtn)) { overflow.hidden = false; boldBtn.focus(); }
     else boldBtn.focus();
-  } });
+  }, 0) });
   const shortcuts = setupShortcuts({ wrap, inEditingHost, caps, getActiveEl, exec, beginFormatChange, styleSel, selectedBlocks, mark, syncToolbarState, insertLink, insertFurigana, insertSectionBreak, listIndent: (li, dir) => {
     const sel = window.getSelection();
     const r = sel && sel.rangeCount ? sel.getRangeAt(0).cloneRange() : null;
