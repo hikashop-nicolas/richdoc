@@ -241,7 +241,7 @@ describe("doc write -> read round trip", () => {
     wd[at] = 0x0c;
     const html = docToHtml(writeCfb([...s].map(([name, data]) => ({ name, data: name === "WordDocument" ? wd : data }))));
     // Word keeps the entries on the title's page: the break right before the field adds none.
-    expect(html).toMatch(/<p>MYTITLE<\/p><div class="docx-field-toc">/);
+    expect(html).toMatch(/<p>MYTITLE<\/p><div class="docx-field-toc"/);
   });
 
   it("ends a table of contents at its own field end, past its entries' nested fields", () => {
@@ -256,7 +256,7 @@ describe("doc write -> read round trip", () => {
     wd[text.indexOf("Z\r") * 2] = 0x15;
     const html = docToHtml(writeCfb([...s].map(([name, data]) => ({ name, data: name === "WordDocument" ? wd : data }))));
     expect(html).not.toContain("Stale");
-    expect(html).toMatch(/<div class="docx-field-toc"><\/div><p>After\.<\/p>/);
+    expect(html).toMatch(/<div class="docx-field-toc"[^>]*><\/div><p>After\.<\/p>/);
   });
 
   it("keeps a legacy dropdown form field and its chosen entry", () => {
@@ -806,9 +806,20 @@ describe("doc write -> read round trip", () => {
     const html = docToParts(htmlToDoc(body)).body;
     // The TOC becomes an empty div the engine repopulates from the headings; entries/para marks
     // of the cached field result are dropped, and the surrounding content is preserved in order.
-    expect(html).toContain('<div class="docx-field-toc"></div>');
+    expect(html).toContain('<div class="docx-field-toc" data-rdoc-toc-instr="TOC \\o &quot;1-3&quot; \\h \\z \\u"></div>');
     expect(html).not.toContain("docx-field-toc-row");
-    expect(html).toMatch(/<h1>Alpha<\/h1>.*<h2>Beta<\/h2>.*<div class="docx-field-toc"><\/div><p>After\.<\/p>/);
+    expect(html).toMatch(/<h1>Alpha<\/h1>.*<h2>Beta<\/h2>.*<div class="docx-field-toc"[^>]*><\/div><p>After\.<\/p>/);
+  });
+
+  it("keeps a table of figures' switches and its caption numbers", () => {
+    const body =
+      '<p>Figure <span class="docx-field docx-field-seq" data-field="seq" data-seq="Figure" contenteditable="false">1</span>: A chart</p>' +
+      '<div class="docx-field-toc" data-rdoc-toc-instr="TOC \\h \\z \\c &quot;Figure&quot;"></div><p>After.</p>';
+    const html = docToParts(htmlToDoc(body)).body;
+    expect(html).toContain('data-field="seq" data-seq="Figure" contenteditable="false">1</span>: A chart');
+    expect(html).toContain('data-rdoc-toc-instr="TOC \\h \\z \\c &quot;Figure&quot;"');
+    const text = new TextDecoder("utf-16le").decode(readCfb(htmlToDoc(body)).get("WordDocument")!);
+    expect(text).toContain("\x13 SEQ Figure \\* ARABIC \x141\x15");
   });
 
   it("reads an MS Equation object as a MathML equation span", () => {

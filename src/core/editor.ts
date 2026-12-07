@@ -22,7 +22,7 @@ import { setupTableEdit } from "./feature/table-edit";
 import { setupOutline } from "./feature/outline";
 import { setupFindReplace } from "./feature/find-replace";
 import { setupAssist } from "./feature/assist";
-import { setupFields } from "./feature/fields";
+import { setupFields, tocEntries } from "./feature/fields";
 import { setupHFBar } from "./feature/hf-bar";
 import { setupHistory } from "./feature/history";
 import { setupPaste } from "./feature/paste";
@@ -2198,8 +2198,8 @@ export function createRichEditor(container: HTMLElement, adapter: Adapter, optio
     const row = (e.target as HTMLElement).closest?.(".docx-field-toc-row") as HTMLElement | null;
     if (!row || !row.parentElement) return;
     const i = Array.from(row.parentElement.querySelectorAll(".docx-field-toc-row")).indexOf(row);
-    const headings = Array.from(doc.querySelectorAll<HTMLElement>("h1,h2,h3")).filter((h) => !h.closest(".docx-field-toc"));
-    headings[i]?.scrollIntoView({ block: "center", behavior: "smooth" });
+    const toc = row.closest(".docx-field-toc");
+    if (toc) tocEntries(doc, toc)[i]?.el.scrollIntoView({ block: "center", behavior: "smooth" });
   });
 
   // Remove a footnote/endnote by deleting its reference mark: the mark is an atomic,

@@ -2452,6 +2452,7 @@ function buildHtml(
   let fieldClose = ""; // HTML to append at the field end (e.g. "</a>" or "</span>")
   let suppressResult = false; // skip the field result text (a live field span replaces it)
   let tocLead = "";
+  let tocInstr = ""; // the TOC instruction, kept so \c / \t switches survive a save
   let instrPicCp = -1;
   // A legacy form field: shown and filled as a form field, with its data kept for the writer. A
   // text field's result is read as its typed text (ffText marks where it starts).
@@ -2739,11 +2740,17 @@ function buildHtml(
         // An information field: keep the cached snapshot inside the span (not recomputed).
         runHtml += `<span class="docx-field" data-field="${kind}"${fmtAttr(instr)} contenteditable="false">`;
         fieldClose = "</span>";
+      } else if (/^\s*SEQ\s+\S/i.test(instr)) {
+        // A caption number: the engine renumbers each sequence; the cached number stays inside.
+        const id = /^\s*SEQ\s+(\S+)/i.exec(instr)![1]!;
+        runHtml += `<span class="docx-field docx-field-seq" data-field="seq" data-seq="${esc(id).replace(/"/g, "&quot;")}" contenteditable="false">`;
+        fieldClose = "</span>";
       } else if (kind === "TOC") {
         // The engine's decorateFields rebuilds a TOC's rows live from the document's headings,
         // so we emit an empty toc div and drop the cached entries (and their para marks).
         suppressResult = true;
         pendingToc = true;
+        tocInstr = instr.trim();
         flushRun();
         tocLead = runHtml; // text before the field in its paragraph (e.g. a "Contents" title)
       } else if (equation.present && /^\s*EMBED\b/i.test(instr)) {
@@ -2782,7 +2789,8 @@ function buildHtml(
         const title = tocLead.split(brk).join("");
         if (title.replace(/<[^>]+>/g, "").trim()) blocks.push({ tag: "p", attr: "", inner: title });
         tocLead = "";
-        blocks.push({ tag: "div", attr: ' class="docx-field-toc"', inner: "" });
+        const ia = tocInstr ? ` data-rdoc-toc-instr="${esc(tocInstr).replace(/"/g, "&quot;")}"` : "";
+        blocks.push({ tag: "div", attr: ` class="docx-field-toc"${ia}`, inner: "" });
         pendingToc = false;
         suppressResult = false;
         inInstr = false;

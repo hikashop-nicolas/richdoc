@@ -1675,7 +1675,7 @@ function appendTOC(ctx: DocxCtx, body: Element, el: HTMLElement): void {
     const r = ctx.doc.createElementNS(W, "w:r");
     const it = ctx.doc.createElementNS(W, "w:instrText");
     it.setAttribute("xml:space", "preserve");
-    it.textContent = ' TOC \\o "1-3" \\h \\z \\u ';
+    it.textContent = ` ${el.getAttribute("data-rdoc-toc-instr") || 'TOC \\o "1-3" \\h \\z \\u'} `;
     r.appendChild(it);
     return r;
   };

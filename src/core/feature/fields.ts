@@ -8,6 +8,23 @@ import { labelStyledLists } from "../liststyle";
 import { numFmtOf } from "../fieldfmt";
 import { formatPageNumber } from "../util";
 
+// The entries a TOC lists: headings, or for a table of figures (TOC \c "Label") the paragraphs
+// holding that label's caption number. level is 1-3 (always 1 for figures).
+export function tocEntries(doc: HTMLElement, toc: Element): { el: HTMLElement; level: number }[] {
+  const label = /\\c\s+"([^"]+)"|\\c\s+(\S+)/i.exec(toc.getAttribute("data-rdoc-toc-instr") || "");
+  if (label) {
+    const name = (label[1] ?? label[2] ?? "").toLowerCase();
+    const out: { el: HTMLElement; level: number }[] = [];
+    for (const s of Array.from(doc.querySelectorAll<HTMLElement>('.docx-field[data-field="seq"]'))) {
+      if ((s.getAttribute("data-seq") || "").toLowerCase() !== name) continue;
+      const p = s.closest<HTMLElement>("p,h1,h2,h3,h4,h5,h6,li,td,th");
+      if (p && !p.closest(".docx-field-toc") && !out.some((e) => e.el === p)) out.push({ el: p, level: 1 });
+    }
+    return out;
+  }
+  return Array.from(doc.querySelectorAll<HTMLElement>("h1,h2,h3")).filter((h) => !h.closest(".docx-field-toc")).map((h) => ({ el: h, level: Number(h.tagName[1]) }));
+}
+
 export interface FieldsDeps {
   doc: HTMLElement; // the editable body
   scheduleReflow: () => void; // a TOC rebuild can change page heights; settle pagination once more
@@ -90,35 +107,38 @@ export function setupFields(deps: FieldsDeps) {
       const frags = gid ? Array.from(doc.querySelectorAll<HTMLElement>(`.docx-field-toc[data-rdoc-tsplit="${gid}"]`)) : [first];
       frags.forEach((f) => seenToc.add(f));
       const toc = frags[0]!;
-      const headings = Array.from(doc.querySelectorAll<HTMLElement>("h1,h2,h3")).filter((h) => !h.closest(".docx-field-toc"));
+      const entries = tocEntries(doc, toc);
+      const figures = toc.hasAttribute("data-rdoc-toc-instr") && /\\c\b/i.test(toc.getAttribute("data-rdoc-toc-instr")!);
       const pageOf = (el: HTMLElement) => (vertical ? "" : String(pageAt(el)));
-      const sig = `${cardCount}|` + headings.map((h) => `${h.tagName}:${h.textContent}:${pageOf(h)}`).join("|");
+      const sig = `${cardCount}|` + entries.map((h) => `${h.level}:${h.el.textContent}:${pageOf(h.el)}`).join("|");
       if (tocSig.get(toc) === sig) continue; // unchanged: don't rebuild (and keep any page split)
       tocSig.set(toc, sig);
       needReflow = true;
       for (let k = 1; k < frags.length; k++) frags[k]!.remove(); // discard split fragments; rebuild whole
       toc.removeAttribute("data-rdoc-tsplit");
       toc.replaceChildren();
-      if (!headings.length) {
+      if (!entries.length) {
         const e = document.createElement("div");
         e.className = "docx-field-toc-empty";
-        e.textContent = t("tocEmpty");
+        e.textContent = t(figures ? "tofEmpty" : "tocEmpty");
         toc.appendChild(e);
         continue;
       }
-      const title = document.createElement("div");
-      title.className = "docx-field-toc-title";
-      title.textContent = t("tocTitle");
-      toc.appendChild(title);
-      for (const h of headings) {
+      if (!figures) { // a table of figures carries no title of its own in Word
+        const title = document.createElement("div");
+        title.className = "docx-field-toc-title";
+        title.textContent = t("tocTitle");
+        toc.appendChild(title);
+      }
+      for (const h of entries) {
         const row = document.createElement("div");
-        row.className = `docx-field-toc-row toc-${h.tagName.toLowerCase()}`;
+        row.className = `docx-field-toc-row toc-h${h.level}`;
         const txt = document.createElement("span");
         txt.className = "docx-field-toc-text";
-        txt.textContent = h.textContent || "";
+        txt.textContent = (h.el.textContent || "").trim();
         const pg = document.createElement("span");
         pg.className = "docx-field-toc-page";
-        pg.textContent = pageOf(h);
+        pg.textContent = pageOf(h.el);
         row.append(txt, pg);
         toc.appendChild(row);
       }

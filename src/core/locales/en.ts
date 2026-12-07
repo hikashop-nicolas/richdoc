@@ -44,6 +44,7 @@ const dict: Dict = {
   tocTitle: "Contents",
   tocUpdate: "Update table of contents",
   tocEmpty: "No headings yet. Add Heading 1-3 styles.",
+  tofEmpty: "No captions found for this table of figures.",
   tableRowAbove: "Insert row above",
   tableRowBelow: "Insert row below",
   tableColLeft: "Insert column left",
