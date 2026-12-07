@@ -1,6 +1,7 @@
 import { isCfb, readCfb, readCfbStorage, type CfbInput } from "./cfb";
 import { isWord2, parseFib, parsePieceTable, readPieceText, ww6Pieces, FC, type Piece } from "./fib";
-import { bteePages6, fontCharsets6, grpprl6to8, parseFontTable6, parseSttb6, ww6BoxStories, ww6Comments, ww6Drawings, ww6HddSlots, ww6ListTables, ww6RevisionAuthors, ww6TextEncoding, type Ww6Info } from "./ww6";
+import { bteePages6, fontCharsets6, grpprl6to8, parseFontTable6, parseSttb6, sprmSize6, ww6BoxStories, ww6Comments, ww6Drawings, ww6HddSlots, ww6ListTables, ww6RevisionAuthors, ww6TextEncoding, type Ww6Info } from "./ww6";
+import { chp2to6, grpprl2to6, ww2Fonts, ww2HddSlots, ww2HeadingLevel, ww2Sections, ww2Styles } from "./word2";
 import { ListNumberer, parseDocLists, type DocLists, type ListLabel } from "./lists";
 import { ffState, parseFormField, textType, type FormField } from "./formfield";
 import { EMPTY_TEXT, fieldHtml } from "../../core/feature/form-fields";
@@ -11,6 +12,7 @@ import { t } from "../../core/i18n";
 import { lookOfProps, picfLink, picfLook, type PicLook } from "./picf";
 import { croppedUrl, pictureLookAttrs, withStyle } from "../../core/picture-look";
 import { metafileBlipUrl } from "./metafile";
+import { metafileToSvgUrl } from "../docx/metafile";
 import { docArtHtml, docShapeHtml } from "./shape-html";
 import { boxedFrame, frameHtml } from "./frames";
 import type { CommentThread, Note, PageGeometry } from "../../core/types";
@@ -227,6 +229,7 @@ function parseCommentRanges(
 }
 
 function parseFontTable(table: Uint8Array, fc: number, lcb: number, ww6?: Ww6Info): string[] {
+  if (ww6?.word2) return ww2Fonts(table, fc, lcb, ww6.encoding);
   if (ww6) return parseFontTable6(table, fc, lcb, ww6.encoding);
   const names: string[] = [];
   if (lcb < 6 || fc + lcb > table.length) return names;
@@ -599,7 +602,7 @@ function readFkpSpans<T>(
   const pns: number[] = [];
   if (ww6) pns.push(...bteePages6(table, fcPlc, lcbPlc, isPapx ? ww6.cpnBtePap : ww6.cpnBteChp));
   else for (let k = 0; k < n; k++) pns.push(pdv.getUint32(pnBase + k * 4, true) & 0x3fffff);
-  const bx = ww6 ? 7 : 13; // a Word 6 PAPX FKP keeps a 6-byte PHE per run, Word 97 a 12-byte one
+  const bx = ww6?.word2 ? 1 : ww6 ? 7 : 13; // a Word 6 PAPX FKP keeps a 6-byte PHE per run, Word 97 a 12-byte one
   const spans: Span<T>[] = [];
   for (const pn of pns) {
     const before = spans.length;
@@ -620,7 +623,11 @@ function readFkpSpans<T>(
       if (isPapx) {
         const bOff = fkp[wordOffBase + r * bx];
         if (bOff === 0) props = decode(new Uint8Array(0));
-        else if (ww6) {
+        else if (ww6?.word2) {
+          // cw words: the stc, a 6-byte PHE, then Word 2 sprms
+          const start = bOff * 2 + 1, end = Math.min(511, start + fkp[bOff * 2] * 2);
+          props = decode(Uint8Array.from([fkp[start] ?? 0, 0, ...grpprl6to8(grpprl2to6(fkp.subarray(start + 7, end), sprmSize6))]));
+        } else if (ww6) {
           // cw words: istd, then Word 6 sprms
           const start = bOff * 2 + 1, end = Math.min(511, start + fkp[bOff * 2] * 2);
           const g8 = grpprl6to8(fkp.subarray(start + 2, end), ww6.num);
@@ -640,7 +647,7 @@ function readFkpSpans<T>(
         else {
           const cb = fkp[off * 2];
           const g = fkp.subarray(off * 2 + 1, off * 2 + 1 + cb);
-          props = decode(ww6 ? grpprl6to8(g) : g);
+          props = decode(ww6?.word2 ? grpprl6to8(chp2to6(g)) : ww6 ? grpprl6to8(g) : g);
         }
       }
       spans.push({ fcStart: fcs[r], fcEnd: fcs[r + 1], props });
@@ -752,7 +759,8 @@ function parseStyleChps(table: Uint8Array, fc: number, lcb: number, fonts: strin
     // UpxPapx = istd (2) + a PAPX grpprl; decodeParaSprms reads exactly that shape (istd, then sprms).
     const cbUpxPapx = dv.getUint16(p, true);
     const upxPapx = table.subarray(fc + p + 2, fc + p + 2 + cbUpxPapx);
-    const pap = p + 2 + cbUpxPapx <= std + cbStd && cbUpxPapx >= 2 ? decodeParaSprms(ww6 ? Uint8Array.from([...upxPapx.subarray(0, 2), ...grpprl(upxPapx.subarray(2))]) : upxPapx) : {};
+    // a Word 6 style's autonumbering (its ANLD, or an outline level of the section's OLST) is a list
+    const pap = p + 2 + cbUpxPapx <= std + cbStd && cbUpxPapx >= 2 ? decodeParaSprms(ww6 ? Uint8Array.from([...upxPapx.subarray(0, 2), ...grpprl6to8(upxPapx.subarray(2), ww6.num)]) : upxPapx) : {};
     p += 2 + cbUpxPapx;
     if (cbUpxPapx % 2) p++;
     if (p + 2 > std + cbStd) { raw.set(istd, { istdBase, chp: {}, pap, name, stk, sti }); continue; }
@@ -773,6 +781,30 @@ function parseStyleChps(table: Uint8Array, fc: number, lcb: number, fonts: strin
   };
   for (const istd of raw.keys()) resolve(istd, new Set());
   return resolved;
+}
+
+// Word 2 styles by stc: the CHP prefix and PAP sprms of each, over its base; built-in headings fill `headings`.
+function word2StyleProps(wd: Uint8Array, stsh: { fc: number; lcb: number }, fonts: string[], ww6: Ww6Info, headings: Map<number, number>): Map<number, StyleProps> {
+  const raw = ww2Styles(wd, stsh.fc, stsh.lcb, ww6.encoding);
+  const out = new Map<number, StyleProps>();
+  const resolve = (stc: number, depth: number): StyleProps => {
+    const done = out.get(stc);
+    const st = raw.get(stc);
+    if (done || !st || depth > 10) return done ?? { chp: {}, pap: {} };
+    const base = st.base !== undefined ? resolve(st.base, depth + 1) : { chp: {}, pap: {} };
+    const chp = st.chp ? decodeCharSprms(grpprl6to8(chp2to6(st.chp)), fonts) : {};
+    const pap = st.grpprl ? decodeParaSprms(Uint8Array.from([stc, 0, ...grpprl6to8(grpprl2to6(st.grpprl, sprmSize6))])) : {};
+    delete pap.istd;
+    const r: StyleProps = { chp: { ...(st.chp ? {} : base.chp), ...chp }, pap: { ...base.pap, ...pap }, name: st.name, stk: 1, sti: ww2HeadingLevel(stc) ?? (stc === 0 ? 0 : 0xffe) };
+    out.set(stc, r);
+    return r;
+  };
+  for (const stc of raw.keys()) {
+    resolve(stc, 0);
+    const h = ww2HeadingLevel(stc);
+    if (h) headings.set(stc, h);
+  }
+  return out;
 }
 
 // A named style's look as CSS: its character formatting (as a delta from Normal) and paragraph formatting.
@@ -834,6 +866,7 @@ const STYLE_CHP_KEYS = ["b", "i", "u", "strike", "sizeHalf", "color", "font", "h
 // A SEPX's sprms (cb, then the grpprl), in Word 97 form.
 function sepxSprms(wd: Uint8Array, fcSepx: number, ww6?: Ww6Info): Uint8Array | undefined {
   if (fcSepx === 0xffffffff || fcSepx + 2 > wd.length) return undefined;
+  if (ww6?.word2) return grpprl6to8(grpprl2to6(wd.subarray(fcSepx + 1, fcSepx + 1 + wd[fcSepx]!), sprmSize6)); // a one-byte count
   const cb = wd[fcSepx]! | (wd[fcSepx + 1]! << 8);
   const g = wd.subarray(fcSepx + 2, fcSepx + 2 + cb);
   return ww6 ? grpprl6to8(g) : g;
@@ -927,6 +960,10 @@ function sepxTitlePage(wd: Uint8Array, fcSepx: number, ww6?: Ww6Info): boolean {
 }
 
 function parseSections(wd: Uint8Array, table: Uint8Array, fcSed: number, lcbSed: number, ww6?: Ww6Info): { endCp: number; geom?: PageGeometry; titlePage?: boolean }[] {
+  if (ww6?.word2) return ww2Sections(wd, { fc: fcSed, lcb: lcbSed }).map(({ endCp }, k) => {
+    const fcSepx = new DataView(wd.buffer, wd.byteOffset).getUint32(fcSed + (Math.floor((lcbSed - 4) / 10) + 1) * 4 + k * 6 + 2, true);
+    return { endCp, geom: parseSepx(wd, fcSepx, ww6), titlePage: sepxTitlePage(wd, fcSepx, ww6) };
+  });
   if (lcbSed < 16 || fcSed + lcbSed > table.length) return [];
   const nSed = Math.floor((lcbSed - 4) / 16); // PLCF: 4*(n+1) CPs + 12*n Sed = 16n+4
   const sedBase = 4 * (nSed + 1);
@@ -974,6 +1011,7 @@ function renderNoteBody(
   paraAt: (cp: number) => ParaProps | undefined = () => undefined,
   listLabel: (ilfo: number, ilvl: number) => ListLabel | null = () => null,
   anchorHtml: (cp: number) => string = () => "",
+  drawingAt?: (cp: number) => string, // a Word 6 drawing anchored at this CP
 ): string {
   const paras: string[] = [];
   // A table in the story (a header laid out in cells): rows of cells of paragraphs.
@@ -1024,6 +1062,8 @@ function renderNoteBody(
   let pendingOle: PendingOle | null = null; // an embedded object field being read
   for (let cp = start; cp < end && cp < full.length; cp++) {
     const c = full.charCodeAt(cp);
+    const drawn = drawingAt?.(cp);
+    if (drawn) { flushRun(); runHtml += drawn; }
     if (!leadStripped) {
       if (c === 0x02) continue;
       if (c === 0x09) { leadStripped = true; continue; }
@@ -1229,6 +1269,7 @@ function parseHeaderFooter(
   hFloats: DocFloat[] = [],
   wd?: Uint8Array,
   slots?: [number, number][], // Word 6: each story's CP range, already in the Word 97 layout
+  w6Draw?: Map<number, string>, // Word 6 header drawings as shape markup, by CP in the header document
 ): { header: string; footer: string; extra?: NonNullable<DocParts["hfExtra"]>; perSection?: { header: string; footer: string }[] } {
   const empty = { header: "", footer: "" };
   if (fib.ccpHdd <= 0) return empty;
@@ -1265,7 +1306,7 @@ function parseHeaderFooter(
     if (rb <= ra) return "";
     const a = base + ra, b = base + rb;
     usedH.clear(); // a story may be rendered more than once
-    let h = renderNoteBody(full, a, b, cpToFc, charSpans, imageAt, styleChpAt, paraAt, undefined, plainAt);
+    let h = renderNoteBody(full, a, b, cpToFc, charSpans, imageAt, styleChpAt, paraAt, undefined, plainAt, w6Draw?.size ? (c) => w6Draw.get(c - base) ?? "" : undefined);
     if (hBoxes.length) {
       let k = anchorsBefore(a);
       for (let c = a; c < b; c++) {
@@ -1548,7 +1589,36 @@ function legacyImageHtml(data: Uint8Array | undefined, offset: number): string |
     const at = indexOfSig(region, sig);
     if (at >= 0) return `<img src="data:${mime};base64,${bytesToBase64(region.subarray(at))}">`;
   }
-  return null;
+  return legacyMetafileHtml(region);
+}
+
+// A Word 2 / Word 6 PICF whose picture is a Windows metafile (mm 7 or 8) after its header: drawn,
+// and carried as a WMF blip so a save writes it as a Word 97 picture.
+function legacyMetafileHtml(pic: Uint8Array): string | null {
+  if (pic.length < 0x3a + 18) return null;
+  const dv = new DataView(pic.buffer, pic.byteOffset, pic.byteLength);
+  const cbHeader = dv.getUint16(4, true), mm = dv.getUint16(6, true);
+  if ((mm !== 7 && mm !== 8) || cbHeader < 0x3a || cbHeader + 18 > pic.length) return null;
+  const wmf = pic.subarray(cbHeader);
+  if (dv.getUint16(cbHeader, true) > 2 || dv.getUint16(cbHeader + 2, true) !== 9) return null; // a METAHEADER
+  const url = metafileToSvgUrl(wmf);
+  if (!url) return null;
+  const g = (o: number) => dv.getInt16(o, true);
+  const mx = dv.getUint16(32, true) || 1000, my = dv.getUint16(34, true) || 1000;
+  const w = Math.max(1, Math.round(((g(28) - g(36) - g(40)) * mx) / 1000 / 15));
+  const h = Math.max(1, Math.round(((g(30) - g(38) - g(42)) * my) / 1000 / 15));
+  // msofbtBlipWMF: uid, a 34-byte metafile header (uncompressed), then the metafile
+  const rec = new Uint8Array(8 + 16 + 34 + wmf.length);
+  const r = new DataView(rec.buffer);
+  r.setUint16(0, 0x2160, true); r.setUint16(2, 0xf01b, true); r.setUint32(4, rec.length - 8, true);
+  for (let k = 0; k < wmf.length; k++) rec[8 + (k % 16)] = (rec[8 + (k % 16)]! * 31 + wmf[k]!) & 0xff;
+  r.setUint32(24, wmf.length, true);
+  r.setInt32(36, w * 15, true); r.setInt32(40, h * 15, true); // rcBounds
+  r.setInt32(44, w * 9525, true); r.setInt32(48, h * 9525, true); // ptSize in EMUs
+  r.setUint32(52, wmf.length, true);
+  rec[56] = 0xfe; rec[57] = 0xfe; // not compressed, no filter
+  rec.set(wmf, 58);
+  return `<img src="${url}" data-doc-blip="${bytesToBase64(rec)}" width="${w}" height="${h}">`;
 }
 
 // The OfficeArt blip store: each BSE record (0xF007) names an image whose bytes live in the delay
@@ -2061,16 +2131,24 @@ function readParts(bytes: Uint8Array): DocParts {
   const charSpans = soft(() => readFkpSpans(wd, table, chpxPlc.fc, chpxPlc.lcb, false, (g) => decodeCharSprms(g, fonts), undefined, ww6), []);
   const paraSpans = soft(() => readFkpSpans(wd, table, papxPlc.fc, papxPlc.lcb, true, decodeParaSprms, dataStream, ww6), []);
   const stshFc = fib.fc(FC.stshf);
-  const headings = soft(() => parseStyleHeadings(table, stshFc.fc, stshFc.lcb), new Map<number, number>());
-  const styleChps = soft(() => parseStyleChps(table, stshFc.fc, stshFc.lcb, fonts, ww6), new Map<number, StyleProps>());
-  if (ww6 && !ww6.extChar) {
+  const headings = soft(() => (ww6?.word2 ? new Map<number, number>() : parseStyleHeadings(table, stshFc.fc, stshFc.lcb)), new Map<number, number>());
+  const styleChps = soft(() => (ww6?.word2 ? word2StyleProps(wd, stshFc, fonts, ww6, headings) : parseStyleChps(table, stshFc.fc, stshFc.lcb, fonts, ww6)), new Map<number, StyleProps>());
+  if (ww6?.word2) {
+    // a CHPX holds the whole CHP prefix: drop what only repeats the Normal style
+    const n = styleChps.get(0)?.chp;
+    for (const sp of charSpans) for (const k of ["ftc", "font", "sizeHalf"] as const) if (n && sp.props[k] === n[k]) delete sp.props[k];
+    // CR LF ends a paragraph: the mark moves to the LF (the paragraph run's last CP) and the CR
+    // becomes a character nothing shows, keeping every CP in place
+    full = full.replace(/\r\n/g, "\x00\r");
+  }
+  if (ww6 && !ww6.extChar && !ww6.word2) {
     // 8-bit Word 6 text is in its fonts' code page more often than in the FIB language's
     const enc = ww6TextEncoding(charSpans, styleChps.get(0)?.chp.ftc, fontCharsets6(table, sttb.fc, sttb.lcb), ww6.encoding);
     if (enc !== ww6.encoding) { for (const p of pieces) p.enc = enc; full = readPieceText(wd, pieces); }
   }
   const ccp = fib.ccpText > 0 && fib.ccpText <= full.length ? fib.ccpText : full.length;
   // Word 1.x / 2.0 ends a paragraph with CR LF; nothing else indexes this text by CP
-  const text = ww6?.textOnly ? full.slice(0, ccp).replace(/\r\n/g, "\r") : full.slice(0, ccp);
+  const text = full.slice(0, ccp);
   // The default style (istd 0 = Normal) IS the document default, so only carry a style's DELTA
   // from it: a plain Normal paragraph then adds no formatting, while e.g. a bold Title style does.
   const defaultChp = styleChps.get(0)?.chp ?? {};
@@ -2184,7 +2262,13 @@ function readParts(bytes: Uint8Array): DocParts {
   const commentIds: string[] = [];
   const comments = soft(() => parseComments(full, fib, table, atnStart, cpToFc, charSpans, cmtRefMap, commentIds), [], () => { cmtRefMap.clear(); commentIds.length = 0; });
   const cmtRanges = soft(() => parseCommentRanges(table, text, fib.fc(FC.plcfandRef), fib.fc(FC.plcfAtnBkf), fib.fc(FC.plcfAtnBkl), commentIds), { open: new Map(), close: new Map() });
-  const { header, footer, extra: hfExtra, perSection } = soft(() => parseHeaderFooter(full, fib, table, cpToFc, charSpans, imageAt, styleChpAt, (cp) => lookup(paraSpans, cpToFc(cp)), soft(() => parseFloats(wd, table, fib, 1, 624, oleProg), []), wd, ww6 ? ww6HddSlots(wd, fib.fc(FC.plcfHdd), fib.fc(FC.plcfSed)) : undefined), { header: "", footer: "", extra: undefined });
+  // Word 6 drawings of the header document, their text boxes from the header text box subdocument
+  const hDraw = ww6 && !ww6.word2 ? soft(() => {
+    const boxes = ww6BoxStories(wd, 58), at = fib.ccpText + fib.ccpFtn + fib.ccpHdd + fib.ccpAtn + fib.ccpEdn + fib.ccpTxbx;
+    const story = (k: number) => (boxes[k] ? renderNoteBody(full, at + boxes[k]![0], at + boxes[k]![1], cpToFc, charSpans, imageAt, undefined, paraAtCp) : undefined);
+    return ww6Drawings(wd, story, 39);
+  }, new Map<number, string>()) : undefined;
+  const { header, footer, extra: hfExtra, perSection } = soft(() => parseHeaderFooter(full, fib, table, cpToFc, charSpans, imageAt, styleChpAt, (cp) => lookup(paraSpans, cpToFc(cp)), soft(() => parseFloats(wd, table, fib, 1, 624, oleProg), []), wd, ww6?.word2 ? ww2HddSlots(wd, fib.fc(FC.plcfHdd), fib.fc(FC.plcfSed), sprmSize6) : ww6 ? ww6HddSlots(wd, fib.fc(FC.plcfHdd), fib.fc(FC.plcfSed)) : undefined, hDraw), { header: "", footer: "", extra: undefined });
   const textboxes = soft(() => parseTextboxes(full, fib, table, cpToFc, charSpans, imageAt, paraAtCp, subLabel), [] as string[]);
   // A floating object's EMBED field sits in the text box story of its shape (FTXBXS lid = spid).
   const objectStory = (spid: number): { k: number; id: number; instr: string } | null => {
@@ -2209,14 +2293,14 @@ function readParts(bytes: Uint8Array): DocParts {
   const eqNative = cfb.get("Equation Native");
   const equationMathml = eqNative ? soft(() => mtefToMathml(eqNative), null) : null;
   const rmFc = fib.fc(FC.sttbfRMark);
-  const rmAuthors = soft(() => (ww6 ? ww6RevisionAuthors(wd, ww6.encoding) : parseSttbStrings(table, rmFc.fc, rmFc.lcb)), []);
+  const rmAuthors = soft(() => (ww6?.word2 ? [] : ww6 ? ww6RevisionAuthors(wd, ww6.encoding) : parseSttbStrings(table, rmFc.fc, rmFc.lcb)), []);
   const floats = soft(() => parseFloats(wd, table, fib, 0, page ? page.widthPx - page.margin.left - page.margin.right : 624, oleProg), []);
   for (const f of floats) {
     const st = f.ole !== undefined && f.spid ? soft(() => objectStory(f.spid!), null) : null;
     if (st) Object.assign(f, { ole: st.id, instr: st.instr, story: st.k, prog: st.instr.trim().split(/\s+/)[1] || oleProg(st.id) });
   }
   const shapes = soft(() => parseShapes(table, fib, 0, wd), new Map<number, CarriedShape>());
-  if (ww6 && !ww6.textOnly) {
+  if (ww6 && !ww6.word2) {
     // Word 6 drawing objects, their text boxes rendered from the text box subdocument
     const boxes = ww6BoxStories(wd), txbxStart = fib.ccpText + fib.ccpFtn + fib.ccpHdd + fib.ccpAtn + fib.ccpEdn;
     const story = (k: number) => (boxes[k] ? renderNoteBody(full, txbxStart + boxes[k]![0], txbxStart + boxes[k]![1], cpToFc, charSpans, imageAt, undefined, paraAtCp, subLabel) : undefined);
