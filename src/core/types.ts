@@ -199,6 +199,8 @@ export interface Capabilities {
   fields: boolean;
   /** Inserting / editing equations (needs math round-trip; docx OMML for now, odt deferred). */
   equations: boolean;
+  /** An equation can sit on its own line (docx oMathPara, odt MathML display="block"). */
+  equationDisplay?: boolean;
   /** Section-break authoring, and which paragraph carries a section's geometry:
       "trailing" = the last paragraph of the section (docx w:sectPr / data-rdoc-secbreak),
       "leading"  = the first paragraph of the section (odt master-page / data-rdoc-secstart),

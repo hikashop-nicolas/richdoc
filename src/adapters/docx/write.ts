@@ -483,6 +483,7 @@ function importPassthrough(ctx: DocxCtx, xml: string): Element | null {
 }
 
 const NS_MC = "http://schemas.openxmlformats.org/markup-compatibility/2006";
+const NS_M = "http://schemas.openxmlformats.org/officeDocument/2006/math";
 const NS_WPS = "http://schemas.microsoft.com/office/word/2010/wordprocessingShape";
 const NS_WPG = "http://schemas.microsoft.com/office/word/2010/wordprocessingGroup";
 const NS_A = "http://schemas.openxmlformats.org/drawingml/2006/main";
@@ -974,7 +975,10 @@ function appendInline(ctx: DocxCtx, node: Node, parent: Element, f: Fmt, del = f
       const stash0 = el.getAttribute("data-docx-xml");
       const math = el.querySelector("math");
       const xml = stash0 ?? (math ? mathmlToOmml(math) : null);
-      if (xml) { const node = importPassthrough(ctx, xml); if (node) parent.appendChild(node); }
+      // An equation on its own line goes in an m:oMathPara.
+      const display = math?.getAttribute("display") === "block";
+      const node = xml ? importPassthrough(ctx, display ? `<m:oMathPara xmlns:m="${NS_M}">${xml}</m:oMathPara>` : xml) : null;
+      if (node) parent.appendChild(node);
       continue;
     }
     if (tag === "span" && el.classList.contains("rdoc-field")) {

@@ -1190,7 +1190,7 @@ export function setupToolbar(deps: ToolbarDeps) {
     doc, wrap, mark, exec, captureSel, restoreSel, getActiveEl,
   });
   openLinkDialog = openLink;
-  const equation = caps.equations ? setupEquation({ doc, wrap, mark, captureSel, restoreSel }) : null;
+  const equation = caps.equations ? setupEquation({ doc, wrap, mark, captureSel, restoreSel, inHost: inEditingHost, display: !!caps.equationDisplay }) : null;
   // Special characters insert as plain text, so the picker works on both formats without gating.
   const symbols = setupSymbols({ doc, wrap, mark, getActiveEl, captureSel, restoreSel });
 

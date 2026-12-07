@@ -109,6 +109,7 @@ export function createOdtAdapter(bytes: Uint8Array, preunzipped?: Record<string,
       verticalText: true,
       fields: true,
       equations: true, // embedded formula objects (draw:object -> MathML sub-document)
+      equationDisplay: true,
       sections: "leading",
       pageNumbering: "format", // style:num-format on the page layout; no page-layout start
       lineNumbering: "basic", // document-level text:linenumbering-configuration (no per-section / start)

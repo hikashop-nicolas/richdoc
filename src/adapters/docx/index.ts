@@ -113,6 +113,7 @@ export function createDocxAdapter(bytes: Uint8Array, preunzipped?: Record<string
       verticalText: true,
       fields: true,
       equations: true,
+      equationDisplay: true,
       sections: "trailing",
       pageNumbering: "full",
       lineNumbering: "full",

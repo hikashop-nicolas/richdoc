@@ -1014,9 +1014,10 @@ const runIsModeled = (run: Element): boolean => Array.from(run.children).every((
 const inlinePassthrough = (el: Element): string => `<span class="docx-pass" contenteditable="false"${passthroughAttr(el)}>${escapeHtml(el.textContent ?? "")}</span>`;
 // An equation (m:oMath): rendered as MathML, with the original OMML kept in data-docx-xml so an
 // un-edited equation rewrites verbatim. If conversion fails, fall back to opaque passthrough.
-function eqHtml(oMath: Element): string {
+function eqHtml(oMath: Element, display = false): string {
   let mathml = "";
   try { mathml = ommlToMathml(oMath); } catch { /* fall through to passthrough */ }
+  if (display) mathml = mathml.replace('display="inline"', 'display="block"'); // an equation on its own line (oMathPara)
   if (!mathml) return inlinePassthrough(oMath);
   return `<span class="docx-eq" data-rdoc-eq contenteditable="false"${passthroughAttr(oMath)}>${mathml}</span>`;
 }
@@ -1130,7 +1131,7 @@ function inlineToHtml(p: Element, ctx: RenderCtx): string {
     } else if (el.localName === "oMath") {
       html += eqHtml(el);
     } else if (el.localName === "oMathPara") {
-      for (const om of Array.from(el.children)) if (om.localName === "oMath") html += eqHtml(om);
+      for (const om of Array.from(el.children)) if (om.localName === "oMath") html += eqHtml(om, true);
     } else if (el.tagName !== "w:pPr") {
       // Anything else (content controls, moves, unknown fields, ...) -> preserve.
       html += inlinePassthrough(el);
