@@ -1586,7 +1586,7 @@ function parsePageGeometry(files: Record<string, Uint8Array>): PageGeometry | un
   return { widthPx: Math.round(w), heightPx: Math.round(h), margin: { top: m("top"), right: m("right"), bottom: m("bottom"), left: m("left") }, vertical, rtl, columns, columnGapPx: columns ? Math.round(lenToPx(gapAttr) ?? 36) : undefined, pageBorder, pageNumFormat: odtNumFormat(props), lineNumbers, lineNumberInterval, lineNumberRestart };
 }
 
-export function odtToParts(bytes: Uint8Array, preunzipped?: Record<string, Uint8Array>): { body: string; comments: CommentThread[]; header: string; footer: string; headerEven?: { html: string; path?: string }; footerEven?: { html: string; path?: string }; headerFirst?: { html: string; path?: string }; footerFirst?: { html: string; path?: string }; sectionBands?: Record<string, { html: string; path: string }>; notes?: { id: string; kind: "footnote" | "endnote"; html: string }[]; page?: PageGeometry; paragraphStyles?: { id: string; name: string }[]; characterStyles?: { id: string; name: string }[]; styleDefs?: { id: string; kind: "paragraph" | "character"; css: Record<string, string> }[]; styleCss?: string; noteCss?: string; defaultFont?: string; defaultFontEastAsia?: string; defaultSizeHalfPt?: number; fontFaces?: FontFaces } {
+export function odtToParts(bytes: Uint8Array, preunzipped?: Record<string, Uint8Array>): { body: string; comments: CommentThread[]; header: string; footer: string; headerEven?: { html: string; path?: string }; footerEven?: { html: string; path?: string }; headerFirst?: { html: string; path?: string }; footerFirst?: { html: string; path?: string }; sectionBands?: Record<string, { html: string; path: string }>; notes?: { id: string; kind: "footnote" | "endnote"; html: string }[]; page?: PageGeometry; paragraphStyles?: { id: string; name: string }[]; characterStyles?: { id: string; name: string }[]; styleDefs?: { id: string; kind: "paragraph" | "character"; css: Record<string, string> }[]; styleCss?: string; noteCss?: string; defaultFont?: string; defaultFontEastAsia?: string; defaultSizeHalfPt?: number; hyphenate?: boolean; lang?: string; fontFaces?: FontFaces } {
   const files = preunzipped ?? unzipSync(bytes);
   const { header, footer } = readHeaderFooter(files);
   // Per-master header/footer HTML, so a section that switches master shows its own. Keyed for the
@@ -1612,7 +1612,7 @@ export function odtToParts(bytes: Uint8Array, preunzipped?: Record<string, Uint8
   const stylesDoc = files["styles.xml"] ? new DOMParser().parseFromString(strFromU8(files["styles.xml"]), "application/xml") : undefined;
   const fontFaces = collectFontFaces(stylesDoc, doc);
   const defs = readOdtDefaults(files["styles.xml"], fontFaces);
-  const fontDefaults = { defaultFont: defs.font, defaultFontEastAsia: defs.eaFont, defaultSizeHalfPt: defs.sizePt ? Math.round(defs.sizePt * 2) : undefined, fontFaces };
+  const fontDefaults = { defaultFont: defs.font, defaultFontEastAsia: defs.eaFont, defaultSizeHalfPt: defs.sizePt ? Math.round(defs.sizePt * 2) : undefined, hyphenate: defs.hyphenate, lang: defs.lang, fontFaces };
   const ps = readOdtStyles(files["styles.xml"], fontFaces);
   const styleCss = odtBaseCss(defs) + ps.css + WRAP_CSS;
   if (!content || !doc) return { body: "", comments: [], header, footer, page, styleCss, ...fontDefaults };

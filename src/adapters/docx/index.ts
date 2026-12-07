@@ -12,7 +12,7 @@ import { zipNames } from "../../core/zip";
 import "./docxedit.css";
 import { W } from "./shared";
 import { docxToParts, loadEmbeddedFonts } from "./read";
-import { readDocDefaults, readThemeColors } from "./fonts";
+import { readAutoHyphenation, readDocDefaults, readThemeColors } from "./fonts";
 import { chartHooks } from "./charts";
 import { docxShapeHooks } from "./shape-hooks";
 import type { DocDefaults } from "./fonts";
@@ -77,16 +77,18 @@ export function createDocxAdapter(bytes: Uint8Array, preunzipped?: Record<string
       let fontCss = "";
       let fontUrls: string[] = [];
       let defs: DocDefaults = {};
+      let hyphenate = false;
       try {
         const fileMap = preunzipped ?? unzipSync(bytes);
         const ff = loadEmbeddedFonts(fileMap);
         fontCss = ff.css;
         fontUrls = ff.urls;
         defs = readDocDefaults(fileMap);
+        hyphenate = readAutoHyphenation(fileMap);
       } catch {
         /* no embedded fonts */
       }
-      return { ...parts, fontCss, fontUrls, defaultFont: defs.font, defaultFontEastAsia: defs.eastAsia, defaultSizeHalfPt: defs.sizeHalfPt };
+      return { ...parts, fontCss, fontUrls, defaultFont: defs.font, defaultFontEastAsia: defs.eastAsia, defaultSizeHalfPt: defs.sizeHalfPt, hyphenate, lang: defs.lang };
     },
     write(bodyHtml: string, editedParts: { path: string; html: string }[], edits: CommentEdits, page?: PageGeometry, newStyles?: NewStyle[], notes?: Note[], docDefaults?: DocDefaultsEdit): Promise<Uint8Array> {
       return htmlToDocxAsync(bodyHtml, original, editedParts, { ...edits, pageGeometry: page, newStyles, notes, docDefaults });

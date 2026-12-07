@@ -85,6 +85,8 @@ export function createOdtAdapter(bytes: Uint8Array, preunzipped?: Record<string,
         defaultFont: parts.defaultFont,
         defaultFontEastAsia: parts.defaultFontEastAsia,
         defaultSizeHalfPt: parts.defaultSizeHalfPt,
+        hyphenate: parts.hyphenate,
+        lang: parts.lang,
       };
     },
     write(bodyHtml: string, parts: { path: string; html: string }[], edits: CommentEdits, page?: PageGeometry, newStyles?: NewStyle[], notes?: Note[]): Promise<Uint8Array> {
