@@ -4,6 +4,13 @@
 import type { ShapeHooks, ShapeWrap } from "../../core/types";
 import { docxShapeHooks, galleryPreset, retypeFrom } from "../docx/shape-hooks";
 import { PRESET_SPT } from "./shape-records";
+import { ADJ_RULES } from "./shape-adjust";
+
+// Handles only where the type's adjust values can be stored (a rule maps them).
+const adjustable = (shape: HTMLElement): boolean => {
+  const spt = PRESET_SPT[shape.getAttribute("data-shape-prst") ?? ""];
+  return spt !== undefined && !!ADJ_RULES[spt];
+};
 
 const ALL: ShapeWrap[] = ["inline", "square", "tight", "topbottom", "behind", "front"];
 
@@ -21,6 +28,10 @@ function create(id: string): HTMLElement | undefined {
 
 export const docShapeHooks: ShapeHooks = {
   redraw: docxShapeHooks.redraw,
+  handles: (shape) => (adjustable(shape) ? docxShapeHooks.handles!(shape) : undefined),
+  moveHandle(shape, i, x, y) {
+    if (adjustable(shape)) docxShapeHooks.moveHandle!(shape, i, x, y);
+  },
   textBox: true,
   create,
   gallery() {
