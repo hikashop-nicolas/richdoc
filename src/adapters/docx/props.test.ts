@@ -149,3 +149,19 @@ describe("docx table display properties", () => {
     expect(xml).toContain('<w:trHeight w:val="300" w:hRule="exact"/>');
   });
 });
+
+describe("docx picture cropping", () => {
+  it("shows only the kept part of a cropped picture and saves the crop", () => {
+    const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+    const A = `xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"`;
+    const run = `<w:p><w:r><w:drawing><wp:inline ${A}><wp:extent cx="952500" cy="476250"/><wp:docPr id="1" name="p"/><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic><pic:blipFill><a:blip r:embed="rId9"/><a:srcRect l="10000" t="20000" r="30000"/><a:stretch/></pic:blipFill><pic:spPr/></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>`;
+    const files = unzipSync(docx(run));
+    files["word/_rels/document.xml.rels"] = strToU8(`<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId9" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/p.png"/></Relationships>`);
+    files["word/media/p.png"] = Uint8Array.from(atob(png), (c) => c.charCodeAt(0));
+    const d = zipSync(files);
+    const { body } = docxToParts(d);
+    expect(body).toContain('data-rdoc-crop="10,20,30,0"');
+    expect(decodeURIComponent(body.match(/src="data:image\/svg\+xml;charset=utf-8,([^"]+)"/)![1]!)).toContain('viewBox="10 20 60 80"');
+    expect(saved(d)).toContain('<a:srcRect l="10000" t="20000" r="30000"/>');
+  });
+});

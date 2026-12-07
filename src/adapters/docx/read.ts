@@ -216,6 +216,14 @@ const emuToPx = (v: string | null): number | undefined => {
   return Number.isFinite(n) ? Math.round(n / 9525) : undefined;
 };
 
+/** A picture cropped by percentages per side, as an SVG that stretches the picture over a
+    100x100 box and shows the kept window (no pixel size needed). */
+function croppedUrl(dataUrl: string, l: number, t: number, r: number, b: number, w?: number, h?: number): string {
+  const size = w && h ? ` width="${w}" height="${h}"` : "";
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg"${size} viewBox="${l} ${t} ${100 - l - r} ${100 - t - b}" preserveAspectRatio="none"><image width="100" height="100" preserveAspectRatio="none" href="${dataUrl}"/></svg>`;
+  return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
+}
+
 /** Render an image-bearing run (w:drawing / w:pict) to an <img>, preserving the run. */
 function imageHtml(run: Element, ctx: RenderCtx): string {
   // SmartArt: the drawing Word saved beside the diagram, shown as a picture (run kept verbatim).
@@ -306,8 +314,15 @@ function imageHtml(run: Element, ctx: RenderCtx): string {
     return `<span class="docx-img-ph" contenteditable="false"${pass}>[image]</span>`;
   }
   const dims = wpx ? ` width="${wpx}"${cy ? ` height="${cy}"` : ""}` : "";
+  const dataUrl = `data:${mime};base64,${bytesToBase64(bytes)}`;
+  // A cropped picture (a:srcRect, thousandths of a percent per side) shows only its kept part.
+  const crop = blip?.parentElement ? lkid(blip.parentElement, "srcRect") : undefined;
+  const cut = (k: string) => (Number(crop?.getAttribute(k)) || 0) / 1000;
+  const [cl, ct, cr, cb] = ["l", "t", "r", "b"].map(cut) as [number, number, number, number];
+  const src = (cl || ct || cr || cb) && 100 - cl - cr > 0 && 100 - ct - cb > 0 ? croppedUrl(dataUrl, cl, ct, cr, cb, wpx, cy) : dataUrl;
+  const cropAttr = src !== dataUrl ? ` data-rdoc-crop="${[cl, ct, cr, cb].join(",")}"` : "";
   // A floating (anchored) image: its wrap mode + position (lay) render it out of line for the bar.
-  return `<img src="data:${mime};base64,${bytesToBase64(bytes)}" alt="${escapeAttr(altText)}" contenteditable="false"${pass}${dims}${lay}${linkAttr}${vml}>`;
+  return `<img src="${escapeAttr(src)}" alt="${escapeAttr(altText)}" contenteditable="false"${pass}${dims}${lay}${linkAttr}${vml}${cropAttr}>`;
 }
 
 const hasDrawing = (run: Element): boolean =>
