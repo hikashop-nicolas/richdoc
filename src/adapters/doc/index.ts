@@ -37,11 +37,11 @@ export type DocEditor = RichEditor;
 // edits, and drop deleted ones. htmlToDoc only emits those whose ref survives in the body.
 function rebuildComments(original: Uint8Array, bodyHtml: string, edits: CommentEdits): DocComment[] {
   const byId = new Map<string, DocComment>();
-  for (const c of docToParts(original).comments ?? []) byId.set(c.id, { id: c.id, author: c.author, text: c.text });
+  for (const c of docToParts(original).comments ?? []) byId.set(c.id, { id: c.id, author: c.author, text: c.text, date: c.date || undefined });
   const dom = new DOMParser().parseFromString(`<body>${bodyHtml}</body>`, "text/html");
   for (const ref of Array.from(dom.querySelectorAll(".docx-comment-ref[data-comment-new]"))) {
     const id = ref.getAttribute("data-comment-id") || "";
-    if (id) byId.set(id, { id, author: ref.getAttribute("data-comment-author") || "Author", text: ref.getAttribute("data-comment-text") || "" });
+    if (id) byId.set(id, { id, author: ref.getAttribute("data-comment-author") || "Author", text: ref.getAttribute("data-comment-text") || "", date: ref.getAttribute("data-comment-date") || undefined });
   }
   for (const e of edits.edited) { const c = byId.get(e.id); if (c) c.text = e.text; }
   for (const id of edits.deletedComments) byId.delete(id);
@@ -74,6 +74,10 @@ export function createDocAdapter(bytes: Uint8Array): Adapter {
         comments: parts.comments ?? [],
         page: sourcePage,
         notes: parts.notes,
+        sectionBands: parts.sectionBands,
+        paragraphStyles: parts.paragraphStyles,
+        styleDefs: parts.styleDefs,
+        styleCss: parts.styleCss,
       };
     },
     // The .doc writer regenerates the whole file from the edited body HTML plus the footnote /
@@ -92,6 +96,7 @@ export function createDocAdapter(bytes: Uint8Array): Adapter {
         header: partBy("header"), footer: partBy("footer"), titlePage: first,
         firstHeader: pick("header:first", x.firstHeader, first), firstFooter: pick("footer:first", x.firstFooter, first),
         evenHeader: pick("header:even", x.evenHeader, even), evenFooter: pick("footer:even", x.evenFooter, even),
+        bands: Object.fromEntries(editedParts.filter((p) => /^(header|footer)@\d+$/.test(p.path)).map((p) => [p.path, p.html])),
       };
       return htmlToDoc(bodyHtml, geom, notes, comments, hf, { source: original, facingPages: even });
     },
@@ -110,6 +115,7 @@ export function createDocAdapter(bytes: Uint8Array): Adapter {
       ref.setAttribute("data-comment-new", "1");
       ref.setAttribute("data-comment-author", meta.author);
       ref.setAttribute("data-comment-text", meta.text);
+      if (meta.date) ref.setAttribute("data-comment-date", meta.date);
       return { start: cmark(), end: cmark(), ref };
     },
     shapes: docShapeHooks,

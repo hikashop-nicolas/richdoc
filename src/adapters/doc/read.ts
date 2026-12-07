@@ -49,6 +49,12 @@ export interface DocParts {
   comments?: CommentThread[];
   header?: string;
   footer?: string;
+  /** Per-section header / footer bands, keyed as the boundary paragraphs name them. */
+  sectionBands?: Record<string, { html: string; path: string }>;
+  /** Named paragraph styles, for the picker, with the CSS that gives each its look. */
+  paragraphStyles?: { id: string; name: string }[];
+  styleCss?: string;
+  styleDefs?: { id: string; kind: "paragraph" | "character"; css: Record<string, string> }[];
   /** Even-page and first-page stories, kept read-only for the writer to carry over. */
   hfExtra?: { evenHeader?: string; evenFooter?: string; firstHeader?: string; firstFooter?: string; titlePage?: boolean };
 }
@@ -79,6 +85,13 @@ interface CharProps {
   rmDate?: string; // revision date (YYYY-MM-DD)
   lid?: number; // sprmCRgLid0: the language of Western text
   lid80?: number; // sprmCRgLid0_80: the same, as older writers store it
+  iss?: number; // sprmCIss: 1 superscript, 2 subscript
+  vanish?: boolean; // sprmCFVanish: hidden text
+  dstrike?: boolean; // sprmCFDStrike: double strikethrough
+  kul?: number; // sprmCKul: the underline kind (1 single, 3 double, 4 dotted, 6 thick, 7 dash, 11 wave...)
+  dxaSpace?: number; // sprmCDxaSpace: extra character spacing, in twips
+  shd?: string; // sprmCShd / sprmCShd80: run shading #rrggbb
+  istd?: number; // sprmCIstd: the run's character style
 }
 
 // Decode a Word DTTM (packed 32-bit date) to YYYY-MM-DD; empty if zero.
@@ -90,6 +103,16 @@ function decodeDttm(v: Uint8Array): string {
   const yr = ((n >>> 20) & 0x1ff) + 1900;
   if (!mon || !dom) return "";
   return `${yr}-${String(mon).padStart(2, "0")}-${String(dom).padStart(2, "0")}`;
+}
+
+// A DTTM at `at` as an ISO date and time ("" when zero or out of range).
+function dttmIso(t: Uint8Array, at: number): string {
+  if (at + 4 > t.length) return "";
+  const n = (t[at]! | (t[at + 1]! << 8) | (t[at + 2]! << 16) | (t[at + 3]! << 24)) >>> 0;
+  const mint = n & 0x3f, hr = (n >> 6) & 0x1f, dom = (n >> 11) & 0x1f, mon = (n >> 16) & 0xf, yr = ((n >> 20) & 0x1ff) + 1900;
+  if (!n || !mon || !dom) return "";
+  const p = (v: number) => String(v).padStart(2, "0");
+  return `${yr}-${p(mon)}-${p(dom)}T${p(hr)}:${p(mint)}:00Z`;
 }
 
 // Word's 16-entry text-highlight palette (sprmCHighlight ico).
@@ -245,6 +268,18 @@ interface ParaProps {
   spaceAfterTw?: number; // sprmPDyaAfter: space below the paragraph (twips)
   cellShd?: (string | null)[]; // per-cell background colour (#rrggbb) from sprmTDefTableShd, on a ttp
   tdef?: TDef; // sprmTDefTable: the row's cell boundaries and per-cell merge / vertical alignment
+  firstLineTw?: number; // sprmPDxaLeft1: first-line indent (negative = hanging), twips
+  rightTw?: number; // sprmPDxaRight: right indent, twips
+  line?: { dya: number; mult: boolean }; // sprmPDyaLine: a multiple (240ths) or exact (<0) / at least (>0) twips
+  shd?: string; // sprmPShd / sprmPShd80: paragraph shading #rrggbb
+  keep?: boolean; // sprmPFKeep: keep the lines together
+  keepNext?: boolean; // sprmPFKeepFollow: keep with the next paragraph
+  widow?: boolean; // sprmPFWidowControl
+  bidi?: boolean; // sprmPFBiDi: a right-to-left paragraph
+  jcLogical?: boolean; // the alignment came from sprmPJc (start/end), not sprmPJc80
+  tabAdd?: { pos: number; jc: number; tlc: number }[]; // sprmPChgTabsPapx: tab stops added (twips)
+  tabDel?: number[]; // ...and removed
+  styleName?: string; // the paragraph's named style (not Normal, not a heading)
 }
 
 /** Where each cell of a table sits on the grid of all its rows' boundaries: its column span,
@@ -341,9 +376,35 @@ function decodeCharSprms(g: Uint8Array, fonts: string[] = []): CharProps {
       case 0x083a: // sprmCFSmallCaps
         if (v[0] !== 0x80) p.smallCaps = v[0] !== 0;
         break;
-      case 0x2a3e:
+      case 0x2a3e: // sprmCKul
         p.u = v[0] !== 0;
+        p.kul = v[0];
         break;
+      case 0x2a48: // sprmCIss
+        p.iss = v[0];
+        break;
+      case 0x083c: // sprmCFVanish
+        p.vanish = v[0] === 1 || v[0] === 0x81;
+        break;
+      case 0x2a53: // sprmCFDStrike
+        p.dstrike = v[0] === 1 || v[0] === 0x81;
+        break;
+      case 0x8840: // sprmCDxaSpace
+        p.dxaSpace = (v[0]! | (v[1]! << 8)) << 16 >> 16;
+        break;
+      case 0x4a30: // sprmCIstd
+        p.istd = v[0]! | (v[1]! << 8);
+        break;
+      case 0x4866: { // sprmCShd80: icoFore(5) icoBack(5) ipat(6)
+        const w = v[0]! | (v[1]! << 8), ipat = w >> 10, ico = ipat === 1 ? w & 0x1f : (w >> 5) & 0x1f;
+        if (ico && ipat <= 1) p.shd = "#" + ICO_HEX[ico]; else if (ipat === 0) p.shd = undefined;
+        break;
+      }
+      case 0xca71: { // sprmCShd: a Shd {cvFore, cvBack, ipat}
+        const ipat = v[8]! | (v[9]! << 8);
+        p.shd = (ipat === 1 ? shdCv(v, 0) : ipat === 0 ? shdCv(v, 4) : null) ?? undefined;
+        break;
+      }
       case 0x4a43:
         p.sizeHalf = v[0] | (v[1] << 8);
         break;
@@ -436,8 +497,36 @@ function decodeParaSprms(g: Uint8Array): ParaProps {
     if (op === 0xd608) p.tdef = parseTDef(v);
     if (FRAME_SPRMS.has(op)) p.frame = [...(p.frame ?? []), op & 0xff, op >> 8, ...v];
     if (TPOS_SPRMS.has(op)) p.tpos = [...(p.tpos ?? []), op & 0xff, op >> 8, ...v];
-    if (op === 0x2403 || op === 0x2461) p.align = v[0];
-    else if (op === 0x840f) p.indentTwips = dv.getInt16(i - len, true);
+    if (op === 0x2403 || op === 0x2461) { p.align = v[0]; p.jcLogical = op === 0x2461; }
+    else if (op === 0x840f || op === 0x845e) p.indentTwips = dv.getInt16(i - len, true);
+    else if (op === 0x8411 || op === 0x8460) p.firstLineTw = dv.getInt16(i - len, true);
+    else if (op === 0x840e || op === 0x845d) p.rightTw = dv.getInt16(i - len, true);
+    else if (op === 0x6412 && len >= 4) p.line = { dya: dv.getInt16(i - len, true), mult: dv.getInt16(i - len + 2, true) === 1 };
+    else if (op === 0x2405) p.keep = v[0] !== 0;
+    else if (op === 0x2406) p.keepNext = v[0] !== 0;
+    else if (op === 0x2431) p.widow = v[0] !== 0;
+    else if (op === 0x2441) p.bidi = v[0] !== 0;
+    else if (op === 0x442d) { // sprmPShd80: icoFore(5) icoBack(5) ipat(6)
+      const w = v[0]! | (v[1]! << 8), ipat = w >> 10, ico = ipat === 1 ? w & 0x1f : (w >> 5) & 0x1f;
+      p.shd = ico && ipat <= 1 ? "#" + ICO_HEX[ico] : undefined;
+    }
+    else if (op === 0xc64d && v.length >= 10) { const ipat = v[8]! | (v[9]! << 8); p.shd = (ipat === 1 ? shdCv(v, 0) : ipat === 0 ? shdCv(v, 4) : null) ?? undefined; }
+    else if (op === 0xc60d || op === 0xc615) {
+      // cTabsDel, rgdxaDel (and for sprmPChgTabs rgdxaClose), cTabsAdd, rgdxaAdd, rgtbdAdd
+      let o = i - len;
+      const nDel = g[o++] ?? 0;
+      const del: number[] = [];
+      for (let k = 0; k < nDel && o + 2 <= i; k++, o += 2) del.push(dv.getInt16(o, true));
+      if (op === 0xc615) o += nDel * 2;
+      const nAdd = g[o++] ?? 0;
+      const add: { pos: number; jc: number; tlc: number }[] = [];
+      for (let k = 0; k < nAdd && o + nAdd * 2 + k < i + 1 && o + k * 2 + 2 <= g.length; k++) {
+        const tbd = g[o + nAdd * 2 + k] ?? 0;
+        add.push({ pos: dv.getInt16(o + k * 2, true), jc: tbd & 7, tlc: (tbd >> 3) & 7 });
+      }
+      p.tabDel = [...(p.tabDel ?? []), ...del];
+      p.tabAdd = [...(p.tabAdd ?? []).filter((t) => !del.includes(t.pos)), ...add];
+    }
     else if (op === 0x2416) p.inTable = v[0] !== 0;
     else if (op === 0x2417) p.ttp = v[0] !== 0;
     else if (op === 0x6649) { p.itap = dv.getInt32(i - len, true); if (p.itap > 0) p.inTable = true; }
@@ -490,6 +579,9 @@ function readFkpSpans<T>(
   ww6?: Ww6Info,
 ): Span<T>[] {
   if (lcbPlc < 8 || fcPlc + lcbPlc > table.length) return [];
+  const decodeAll = decode;
+  // A run whose sprms run off their page reads as unformatted rather than failing the page.
+  decode = (g) => { try { return decodeAll(g); } catch { return decodeAll(new Uint8Array(0)); } };
   const plc = table.subarray(fcPlc, fcPlc + lcbPlc);
   const pdv = new DataView(plc.buffer, plc.byteOffset, plc.byteLength);
   const n = Math.floor((lcbPlc - 4) / 8);
@@ -500,11 +592,16 @@ function readFkpSpans<T>(
   const bx = ww6 ? 7 : 13; // a Word 6 PAPX FKP keeps a 6-byte PHE per run, Word 97 a 12-byte one
   const spans: Span<T>[] = [];
   for (const pn of pns) {
+    const before = spans.length;
+    try { readPage(pn); } catch { spans.length = before; } // a damaged page costs only its own runs
+  }
+  return spans;
+  function readPage(pn: number): void {
     const fkp = wd.subarray(pn * 512, pn * 512 + 512);
-    if (fkp.length < 512) continue;
+    if (fkp.length < 512) return;
     const fdv = new DataView(fkp.buffer, fkp.byteOffset, fkp.byteLength);
     const crun = fkp[511];
-    if ((crun + 1) * 4 + crun * (isPapx ? bx : 1) > 511) continue; // a damaged page
+    if ((crun + 1) * 4 + crun * (isPapx ? bx : 1) > 511) return; // a damaged page
     const fcs: number[] = [];
     for (let r = 0; r <= crun; r++) fcs.push(fdv.getUint32(r * 4, true));
     const wordOffBase = 4 * (crun + 1);
@@ -539,7 +636,6 @@ function readFkpSpans<T>(
       spans.push({ fcStart: fcs[r], fcEnd: fcs[r + 1], props });
     }
   }
-  return spans;
 }
 
 /** Map a logical character position to its byte offset, using the piece table. */
@@ -553,8 +649,26 @@ function makeCpToFc(pieces: Piece[]): (cp: number) => number {
   };
 }
 
+// Whether a span list is in order without overlaps (so a binary search finds the same span).
+const spanOrder = new WeakMap<Span<unknown>[], { n: number; ordered: boolean }>();
 function lookup<T>(spans: Span<T>[], fc: number): T | undefined {
-  for (const s of spans) if (fc >= s.fcStart && fc < s.fcEnd) return s.props;
+  let o = spanOrder.get(spans);
+  if (!o || o.n !== spans.length) {
+    let ordered = true;
+    for (let k = 1; k < spans.length && ordered; k++) ordered = spans[k]!.fcStart >= spans[k - 1]!.fcEnd;
+    spanOrder.set(spans, (o = { n: spans.length, ordered }));
+  }
+  if (!o.ordered) {
+    for (const s of spans) if (fc >= s.fcStart && fc < s.fcEnd) return s.props;
+    return undefined;
+  }
+  let lo = 0, hi = spans.length - 1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1, s = spans[mid]!;
+    if (fc < s.fcStart) hi = mid - 1;
+    else if (fc >= s.fcEnd) lo = mid + 1;
+    else return s.props;
+  }
   return undefined;
 }
 
@@ -590,7 +704,7 @@ function parseStyleHeadings(table: Uint8Array, fc: number, lcb: number): Map<num
 // a paragraph in a named style (e.g. a bold "Title") render styled even when its runs carry no
 // direct character formatting. Each STD holds a UpxChpx (a CHPX grpprl) after its STDF + name +
 // UpxPapx; toggle sprms (bold value 0x81) read as on, which matches heading/title styles.
-interface StyleProps { chp: CharProps; pap: ParaProps }
+interface StyleProps { chp: CharProps; pap: ParaProps; name?: string; stk?: number; sti?: number; istdBase?: number }
 function parseStyleChps(table: Uint8Array, fc: number, lcb: number, fonts: string[], ww6?: Ww6Info): Map<number, StyleProps> {
   const resolved = new Map<number, StyleProps>();
   if (lcb < 6 || fc + lcb > table.length) return resolved;
@@ -600,7 +714,7 @@ function parseStyleChps(table: Uint8Array, fc: number, lcb: number, fonts: strin
   const cbStshi = dv.getUint16(0, true);
   const cstd = dv.getUint16(2, true);
   const cbBase = dv.getUint16(4, true); // cbSTDBaseInFile: the fixed STDF length
-  const raw = new Map<number, { istdBase: number; chp: CharProps; pap: ParaProps }>();
+  const raw = new Map<number, { istdBase: number; chp: CharProps; pap: ParaProps; name: string; stk: number; sti: number }>();
   let i = 2 + cbStshi;
   for (let istd = 0; istd < cstd && i + 2 <= lcb; istd++) {
     const cbStd = dv.getUint16(i, true);
@@ -608,24 +722,34 @@ function parseStyleChps(table: Uint8Array, fc: number, lcb: number, fonts: strin
     const std = i;
     i += cbStd;
     if (cbStd < cbBase + 2 || std + cbStd > lcb) continue;
+    const sti = dv.getUint16(std, true) & 0xfff;
+    const stk = dv.getUint16(std + 2, true) & 0xf; // 1 paragraph, 2 character
     const istdBase = dv.getUint16(std + 2, true) >> 4; // STDF: sgc(4) + istdBase(12) at offset 2
     let p = std + cbBase;
     if (p + 2 > std + cbStd) continue;
-    if (ww6) p += 1 + table[fc + p]! + 1;
-    else p += 2 + dv.getUint16(p, true) * 2 + 2; // style name: cch UTF-16 units + a null terminator
+    let name = "";
+    if (ww6) { const n = table[fc + p]!; for (let k = 0; k < n; k++) name += String.fromCharCode(table[fc + p + 1 + k]!); p += 1 + n + 1; }
+    else { const n = dv.getUint16(p, true); for (let k = 0; k < n && p + 4 + k * 2 <= lcb; k++) name += String.fromCharCode(dv.getUint16(p + 2 + k * 2, true)); p += 2 + n * 2 + 2; } // cch UTF-16 units + a null terminator
     if (p % 2) p++;
     if (p + 2 > std + cbStd) continue;
+    if (stk === 2) {
+      // A character style holds one UPX: its CHPX.
+      const cb = dv.getUint16(p, true);
+      const chp = p + 2 + cb <= std + cbStd ? decodeCharSprms(grpprl(table.subarray(fc + p + 2, fc + p + 2 + cb)), fonts) : {};
+      raw.set(istd, { istdBase, chp, pap: {}, name, stk, sti });
+      continue;
+    }
     // UpxPapx = istd (2) + a PAPX grpprl; decodeParaSprms reads exactly that shape (istd, then sprms).
     const cbUpxPapx = dv.getUint16(p, true);
     const upxPapx = table.subarray(fc + p + 2, fc + p + 2 + cbUpxPapx);
     const pap = p + 2 + cbUpxPapx <= std + cbStd && cbUpxPapx >= 2 ? decodeParaSprms(ww6 ? Uint8Array.from([...upxPapx.subarray(0, 2), ...grpprl(upxPapx.subarray(2))]) : upxPapx) : {};
     p += 2 + cbUpxPapx;
     if (cbUpxPapx % 2) p++;
-    if (p + 2 > std + cbStd) { raw.set(istd, { istdBase, chp: {}, pap }); continue; }
+    if (p + 2 > std + cbStd) { raw.set(istd, { istdBase, chp: {}, pap, name, stk, sti }); continue; }
     const cbUpxChpx = dv.getUint16(p, true);
     const chpxStart = p + 2;
     const chp = chpxStart + cbUpxChpx <= std + cbStd ? decodeCharSprms(grpprl(table.subarray(fc + chpxStart, fc + chpxStart + cbUpxChpx)), fonts) : {};
-    raw.set(istd, { istdBase, chp, pap });
+    raw.set(istd, { istdBase, chp, pap, name, stk, sti });
   }
   const resolve = (istd: number, seen: Set<number>): StyleProps => {
     if (resolved.has(istd)) return resolved.get(istd)!;
@@ -633,13 +757,67 @@ function parseStyleChps(table: Uint8Array, fc: number, lcb: number, fonts: strin
     if (!r || seen.has(istd)) return { chp: {}, pap: {} };
     seen.add(istd);
     const base = r.istdBase !== 0xfff && r.istdBase !== istd ? resolve(r.istdBase, seen) : { chp: {}, pap: {} };
-    const merged: StyleProps = { chp: { ...base.chp, ...r.chp }, pap: { ...base.pap, ...r.pap } };
+    const merged: StyleProps = { chp: { ...base.chp, ...r.chp }, pap: { ...base.pap, ...r.pap }, name: r.name, stk: r.stk, sti: r.sti, istdBase: r.istdBase };
     resolved.set(istd, merged);
     return merged;
   };
   for (const istd of raw.keys()) resolve(istd, new Set());
   return resolved;
 }
+
+// A named style's look as CSS: its character formatting (as a delta from Normal) and paragraph formatting.
+function styleCssOf(chp: CharProps | undefined, pap: ParaProps): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (chp?.b !== undefined) out["font-weight"] = chp.b ? "bold" : "normal";
+  if (chp?.i !== undefined) out["font-style"] = chp.i ? "italic" : "normal";
+  const deco = [chp?.u ? "underline" : "", chp?.strike ? "line-through" : ""].filter(Boolean).join(" ");
+  if (deco) out["text-decoration"] = deco;
+  if (chp?.sizeHalf) out["font-size"] = `${chp.sizeHalf / 2}pt`;
+  if (chp?.color) out.color = chp.color;
+  if (chp?.font) out["font-family"] = `'${chp.font.replace(/'/g, "")}'`;
+  if (chp?.caps) out["text-transform"] = "uppercase";
+  if (chp?.smallCaps) out["font-variant"] = "small-caps";
+  const al = ["left", "center", "right", "justify"][pap.align ?? -1];
+  if (al && al !== "left") out["text-align"] = al;
+  const px = (tw: number) => `${Math.round(tw / 15)}px`;
+  if (pap.indentTwips) out["margin-left"] = px(pap.indentTwips);
+  if (pap.rightTw) out["margin-right"] = px(pap.rightTw);
+  if (pap.firstLineTw) out["text-indent"] = px(pap.firstLineTw);
+  if (pap.spaceBeforeTw) out["margin-top"] = px(pap.spaceBeforeTw);
+  if (pap.spaceAfterTw) out["margin-bottom"] = px(pap.spaceAfterTw);
+  if (pap.line?.dya) out["line-height"] = pap.line.mult ? String(Math.round((pap.line.dya / 240) * 100) / 100) : px(Math.abs(pap.line.dya));
+  if (pap.shd) out["background-color"] = pap.shd;
+  return out;
+}
+
+/** A source paragraph style the writer can write again: its sti, and its formatting as a delta from Normal. */
+export interface DocParaStyle { sti: number; chp: CharProps; pap: ParaProps }
+
+/** The source's named paragraph styles (not Normal, not headings), by name. */
+export function docParaStyles(bytes: Uint8Array): Map<string, DocParaStyle> {
+  const out = new Map<string, DocParaStyle>();
+  try {
+    const cfb = readCfb(bytes);
+    const wd = cfb.get("WordDocument");
+    if (!wd) return out;
+    const fib = parseFib(wd);
+    const table = cfb.get(fib.tableStream);
+    if (!table || fib.ww6) return out;
+    const sttb = fib.fc(FC.sttbfffn), stsh = fib.fc(FC.stshf);
+    const styles = parseStyleChps(table, stsh.fc, stsh.lcb, parseFontTable(table, sttb.fc, sttb.lcb));
+    const normal = styles.get(0)?.chp ?? {};
+    for (const [istd, st] of styles) {
+      if (istd === 0 || st.stk !== 1 || !st.name || (st.sti! >= 1 && st.sti! <= 9) || out.has(st.name)) continue;
+      const chp: CharProps = {};
+      for (const k of STYLE_CHP_KEYS) if (st.chp[k] !== undefined && st.chp[k] !== normal[k]) (chp as Record<string, unknown>)[k] = st.chp[k];
+      out.set(st.name, { sti: st.sti!, chp, pap: st.pap });
+    }
+  } catch {
+    // an unreadable stylesheet keeps no named styles
+  }
+  return out;
+}
+const STYLE_CHP_KEYS = ["b", "i", "u", "strike", "sizeHalf", "color", "font", "highlight", "caps", "smallCaps", "iss", "vanish", "dstrike", "kul", "dxaSpace", "shd"] as const;
 
 // Parse one SEPX (section properties) at fcSepx into richdoc page geometry (undefined if it
 // declares nothing recognisable). Exported for unit testing of the margin resolution.
@@ -649,6 +827,36 @@ function sepxSprms(wd: Uint8Array, fcSepx: number, ww6?: Ww6Info): Uint8Array | 
   const cb = wd[fcSepx]! | (wd[fcSepx + 1]! << 8);
   const g = wd.subarray(fcSepx + 2, fcSepx + 2 + cb);
   return ww6 ? grpprl6to8(g) : g;
+}
+
+// Footnote / endnote restart, start and number format sprms of a section.
+const NOTE_SEPRMS = new Set([0x303c, 0x503f, 0x5040, 0x3041, 0x5042, 0x5043]);
+/** The source's first-section note numbering sprms (restart, start, format), as stored. */
+export function docNoteSprms(bytes: Uint8Array): Uint8Array | undefined {
+  try {
+    const cfb = readCfb(bytes);
+    const wd = cfb.get("WordDocument");
+    if (!wd) return undefined;
+    const fib = parseFib(wd);
+    const table = cfb.get(fib.tableStream);
+    const sed = fib.fc(FC.plcfSed);
+    if (!table || fib.ww6 || sed.lcb < 16) return undefined;
+    const n = Math.floor((sed.lcb - 4) / 16);
+    const fcSepx = new DataView(table.buffer, table.byteOffset).getUint32(sed.fc + 4 * (n + 1) + 2, true);
+    const g = sepxSprms(wd, fcSepx);
+    if (!g) return undefined;
+    const out: number[] = [];
+    for (let i = 0; i + 2 <= g.length;) {
+      const op = g[i]! | (g[i + 1]! << 8);
+      const spra = (op >> 13) & 7;
+      const len = spra === 6 ? g[i + 2]! + 1 : [1, 1, 2, 4, 2, 2, 0, 3][spra]!;
+      if (NOTE_SEPRMS.has(op)) out.push(...g.subarray(i, i + 2 + len));
+      i += 2 + len;
+    }
+    return out.length ? Uint8Array.from(out) : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 export function parseSepx(wd: Uint8Array, fcSepx: number, ww6?: Ww6Info): PageGeometry | undefined {
@@ -773,7 +981,7 @@ function renderNoteBody(
   const flushRun = () => {
     if (!curText) return;
     const body = esc(curText).replace(/\n/g, "<br>");
-    runHtml += curStyle ? `<span style="${curStyle}">${body}</span>` : body;
+    runHtml += wrapRun(curStyle, body);
     curText = "";
   };
   const flushPara = (cp = -1) => {
@@ -979,6 +1187,7 @@ function parseComments(
   const owners = parseAtnOwners(table, fib.fc(FC.grpXstAtnOwners).fc, fib.fc(FC.grpXstAtnOwners).lcb);
   const cAtn = Math.max(0, Math.min(refCps.length - 1, txtCps.length - 2));
   const atrdBase = ref.fc + refCps.length * 4;
+  const extra = fib.fc(FC.atrdExtra); // Word 2002+: each comment's date
   const dv = new DataView(table.buffer, table.byteOffset, table.byteLength);
   const out: CommentThread[] = [];
   for (let i = 0; i < cAtn; i++) {
@@ -988,7 +1197,7 @@ function parseComments(
     refMap.set(refCps[i], id);
     const raw = renderNoteBody(full, subStart + txtCps[i], subStart + txtCps[i + 1], cpToFc, charSpans);
     const text = raw.replace(/<[^>]+>/g, "").trim(); // comment bodies are stored as plain text
-    out.push({ id, author: owners[ibst] ?? "Author", date: "", text, reactions: [], paraId: id, replies: [], resolved: false });
+    out.push({ id, author: owners[ibst] ?? "Author", date: extra.lcb >= (i + 1) * 18 ? dttmIso(table, extra.fc + i * 18) : "", text, reactions: [], paraId: id, replies: [], resolved: false });
   }
   return out;
 }
@@ -1009,7 +1218,7 @@ function parseHeaderFooter(
   hFloats: DocFloat[] = [],
   wd?: Uint8Array,
   slots?: [number, number][], // Word 6: each story's CP range, already in the Word 97 layout
-): { header: string; footer: string; extra?: NonNullable<DocParts["hfExtra"]> } {
+): { header: string; footer: string; extra?: NonNullable<DocParts["hfExtra"]>; perSection?: { header: string; footer: string }[] } {
   const empty = { header: "", footer: "" };
   if (fib.ccpHdd <= 0) return empty;
   const hdd = fib.fc(FC.plcfHdd);
@@ -1074,7 +1283,18 @@ function parseHeaderFooter(
   };
   const extra = { evenHeader: clean(pick(0)), evenFooter: clean(pick(2)), firstHeader: clean(pick(4)), firstFooter: clean(pick(5)) };
   const any = Object.values(extra).some(Boolean);
-  return { header: clean(pick(1)), footer: clean(pick(3)), extra: any ? extra : undefined };
+  // Each section's own header and footer; an empty story continues the previous section's.
+  const perSection: { header: string; footer: string }[] = [];
+  for (let sec = 0, h = "", f = ""; sec < sections; sec++) {
+    const [ha, hb] = range(6 + sec * 6 + 1), [fa, fb] = range(6 + sec * 6 + 3);
+    if (hb > ha) h = clean(story(6 + sec * 6 + 1));
+    if (fb > fa) f = clean(story(6 + sec * 6 + 3));
+    perSection.push({ header: h, footer: f });
+  }
+  const last = perSection[perSection.length - 1];
+  // Several sections with headers of their own: the document's are the last section's.
+  const own = perSection.length > 1 && perSection.some((x) => x.header !== last!.header || x.footer !== last!.footer);
+  return own ? { header: last!.header, footer: last!.footer, extra: any ? extra : undefined, perSection } : { header: clean(pick(1)), footer: clean(pick(3)), extra: any ? extra : undefined };
 }
 
 // Parse the textbox subdocument: the story text of every drawn text box, sitting after the
@@ -1686,7 +1906,8 @@ export function docHeadingStyles(bytes: Uint8Array): Map<number, { sizeHalf?: nu
   return out;
 }
 
-/** The source's default language id: the Normal style's Western language, if it sets one. */
+/** The source's default language id: the language most of its text is in (runs that set none
+    count as the Normal style's), so list numbers in words and ordinals come out in it. */
 export function docDefaultLang(bytes: Uint8Array): number | undefined {
   try {
     const cfb = readCfb(bytes);
@@ -1697,8 +1918,16 @@ export function docDefaultLang(bytes: Uint8Array): number | undefined {
     if (!table) return undefined;
     const stsh = fib.fc(FC.stshf);
     const c = parseStyleChps(table, stsh.fc, stsh.lcb, []).get(0)?.chp;
-    const lid = c?.lid ?? c?.lid80;
-    return lid && lid !== 0x400 ? lid : undefined; // 0x400: no proofing, not a language
+    const normal = c?.lid ?? c?.lid80;
+    const weight = new Map<number, number>();
+    const plc = fib.fc(FC.plcfBteChpx);
+    for (const sp of fib.ww6 ? [] : readFkpSpans(wd, table, plc.fc, plc.lcb, false, (g) => decodeCharSprms(g))) {
+      const lid = sp.props.lid ?? sp.props.lid80 ?? normal;
+      if (lid && lid !== 0x400) weight.set(lid, (weight.get(lid) ?? 0) + sp.fcEnd - sp.fcStart);
+    }
+    let lid = normal && normal !== 0x400 ? normal : undefined; // 0x400: no proofing, not a language
+    for (const [k, w] of weight) if (w > (lid ? weight.get(lid) ?? 0 : 0)) lid = k;
+    return lid;
   } catch {
     return undefined;
   }
@@ -1787,13 +2016,20 @@ function readParts(bytes: Uint8Array): DocParts {
   // The default style (istd 0 = Normal) IS the document default, so only carry a style's DELTA
   // from it: a plain Normal paragraph then adds no formatting, while e.g. a bold Title style does.
   const defaultChp = styleChps.get(0)?.chp ?? {};
-  const CHP_KEYS = ["b", "i", "u", "strike", "sizeHalf", "color", "font", "highlight", "caps", "smallCaps"] as const;
+  const CHP_KEYS = STYLE_CHP_KEYS;
   const deltaChp = (chp: CharProps): CharProps | undefined => {
     const d: CharProps = {};
     let has = false;
     for (const k of CHP_KEYS) if (chp[k] !== undefined && chp[k] !== defaultChp[k]) { (d as Record<string, unknown>)[k] = chp[k]; has = true; }
     return has ? d : undefined;
   };
+  // A run in a character style (Strong, Hyperlink...) takes the style's look under its own.
+  for (const sp of charSpans) {
+    const cs = sp.props.istd != null ? styleChps.get(sp.props.istd) : undefined;
+    const d = cs?.stk === 2 ? deltaChp(cs.chp) : undefined;
+    if (d) sp.props = { ...d, ...sp.props };
+  }
+  const normalWidow = styleChps.get(0)?.pap.widow;
   for (const sp of paraSpans) {
     if (sp.props.istd != null) {
       const hSti = headings.get(sp.props.istd);
@@ -1801,6 +2037,7 @@ function readParts(bytes: Uint8Array): DocParts {
       sp.props.headingLevel = hSti && Math.min(hSti, 6);
       const style = styleChps.get(sp.props.istd);
       if (style) {
+        if (sp.props.istd !== 0 && !hSti && style.stk === 1 && style.name) sp.props.styleName = style.name;
         sp.props.styleChp = deltaChp(style.chp);
         // Inherit list membership / page-break / spacing from the style when the paragraph is silent.
         if (sp.props.ilfo == null && style.pap.ilfo) { sp.props.ilfo = style.pap.ilfo; sp.props.listFromStyle = true; }
@@ -1811,10 +2048,15 @@ function readParts(bytes: Uint8Array): DocParts {
         if (sp.props.spaceBeforeTw == null) sp.props.spaceBeforeTw = style.pap.spaceBeforeTw;
         if (sp.props.spaceAfterTw == null) sp.props.spaceAfterTw = style.pap.spaceAfterTw;
         if (sp.props.frame == null) sp.props.frame = style.pap.frame;
-        if (sp.props.align == null) sp.props.align = style.pap.align;
+        if (sp.props.align == null) { sp.props.align = style.pap.align; sp.props.jcLogical = style.pap.jcLogical; }
+        for (const k of ["indentTwips", "firstLineTw", "rightTw", "line", "shd", "keep", "keepNext", "widow", "bidi"] as const) if (sp.props[k] == null) (sp.props as Record<string, unknown>)[k] = style.pap[k];
+        // the paragraph's tab changes apply over the style's stops
+        if (style.pap.tabAdd?.length) sp.props.tabAdd = [...style.pap.tabAdd.filter((t) => !sp.props.tabDel?.includes(t.pos) && !sp.props.tabAdd?.some((a) => a.pos === t.pos)), ...(sp.props.tabAdd ?? [])];
       }
     }
   }
+  // Widow control is shown only where it differs from the Normal style's.
+  for (const sp of paraSpans) if (sp.props.widow === normalWidow || (sp.props.widow && normalWidow == null)) sp.props.widow = undefined;
   const cpToFc = makeCpToFc(pieces);
   const imageAt = (offset: number) => extractImageHtml(dataStream, offset);
   // An embedded object's own equation (MTEF in its ObjectPool storage), as MathML.
@@ -1883,7 +2125,7 @@ function readParts(bytes: Uint8Array): DocParts {
   const commentIds: string[] = [];
   const comments = soft(() => parseComments(full, fib, table, atnStart, cpToFc, charSpans, cmtRefMap, commentIds), [], () => { cmtRefMap.clear(); commentIds.length = 0; });
   const cmtRanges = soft(() => parseCommentRanges(table, text, fib.fc(FC.plcfandRef), fib.fc(FC.plcfAtnBkf), fib.fc(FC.plcfAtnBkl), commentIds), { open: new Map(), close: new Map() });
-  const { header, footer, extra: hfExtra } = soft(() => parseHeaderFooter(full, fib, table, cpToFc, charSpans, imageAt, styleChpAt, (cp) => lookup(paraSpans, cpToFc(cp)), soft(() => parseFloats(wd, table, fib, 1, 624, oleProg), []), wd, ww6 ? ww6HddSlots(wd, fib.fc(FC.plcfHdd), fib.fc(FC.plcfSed)) : undefined), { header: "", footer: "", extra: undefined });
+  const { header, footer, extra: hfExtra, perSection } = soft(() => parseHeaderFooter(full, fib, table, cpToFc, charSpans, imageAt, styleChpAt, (cp) => lookup(paraSpans, cpToFc(cp)), soft(() => parseFloats(wd, table, fib, 1, 624, oleProg), []), wd, ww6 ? ww6HddSlots(wd, fib.fc(FC.plcfHdd), fib.fc(FC.plcfSed)) : undefined), { header: "", footer: "", extra: undefined });
   const textboxes = soft(() => parseTextboxes(full, fib, table, cpToFc, charSpans, imageAt, paraAtCp, subLabel), [] as string[]);
   // A floating object's EMBED field sits in the text box story of its shape (FTXBXS lid = spid).
   const objectStory = (spid: number): { k: number; id: number; instr: string } | null => {
@@ -1935,8 +2177,46 @@ function readParts(bytes: Uint8Array): DocParts {
     const g = geomAt(0);
     return frameHtml(bytes, inner, f, { colW: g ? g.widthPx - g.margin.left - g.margin.right : 624, z: 1 });
   };
+  // The named paragraph styles, for the picker, and the CSS each is shown with.
+  const paragraphStyles: { id: string; name: string }[] = [];
+  const styleDefs: NonNullable<DocParts["styleDefs"]> = [];
+  let styleCss = "";
+  for (const [istd, st] of styleChps) {
+    if (istd === 0 || st.stk !== 1 || !st.name || headings.has(istd) || paragraphStyles.some((x) => x.id === st.name)) continue;
+    const css = styleCssOf(deltaChp(st.chp), st.pap);
+    paragraphStyles.push({ id: st.name, name: st.name });
+    styleDefs.push({ id: st.name, kind: "paragraph", css });
+    const body = Object.entries(css).map(([k, v]) => `${k}:${v}`).join(";");
+    if (body) styleCss += `.docxedit-doc [data-rdoc-style="${st.name.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"]{${body}}\n`;
+  }
+  paragraphStyles.sort((a, b) => a.name.localeCompare(b.name));
+  // Sections whose header or footer differ from the last section's keep their own band, keyed
+  // on their boundary paragraph (which then ends the section even when the page is unchanged).
+  const sectionBands: Record<string, { html: string; path: string }> = {};
+  const secAttrs = new Map<number, string>();
+  if (perSection && sections.length > 1) {
+    const last = perSection[perSection.length - 1]!;
+    for (let k = 0; k < sections.length - 1 && k < perSection.length - 1; k++) {
+      const own = perSection[k]!;
+      let attr = "";
+      for (const [band, html, base] of [["header", own.header, last.header], ["footer", own.footer, last.footer]] as const) {
+        if (html === base) continue;
+        const key = `${band}@${k}`;
+        sectionBands[key] = { html: html || "<p><br></p>", path: key };
+        attr += ` data-rdoc-sec${band}key="${key}"`;
+      }
+      if (!attr) continue;
+      const cp = sections[k]!.endCp - 1;
+      secAttrs.set(cp, attr);
+      if (!sectionBreaks.has(cp)) sectionBreaks.set(cp, secGeomJson(sections[k]!.geom ?? page ?? { widthPx: 816, heightPx: 1056, margin: { top: 96, right: 96, bottom: 96, left: 96 } }));
+    }
+  }
   return {
-    body: buildHtml(text, cpToFc, charSpans, paraSpans, refMap, cmtRefMap, imageAt, rmAuthors, sectionBreaks, textboxes, { mathml: equationMathml, present: !!eqNative }, floats, docLists, bookmarks, cmtRanges, dataStream, shapes, oleMath, drawShape, editShape, placeFrame),
+    sectionBands: Object.keys(sectionBands).length ? sectionBands : undefined,
+    paragraphStyles: paragraphStyles.length ? paragraphStyles : undefined,
+    styleDefs: styleDefs.length ? styleDefs : undefined,
+    styleCss: styleCss || undefined,
+    body: buildHtml(text, cpToFc, charSpans, paraSpans, refMap, cmtRefMap, imageAt, rmAuthors, sectionBreaks, textboxes, { mathml: equationMathml, present: !!eqNative }, floats, docLists, bookmarks, cmtRanges, dataStream, shapes, oleMath, drawShape, editShape, placeFrame, secAttrs),
     page,
     notes: notes.length ? notes : undefined,
     comments: comments.length ? comments : undefined,
@@ -2005,20 +2285,67 @@ function isInfoField(k: string | null): k is InfoField {
   return (INFO_FIELDS as readonly string[]).includes(k ?? "");
 }
 
+// Underline kinds (sprmCKul) as a CSS decoration style; single, words and the rest stay solid.
+const KUL_CSS: Record<number, string> = { 3: "double", 4: "dotted", 7: "dashed", 9: "dashed", 10: "dashed", 11: "wavy", 20: "dotted", 23: "dashed", 25: "dashed", 26: "dashed", 27: "wavy", 39: "dashed", 43: "wavy", 55: "dashed" };
+const KUL_THICK = new Set([6, 20, 23, 25, 26, 27, 55]);
+// A run's look as a key: its CSS, its classes, and a sup/sub wrapper (see wrapRun).
 function runStyle(p: CharProps | undefined, isHeading = false): string {
   if (!p) return "";
   const s: string[] = [];
   if (p.b && !isHeading) s.push("font-weight:bold");
   if (p.i) s.push("font-style:italic");
-  const deco = [p.u ? "underline" : "", p.strike ? "line-through" : ""].filter(Boolean).join(" ");
+  const deco = [p.u ? "underline" : "", p.strike && !p.dstrike ? "line-through" : ""].filter(Boolean).join(" ");
   if (deco) s.push(`text-decoration:${deco}`);
+  if (p.u && p.kul && KUL_CSS[p.kul]) s.push(`text-decoration-style:${KUL_CSS[p.kul]}`);
+  if (p.u && KUL_THICK.has(p.kul ?? 0)) s.push("text-decoration-thickness:2px");
   if (p.sizeHalf && !isHeading) s.push(`font-size:${p.sizeHalf / 2}pt`);
   if (p.color && p.color !== "#000000") s.push(`color:${p.color}`);
   if (p.font) s.push(`font-family:${/\s/.test(p.font) ? `'${p.font}'` : p.font}`);
   if (p.highlight) s.push(`background-color:${p.highlight}`);
+  else if (p.shd) s.push(`background-color:${p.shd}`);
   if (p.caps) s.push("text-transform:uppercase");
   if (p.smallCaps) s.push("font-variant:small-caps");
-  return s.join(";");
+  if (p.dxaSpace) s.push(`letter-spacing:${p.dxaSpace / 20}pt`);
+  const cls = [p.dstrike ? "docx-dstrike" : "", p.vanish ? "docx-hidden" : ""].filter(Boolean).join(" ");
+  const tag = p.iss === 1 ? "sup" : p.iss === 2 ? "sub" : "";
+  return cls || tag ? `${s.join(";")}\u0000${cls}\u0000${tag}` : s.join(";");
+}
+
+// A run's text in its look: a styled span, inside <sup>/<sub> when raised or lowered.
+function wrapRun(key: string | null, body: string): string {
+  if (!key) return body;
+  const [css, cls, tag] = key.split("\u0000");
+  const inner = css || cls ? `<span${cls ? ` class="${cls}"` : ""}${css ? ` style="${css}"` : ""}>${body}</span>` : body;
+  return tag ? `<${tag}>${inner}</${tag}>` : inner;
+}
+
+const TAB_JC = ["left", "center", "right", "decimal", "bar"];
+const TAB_LEADER = [undefined, "dot", "hyphen", "underscore", "heavy", "middleDot"];
+// A paragraph's indents, line spacing, shading, tab stops, keep options and direction.
+function paraLook(pp: ParaProps | undefined): { css: string[]; attr: string } {
+  const css: string[] = [];
+  let attr = "";
+  if (!pp) return { css, attr };
+  if (pp.firstLineTw) css.push(`text-indent:${Math.round(pp.firstLineTw / 15)}px`);
+  if (pp.rightTw && pp.rightTw > 0) css.push(`margin-right:${Math.round(pp.rightTw / 15)}px`);
+  if (pp.line && pp.line.dya) {
+    if (pp.line.mult) { if (pp.line.dya !== 240) css.push(`line-height:${Math.round((pp.line.dya / 240) * 100) / 100}`); }
+    else {
+      css.push(`line-height:${Math.round(Math.abs(pp.line.dya) / 15 * 100) / 100}px`);
+      if (pp.line.dya > 0) attr += ' data-rdoc-linerule="atLeast"';
+    }
+  }
+  if (pp.shd) css.push(`background-color:${pp.shd}`);
+  const tabs = (pp.tabAdd ?? []).filter((t) => t.pos > 0).sort((a, b) => a.pos - b.pos);
+  if (tabs.length) {
+    const json = JSON.stringify(tabs.map((t) => ({ pos: Math.round(t.pos / 15), val: TAB_JC[t.jc] ?? "left", ...(TAB_LEADER[t.tlc] ? { leader: TAB_LEADER[t.tlc] } : {}) })));
+    attr += ` data-rdoc-tabstops="${json.replace(/"/g, "&quot;")}"`;
+  }
+  if (pp.keepNext) attr += " data-rdoc-keepnext";
+  if (pp.keep) attr += " data-rdoc-keeplines";
+  if (pp.widow === false) attr += ' data-doc-widow="0"'; // widow control is the usual default
+  if (pp.bidi) attr += ' dir="rtl"';
+  return { css, attr };
 }
 
 function buildHtml(
@@ -2044,6 +2371,7 @@ function buildHtml(
   drawShape: (raw: Uint8Array, cp: number) => string | null = (raw) => docShapeSvg(raw),
   editShape: (raw: Uint8Array, cp: number, o?: { text?: string; inline?: boolean; art?: string }) => string | null = () => null,
   placeFrame: (bytes: Uint8Array, inner: string) => string | null = () => null,
+  secAttrs: Map<number, string> = new Map(), // a section boundary's band keys, as attributes
 ): string {
   let inShapeResult = false; // in a SHAPE field's result: its 0x01 fallback picture shows the drawing
   let shapeBoxShown = false; // ...unless the drawing was a text box, kept as one
@@ -2114,6 +2442,7 @@ function buildHtml(
   let pendingEmbed = false; // inside an EMBED field wrapping an equation OLE object
   let swallowNextPara = false; // drop the para mark that terminates the last TOC entry
   let pendingSecBreak = ""; // SecGeom JSON to attach to the next paragraph (a section boundary)
+  let pendingSecAttr = ""; // ...and its own header / footer keys
   let curRev: { tag: "ins" | "del"; key: string } | null = null; // an open tracked-change wrapper
   const revAt = (cp: number): { tag: "ins" | "del"; key: string; open: string } | null => {
     const p = lookup(charSpans, cpToFc(cp));
@@ -2181,7 +2510,7 @@ function buildHtml(
   const flushRun = (): void => {
     if (!curText) return;
     const body = esc(curText).replace(/\n/g, "<br>");
-    runHtml += curStyle ? `<span style="${curStyle}">${body}</span>` : body;
+    runHtml += wrapRun(curStyle, body);
     curText = "";
   };
   const flushPara = (cp: number): void => {
@@ -2189,14 +2518,18 @@ function buildHtml(
     closeRev();
     const pp = lookup(paraSpans, cpToFc(cp));
     const styles: string[] = [];
-    const al = pp?.align;
-    if (al === 1) styles.push("text-align:center");
+    // sprmPJc names start / end: in a right-to-left paragraph that is right / left
+    const al = pp?.bidi && pp.jcLogical && (pp.align === 0 || pp.align === 2) ? (pp.align === 2 ? -1 : 0) : pp?.align;
+    if (al === -1) styles.push("text-align:left");
+    else if (al === 1) styles.push("text-align:center");
     else if (al === 2) styles.push("text-align:right");
     else if (al === 3) styles.push("text-align:justify");
     if (pp?.indentTwips && pp.indentTwips > 0) styles.push(`margin-left:${Math.round(pp.indentTwips / 15)}px`);
     if (pp?.spaceBeforeTw) styles.push(`margin-top:${Math.round(pp.spaceBeforeTw / 15)}px`);
     for (const [side, css] of Object.entries(pp?.borders ?? {})) if (css && css !== "none") styles.push(`border-${side}:${css}`);
     if (pp?.spaceAfterTw) styles.push(`margin-bottom:${Math.round(pp.spaceAfterTw / 15)}px`);
+    const more = paraLook(pp);
+    styles.push(...more.css);
     if (pp?.inTable) {
       // A list paragraph in a cell shows its marker inline and keeps its list for the writer.
       const cellLabel = pp.ilfo && pp.ilfo > 0 && !pp.ttp ? numberer?.next(pp.ilfo, pp.ilvl ?? 0) : null;
@@ -2280,12 +2613,15 @@ function buildHtml(
     // Word breaks once when the paragraph's text already opens on a manual break.
     const brkSpan = '<span class="docx-pagebreak" contenteditable="false" data-docx-pagebreak="manual"></span>';
     if (pp?.pageBreakBefore && !runHtml.replace(/^<span class="doc-numlabel"[^>]*>[^<]*<\/span>/, "").startsWith(brkSpan)) runHtml = brkSpan + runHtml;
-    const secAttr = pendingSecBreak ? ` data-rdoc-secbreak="${esc(pendingSecBreak).replace(/"/g, "&quot;")}"` : "";
+    const secAttr = pendingSecBreak ? ` data-rdoc-secbreak="${esc(pendingSecBreak).replace(/"/g, "&quot;")}"${pendingSecAttr}` : "";
     pendingSecBreak = "";
+    pendingSecAttr = "";
     const cls = paraHasFloat ? ' class="docx-float-anchor"' : "";
     paraHasFloat = false;
     const frameAttr = pp?.frame ? ` data-doc-frame="${bytesToBase64(Uint8Array.from(pp.frame))}"` : "";
-    const attr = cls + (styles.length ? ` style="${styles.join(";")}"` : "") + secAttr + listAttr + frameAttr;
+    if (list) { const k = styles.findIndex((x) => x.startsWith("text-indent")); if (k >= 0) styles.splice(k, 1); } // the list's marker hangs
+    const named = pp?.styleName ? ` data-rdoc-style="${esc(pp.styleName).replace(/"/g, "&quot;")}"` : "";
+    const attr = cls + (styles.length ? ` style="${styles.join(";")}"` : "") + named + more.attr + secAttr + listAttr + frameAttr;
     const tag = curHeading >= 1 && curHeading <= 6 ? `h${curHeading}` : "p";
     // A trailing line break needs a second <br>: a browser does not show the last one.
     blocks.push({ tag, attr, inner: runHtml.endsWith("<br>") ? runHtml + "<br>" : runHtml || "<br>", list });
@@ -2456,6 +2792,7 @@ function buildHtml(
       if (secGeom) {
         // A section break: it also ends the paragraph, which carries the section's geometry.
         pendingSecBreak = secGeom;
+        pendingSecAttr = secAttrs.get(cp) ?? "";
         flushPara(cp);
       } else {
         // A plain manual page break: an inline marker richdoc renders in the pageless view.
