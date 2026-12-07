@@ -74,6 +74,8 @@ export function setupImageLayout(deps: ImageLayoutDeps) {
 
   const bar = document.createElement("div");
   bar.className = "docxedit-imgbar";
+  bar.setAttribute("role", "toolbar");
+  bar.setAttribute("aria-label", t("pictureBar"));
   bar.hidden = true;
   const mkBtn = (svg: string, title: string, fn: () => void): HTMLButtonElement => {
     const b = document.createElement("button");
@@ -330,7 +332,7 @@ export function setupImageLayout(deps: ImageLayoutDeps) {
   // Reflect the image's current wrap/align on the buttons; hide alignment for behind/front.
   const sync = (): void => {
     const w = img?.getAttribute("data-rdoc-wrap") ?? "inline";
-    for (const [k, b] of Object.entries(wrapBtns)) b.classList.toggle("is-on", k === w);
+    for (const [k, b] of Object.entries(wrapBtns)) { b.classList.toggle("is-on", k === w); b.setAttribute("aria-pressed", String(k === w)); }
     // What this picture offers: an object or a linked picture has its own set.
     const ole = !!img?.hasAttribute("data-rdoc-ole"), linked = !!img?.hasAttribute("data-rdoc-link"), noData = !!img?.hasAttribute("data-rdoc-nodata");
     const fixed = !!img?.hasAttribute("data-rdoc-inline-only");
@@ -350,7 +352,7 @@ export function setupImageLayout(deps: ImageLayoutDeps) {
     sep.hidden = !aligned;
     for (const b of Object.values(alignBtns)) b.hidden = !aligned;
     const a = img?.getAttribute("data-rdoc-align") ?? "left";
-    for (const [k, b] of Object.entries(alignBtns)) b.classList.toggle("is-on", k === a);
+    for (const [k, b] of Object.entries(alignBtns)) { b.classList.toggle("is-on", k === a); b.setAttribute("aria-pressed", String(k === a)); }
   };
   // Position the bar just above the image (or below if there is no room), clamped to the view.
   const place = (): void => {
@@ -426,6 +428,27 @@ export function setupImageLayout(deps: ImageLayoutDeps) {
     reposition();
     mark();
   };
+  // Alt+F10 on a selected picture reaches the bar; arrows move along it; Escape goes back.
+  const onKey = (e: KeyboardEvent): void => {
+    if (e.key === "F10" && e.altKey && !e.ctrlKey && !e.metaKey && img && !bar.hidden) {
+      e.preventDefault();
+      bar.querySelector<HTMLButtonElement>("button:not([hidden])")?.focus();
+    }
+  };
+  wrap.addEventListener("keydown", onKey);
+  bar.addEventListener("keydown", (e) => {
+    const items = Array.from(bar.querySelectorAll<HTMLButtonElement>("button:not([hidden])"));
+    const i = items.indexOf(document.activeElement as HTMLButtonElement);
+    if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
+      e.preventDefault();
+      items[(i + (e.key === "ArrowRight" ? 1 : items.length - 1)) % items.length]?.focus();
+    } else if (e.key === "Escape" && img) {
+      e.preventDefault();
+      e.stopPropagation();
+      pops.close();
+      img.closest<HTMLElement>('[contenteditable="true"], .docxedit-doc, .docxedit-hf-clone, .docxedit-note')?.focus({ preventScroll: true });
+    }
+  });
   doc.addEventListener("pointerdown", onDown);
   doc.addEventListener("pointermove", onMove);
   doc.addEventListener("pointerup", onUp);
@@ -448,6 +471,7 @@ export function setupImageLayout(deps: ImageLayoutDeps) {
     place();
   };
   const teardown = (): void => {
+    wrap.removeEventListener("keydown", onKey);
     doc.removeEventListener("pointerdown", onDown);
     doc.removeEventListener("pointermove", onMove);
     doc.removeEventListener("pointerup", onUp);

@@ -198,6 +198,7 @@ const dict: Dict = {
   smallCaps: "Small caps",
   allCaps: "All caps",
   resetPictureSize: "Reset size",
+  pictureBar: "Picture (Alt+F10)",
   captionPrompt: "Caption text:",
   addCaption: "Add / edit caption",
   refFormatDirection: "Above / below",

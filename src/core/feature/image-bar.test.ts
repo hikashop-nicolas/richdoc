@@ -119,3 +119,38 @@ describe("image bar position", { timeout: 30000 }, () => {
     host.remove();
   });
 });
+
+describe("image bar from the keyboard", { timeout: 30000 }, () => {
+  it("selects a picture with Shift+arrow, reaches the bar with Alt+F10 and says what is on", async () => {
+    const f = FORMATS[0];
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    const ed = f.open(host, await withPicture(f, ' data-rdoc-wrap="square" data-rdoc-align="left"'));
+    const doc = host.querySelector<HTMLElement>(".docxedit-doc")!;
+    const img = doc.querySelector<HTMLImageElement>("img")!;
+    const text = img.previousSibling as Text;
+    doc.focus();
+    const r = document.createRange();
+    r.setStart(text, text.length);
+    r.collapse(true);
+    getSelection()!.removeAllRanges();
+    getSelection()!.addRange(r);
+    doc.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", shiftKey: true, bubbles: true }));
+    expect(img.classList.contains("sel")).toBe(true);
+    const bar = host.querySelector<HTMLElement>('.docxedit-imgbar[aria-label="Picture (Alt+F10)"]')!;
+    expect(bar.getAttribute("role")).toBe("toolbar");
+    expect(bar.hidden).toBe(false);
+    const square = bar.querySelector<HTMLButtonElement>('button[aria-label="Square"]') ?? Array.from(bar.querySelectorAll("button")).find((b) => b.classList.contains("is-on"))!;
+    expect(square.getAttribute("aria-pressed")).toBe("true");
+    doc.dispatchEvent(new KeyboardEvent("keydown", { key: "F10", altKey: true, bubbles: true }));
+    expect(bar.contains(document.activeElement)).toBe(true);
+    let back = false;
+    doc.focus = () => { back = true; }; // a div is not focusable in jsdom
+    (document.activeElement as HTMLElement).dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    expect(back).toBe(true);
+    doc.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    expect(img.classList.contains("sel")).toBe(false);
+    ed.destroy();
+    host.remove();
+  });
+});
