@@ -2319,7 +2319,12 @@ function writeDoc(bodyHtml: string, page?: PageGeometry, notes?: Note[], comment
   pushBoxes(1, hddParas);
   // With any other part present, one more paragraph mark closes the document ([MS-DOC] Document Parts).
   const docEndMark = paras.length > mainParas.length;
-  if (docEndMark) paras.push({ align: 0, runs: [], istd: 0 });
+  // It carries the last main paragraph's properties, as Word writes it: Word for the web
+  // formats that paragraph from this mark and drops its bullet otherwise.
+  const lastMain = mainParas[mainParas.length - 1];
+  if (docEndMark) paras.push(lastMain && !lastMain.table
+    ? { ...lastMain, runs: [], list: lastMain.list && { ...lastMain.list }, endChar: undefined, secBreak: undefined, secBands: undefined, noteBoundary: undefined, hddStory: undefined, boxStory: undefined }
+    : { align: 0, runs: [], istd: 0 });
   // Source lists keep their 1-based index; ours come after them: the shared bulleted and
   // numbered lists, then one per tree that has its own.
   const srcLfoCount = listSrc?.lists.lfos.length ?? 0;
