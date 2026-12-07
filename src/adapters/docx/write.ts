@@ -21,6 +21,7 @@ import { BOX_OFF, BOX_ON, EMPTY_TEXT, fieldOf, textOf } from "../../core/feature
 import { updateWorkbook } from "./chart-data";
 import { CHART_CT } from "./chart-spec";
 import { ensureTheme } from "./default-theme";
+import { BUILTIN_STYLES, builtinStyleXml } from "./builtin-styles";
 
 // ---------------------------------------------------------------------------
 // HTML -> .docx
@@ -1193,6 +1194,9 @@ function appendInline(ctx: DocxCtx, node: Node, parent: Element, f: Fmt, del = f
       const kind = el.getAttribute("data-fn-kind") === "endnote" ? "endnote" : "footnote";
       const run = ctx.doc.createElementNS(W, "w:r");
       const rPr = ctx.doc.createElementNS(W, "w:rPr");
+      const rs = ctx.doc.createElementNS(W, "w:rStyle"); // Word's reference style; defined on save if missing
+      rs.setAttributeNS(W, "w:val", kind === "endnote" ? "EndnoteReference" : "FootnoteReference");
+      rPr.appendChild(rs);
       const va = ctx.doc.createElementNS(W, "w:vertAlign");
       va.setAttributeNS(W, "w:val", "superscript");
       rPr.appendChild(va);
@@ -2189,6 +2193,35 @@ function addDocRel(files: Record<string, Uint8Array>, type: string, target: stri
   files[key] = strToU8(serializeXml(doc));
 }
 
+/** A note without its own number mark (one authored here) gets Word's: a w:footnoteRef /
+    w:endnoteRef run leading the first paragraph, which takes the note text style. */
+function addNoteMark(doc: Document, note: Element, kind: "footnote" | "endnote"): void {
+  const mark = kind === "endnote" ? "w:endnoteRef" : "w:footnoteRef";
+  if (note.getElementsByTagName(mark).length) return;
+  const p = Array.from(note.children).find((c) => c.tagName === "w:p");
+  if (!p) return;
+  const el = (tag: string, val?: string) => {
+    const e = doc.createElementNS(W, tag);
+    if (val) e.setAttributeNS(W, "w:val", val);
+    return e;
+  };
+  let pPr = Array.from(p.children).find((c) => c.tagName === "w:pPr");
+  if (!pPr) p.insertBefore((pPr = el("w:pPr")), p.firstChild);
+  if (!Array.from(pPr.children).some((c) => c.tagName === "w:pStyle")) pPr.insertBefore(el("w:pStyle", kind === "endnote" ? "EndnoteText" : "FootnoteText"), pPr.firstChild);
+  const run = el("w:r");
+  const rPr = el("w:rPr");
+  rPr.appendChild(el("w:rStyle", kind === "endnote" ? "EndnoteReference" : "FootnoteReference"));
+  run.append(rPr, el(mark));
+  p.insertBefore(run, pPr.nextSibling);
+  // Word puts a space between the mark and the text.
+  const sp = el("w:r");
+  const t = el("w:t");
+  t.setAttribute("xml:space", "preserve");
+  t.textContent = " ";
+  sp.appendChild(t);
+  p.insertBefore(sp, run.nextSibling);
+}
+
 function rebuildNotes(files: Record<string, Uint8Array>, part: "footnotes" | "endnotes", kind: "footnote" | "endnote", notes: Note[]): void {
   const key = `word/${part}.xml`;
   if (!files[key]) {
@@ -2218,6 +2251,7 @@ function rebuildNotes(files: Record<string, Uint8Array>, part: "footnotes" | "en
     for (const node of Array.from(htmlDoc.body.childNodes)) appendBlock(ctx, note, node);
     wrapContentControls(ctx, note);
     if (!note.firstChild) note.appendChild(doc.createElementNS(W, "w:p"));
+    addNoteMark(doc, note, kind);
     root.appendChild(note);
   }
   files[key] = strToU8(serializeXml(doc));
@@ -3193,11 +3227,128 @@ function applyDocDefaults(files: Record<string, Uint8Array>, want: DocDefaultsEd
   if (created) registerStylesPart(files);
 }
 
+const REL_SETTINGS = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/settings";
+const CT_SETTINGS = "application/vnd.openxmlformats-officedocument.wordprocessingml.settings+xml";
+
+/** Give a settings.xml this save minted Word's defaults (tab stop, compatibility mode), and list
+    the separator notes in footnotePr / endnotePr as Word does (ECMA-376 17.11.11, 17.11.4). */
+function ensureSettingsDefaults(files: Record<string, Uint8Array>, hadSettings: boolean): void {
+  const key = "word/settings.xml";
+  const seps = (part: string) => {
+    const xml = files[`word/${part}.xml`];
+    if (!xml) return [];
+    const doc = new DOMParser().parseFromString(strFromU8(xml), "application/xml");
+    return Array.from(doc.documentElement?.children ?? []).filter((n) => /^(separator|continuationSeparator|continuationNotice)$/.test(n.getAttribute("w:type") ?? "")).map((n) => n.getAttribute("w:id") ?? "").filter(Boolean);
+  };
+  const fn = seps("footnotes"), en = seps("endnotes");
+  if (hadSettings && !fn.length && !en.length) return;
+  if (!files[key]) {
+    files[key] = strToU8(`<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:settings xmlns:w="${W}"></w:settings>`);
+    ensureOverride(files, "/word/settings.xml", CT_SETTINGS);
+    addDocRel(files, REL_SETTINGS, "settings.xml");
+  }
+  const doc = new DOMParser().parseFromString(strFromU8(files[key]!), "application/xml");
+  const root = doc.documentElement;
+  if (!root) return;
+  const child = (parent: Element, tag: string) => Array.from(parent.children).find((c) => c.tagName === tag);
+  const add = (tag: string, val?: string) => {
+    if (child(root, tag)) return;
+    const e = doc.createElementNS(W, tag);
+    if (val) e.setAttributeNS(W, "w:val", val);
+    insertSetting(root, e);
+  };
+  if (!hadSettings) {
+    add("w:defaultTabStop", "720");
+    add("w:characterSpacingControl", "doNotCompress");
+    if (!child(root, "w:compat")) {
+      const compat = doc.createElementNS(W, "w:compat");
+      const cs = doc.createElementNS(W, "w:compatSetting");
+      cs.setAttributeNS(W, "w:name", "compatibilityMode");
+      cs.setAttributeNS(W, "w:uri", "http://schemas.microsoft.com/office/word");
+      cs.setAttributeNS(W, "w:val", "15");
+      compat.appendChild(cs);
+      insertSetting(root, compat);
+    }
+  }
+  for (const [tag, ref, ids] of [["w:footnotePr", "w:footnote", fn], ["w:endnotePr", "w:endnote", en]] as const) {
+    if (!ids.length) continue;
+    let pr = child(root, tag);
+    if (!pr) insertSetting(root, (pr = doc.createElementNS(W, tag)));
+    const have = new Set(Array.from(pr.children).filter((c) => c.tagName === ref).map((c) => c.getAttribute("w:id")));
+    for (const id of ids) {
+      if (have.has(id)) continue;
+      const e = doc.createElementNS(W, ref);
+      e.setAttributeNS(W, "w:id", id);
+      pr.appendChild(e); // CT_FtnDocProps: the separator refs come last
+    }
+  }
+  files[key] = strToU8(serializeXml(doc));
+}
+
+/** Define every style the saved parts use but styles.xml lacks (minting the part with Word's
+    base styles when absent): Word shows an undefined pStyle as plain Normal text. */
+function ensureStyleDefinitions(files: Record<string, Uint8Array>): void {
+  const used = new Map<string, "paragraph" | "character" | "table">();
+  const TYPE = { pStyle: "paragraph", rStyle: "character", tblStyle: "table" } as const;
+  for (const [path, bytes] of Object.entries(files)) {
+    if (!/^word\/(document|header\d*|footer\d*|footnotes|endnotes|comments)\.xml$/.test(path)) continue;
+    for (const m of strFromU8(bytes).matchAll(/<w:(pStyle|rStyle|tblStyle)\b[^>]*?\bw:val="([^"]+)"/g)) if (!used.has(m[2]!)) used.set(m[2]!, TYPE[m[1] as keyof typeof TYPE]);
+  }
+  const key = "word/styles.xml";
+  const created = !files[key];
+  if (!created && !used.size) return;
+  const doc = new DOMParser().parseFromString(created ? `<w:styles xmlns:w="${W}"></w:styles>` : strFromU8(files[key]!), "application/xml");
+  const root = doc.documentElement;
+  if (!root || root.tagName !== "w:styles") return;
+  const ids = new Set<string>(), names = new Set<string>();
+  let normalId = "";
+  for (const st of Array.from(root.children).filter((c) => c.tagName === "w:style")) {
+    const id = st.getAttribute("w:styleId") ?? "";
+    ids.add(id);
+    names.add((Array.from(st.children).find((c) => c.tagName === "w:name")?.getAttribute("w:val") ?? "").toLowerCase());
+    if (!normalId && (st.getAttribute("w:type") ?? "paragraph") === "paragraph" && /^(1|true|on)$/.test(st.getAttribute("w:default") ?? "")) normalId = id;
+  }
+  const want: { id: string; isDefault?: boolean }[] = [];
+  if (created) {
+    if (!Array.from(root.children).some((c) => c.tagName === "w:docDefaults")) root.insertBefore(new DOMParser().parseFromString(`<w:docDefaults xmlns:w="${W}"><w:rPrDefault><w:rPr/></w:rPrDefault><w:pPrDefault/></w:docDefaults>`, "application/xml").documentElement!, root.firstChild);
+    for (const id of ["Normal", "DefaultParagraphFont", "TableNormal", "NoList"]) want.push({ id, isDefault: true });
+    normalId = "Normal";
+  } else if (!normalId && ids.has("Normal")) normalId = "Normal";
+  if (!normalId && used.size) { want.push({ id: "Normal", isDefault: true }); normalId = "Normal"; }
+  // A built-in's basedOn (TOC Heading on Heading 1, Table Grid on Normal Table) is defined too.
+  const queue = [...used.keys()];
+  for (let i = 0; i < queue.length; i++) {
+    const id = queue[i]!;
+    if (ids.has(id) || want.some((w) => w.id === id)) continue;
+    want.push({ id });
+    const base = /<w:basedOn w:val="([^"]+)"/.exec(BUILTIN_STYLES[id]?.body ?? "")?.[1];
+    if (base && base !== "Normal") queue.push(base);
+    if (BUILTIN_STYLES[id]?.type === "character" && !ids.has("DefaultParagraphFont")) queue.push("DefaultParagraphFont");
+  }
+  for (const { id, isDefault } of want) {
+    if (ids.has(id)) continue;
+    const b = BUILTIN_STYLES[id];
+    // An unknown id gets a bare definition under its own name; a taken name is left alone.
+    const name = (b?.name ?? id).toLowerCase();
+    if (names.has(name)) continue;
+    const type = b?.type ?? used.get(id) ?? "paragraph";
+    const xml = builtinStyleXml(id, normalId, isDefault) ?? `<w:style w:type="${type}" w:customStyle="1" w:styleId="${escapeXmlAttr(id)}"><w:name w:val="${escapeXmlAttr(id)}"/>${type === "paragraph" && normalId ? `<w:basedOn w:val="${normalId}"/>` : ""}<w:qFormat/></w:style>`;
+    root.appendChild(doc.importNode(new DOMParser().parseFromString(xml.replace("<w:style ", `<w:style xmlns:w="${W}" `), "application/xml").documentElement!, true));
+    ids.add(id);
+    names.add(name);
+  }
+  if (!created && !want.length) return;
+  files[key] = strToU8(serializeXml(doc));
+  if (created) registerStylesPart(files);
+}
+const escapeXmlAttr = (s: string) => s.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;");
+
 // Rebuild the .docx part map from the edited HTML, editing only the parts that changed and
 // keeping every other entry byte-for-byte. The caller compresses the result (sync or on a
 // worker). Splitting this from the zip lets htmlToDocx and htmlToDocxAsync share it.
 function buildDocxFiles(html: string, original: Uint8Array, parts?: { path: string; html: string }[], opts?: DocxOpts): Record<string, Uint8Array> {
   const files = unzipSync(original);
+  const hadSettings = !!files["word/settings.xml"];
   rawBlocks = [];
   // Per-section header/footer HTML by key, so buildSectPr can mint a new part for an unlinked
   // section while rebuilding the body.
@@ -3231,6 +3382,8 @@ function buildDocxFiles(html: string, original: Uint8Array, parts?: { path: stri
     files["word/document.xml"] = strToU8(strFromU8(files["word/document.xml"]).replace(/<!--rdoc-raw:(\d+)-->/g, (m, i: string) => raws[Number(i)] ?? m));
   }
   rawBlocks = [];
+  ensureSettingsDefaults(files, hadSettings);
+  ensureStyleDefinitions(files);
   return files;
 }
 // Over-deep tables of the body being written, kept as text (see cutDeepTables).
