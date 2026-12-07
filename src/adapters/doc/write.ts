@@ -1367,7 +1367,7 @@ function buildPlfLfo(src: ListSource | undefined, ftc: (name: string) => number)
 
 // The Dop (document properties). An edited file keeps its own (note numbering, view, compat);
 // a new one gets Word's defaults: notes start at 1, endnotes numbered i, ii, iii.
-const DOP_LEN = 500; // Dop97, what this FIB's nFib expects
+const DOP_LEN = 610; // Dop2003 size, as LibreOffice writes with nFib 0x0101 (Word for the web wants it)
 function buildDop(src?: Uint8Array): Uint8Array {
   const d = new Uint8Array(DOP_LEN);
   if (src && src.length >= 84) { d.set(src.subarray(0, DOP_LEN)); return d; }
@@ -2892,15 +2892,16 @@ function patchFib(
   const rgLwOff = 34 + csw * 2 + 2;
   const cslw = dv.getUint16(34 + csw * 2, true);
   const blobOffset = rgLwOff + cslw * 4 + 2;
-  // FibRgFcLcb2002 (136 pairs) and its FibRgCswNew (nFibNew 0x0112), for fcAtrdExtra.
+  // FibRgFcLcb2002 (136 pairs, for fcAtrdExtra) declared by nFib 0x0101 with cswNew 0, as
+  // LibreOffice writes it: Word for the web refuses an nFib that does not match the pair count.
   const pairs = dv.getUint16(blobOffset - 2, true);
   if (pairs < 136) {
     const end = blobOffset + 136 * 8;
     wd.fill(0, blobOffset + pairs * 8, end + 6);
     dv.setUint16(blobOffset - 2, 136, true);
-    dv.setUint16(end, 2, true); // cswNew
-    dv.setUint16(end + 2, 0x0112, true); // nFibNew
   }
+  dv.setUint16(2, 0x0101, true); // nFib
+  dv.setUint16(blobOffset + 136 * 8, 0, true); // cswNew
   dv.setUint32(rgLwOff + 0, opts.cbMac, true); // cbMac (fibRgLw[0])
   dv.setInt32(rgLwOff + 12, opts.ccpText, true); // ccpText (fibRgLw[3])
   dv.setInt32(rgLwOff + 16, opts.ccpFtn ?? 0, true); // ccpFtn (fibRgLw[4])

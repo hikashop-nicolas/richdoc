@@ -187,6 +187,17 @@ describe("doc write -> read round trip", () => {
     expect(row).toMatch(/<p data-doc-ilfo="\d+" data-doc-ilvl="0"[^>]*><span class="doc-numlabel"[^>]*>1\. <\/span>a<\/p><p [^>]*><span [^>]*>2\. <\/span>b<\/p>/);
   });
 
+  it("declares its FIB the way Word for the web accepts: nFib 0x0101, 136 pairs, no cswNew", () => {
+    const w = readCfb(htmlToDoc("<p>x</p>")).get("WordDocument")!;
+    const dv = new DataView(w.buffer, w.byteOffset, w.byteLength);
+    const csw = dv.getUint16(32, true);
+    const cslw = dv.getUint16(34 + csw * 2, true);
+    const rg = 34 + csw * 2 + 2 + cslw * 4;
+    expect(dv.getUint16(2, true)).toBe(0x0101);
+    expect(dv.getUint16(rg, true)).toBe(136);
+    expect(dv.getUint16(rg + 2 + 136 * 8, true)).toBe(0); // cswNew
+  });
+
   it("writes a Dop, keeping the edited file's note numbering", () => {
     const dopOf = (b: Uint8Array) => {
       const s = readCfb(b);
@@ -195,7 +206,7 @@ describe("doc write -> read round trip", () => {
       return s.get(fib.tableStream)!.slice(fc, fc + lcb);
     };
     const fresh = dopOf(htmlToDoc("<p>x</p>"));
-    expect(fresh.length).toBe(500);
+    expect(fresh.length).toBe(610);
     expect(fresh[52]).toBe(0x04); // endnotes start at 1
     // An edited file whose footnotes are numbered with roman numerals keeps that setting.
     const s = readCfb(htmlToDoc("<p>x</p>"));
