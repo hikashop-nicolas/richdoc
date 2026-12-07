@@ -506,7 +506,21 @@ const isHeaderRow = (trPr: Element | undefined): boolean => {
   return !!h && !/^(0|false|off)$/.test(h.getAttribute("w:val") ?? "");
 };
 
+// Tables nested deeper than this stay as preserved, read-only blocks: a file of thousands of
+// nested tables would otherwise take minutes to lay out (and is no table anyone edits).
+const MAX_TABLE_DEPTH = 24;
+let tableDepth = 0;
 function tableHtml(tbl: Element, ctx: RenderCtx): string {
+  if (tableDepth >= MAX_TABLE_DEPTH) return `<div class="docx-pass-block" contenteditable="false"${passthroughAttr(tbl)}>${escapeHtml((tbl.textContent ?? "").slice(0, 2000))}</div>`;
+  tableDepth++;
+  try {
+    return tableHtmlAt(tbl, ctx);
+  } finally {
+    tableDepth--;
+  }
+}
+
+function tableHtmlAt(tbl: Element, ctx: RenderCtx): string {
   const tblPr = tbl.getElementsByTagName("w:tblPr")[0];
   const tblGrid = tbl.getElementsByTagName("w:tblGrid")[0];
   // The table style's borders under the table's own (w:tblBorders sides override per side).
