@@ -105,11 +105,45 @@ describe("doc embedded objects", () => {
     expect(raws(back)).toEqual(raws(body));
   });
 
-  it("writes an equation the user re-edited as its text, without the stale object", () => {
-    const body = docToParts(bytes).body.replace('<span class="docx-eq" data-rdoc-eq', '<span class="docx-eq" data-latex="y" data-rdoc-eq');
+  it("writes an equation the user re-edited as a new Equation Native stream and preview in the same object", () => {
+    const body = docToParts(bytes).body;
+    const id = /data-doc-ole="(\d+)"/.exec(body)![1];
+    const edited = body.replace(/<span class="docx-eq" data-rdoc-eq contenteditable="false">[\s\S]*?<\/math><\/span>/, '<span class="docx-eq" data-rdoc-eq data-latex="y_k" contenteditable="false"><math xmlns="http://www.w3.org/1998/Math/MathML"><msub><mi>y</mi><mi>k</mi></msub></math></span>');
+    const out = save(bytes, edited);
+    const before = readCfbStorage(bytes, ["ObjectPool", `_${id}`])!, after = readCfbStorage(out, ["ObjectPool", `_${id}`])!;
+    const stream = (st: typeof before, name: string) => (st.children.find((c) => c.name === name) as { data: Uint8Array }).data;
+    expect(stream(after, "\x01CompObj")).toEqual(stream(before, "\x01CompObj"));
+    expect(stream(after, "Equation Native")).not.toEqual(stream(before, "Equation Native"));
+    const back = docToParts(out).body;
+    expect(back).toContain(`data-doc-ole="${id}"`);
+    expect(back).toContain("<msub><mi>y</mi><mi>k</mi></msub>");
+    expect(back).not.toContain("x2+1");
+    // a new preview: an EMF blip in place of the stored one
+    expect(raws(back)[0]).not.toEqual(raws(body)[0]);
+    const pic = Uint8Array.from(atob(raws(back)[0]), (c) => c.charCodeAt(0));
+    expect(Array.from(pic).some((b, i) => b === 0x1a && pic[i + 1] === 0xf0)).toBe(true);
+  });
+
+  it("keeps an untouched equation's whole storage byte for byte", () => {
+    const body = docToParts(bytes).body;
+    const id = /data-doc-ole="(\d+)"/.exec(body)![1];
     const out = save(bytes, body);
-    expect(readCfbStorage(out, ["ObjectPool"])).toBeNull();
-    expect(docToParts(out).body).toContain("x2+1");
+    const a = readCfbStorage(bytes, ["ObjectPool", `_${id}`])!, b = readCfbStorage(out, ["ObjectPool", `_${id}`])!;
+    expect(b.children.map((c) => [c.name, Array.from((c as { data: Uint8Array }).data)])).toEqual(a.children.map((c) => [c.name, Array.from((c as { data: Uint8Array }).data)]));
+  });
+
+  it("writes a new equation as an Equation 3.0 object with an id of its own", () => {
+    const body = docToParts(bytes).body.replace("here.", 'here <span class="docx-eq" data-rdoc-eq data-latex="a" contenteditable="false"><math xmlns="http://www.w3.org/1998/Math/MathML"><mi>a</mi></math></span>.');
+    const out = save(bytes, body);
+    const kids = readCfbStorage(out, ["ObjectPool"])!.children;
+    expect(kids).toHaveLength(2);
+    expect(new Set(kids.map((k) => k.name)).size).toBe(2);
+    const fresh = kids.find((k) => !body.includes(`data-doc-ole="${k.name.slice(1)}"`)) as { clsid?: Uint8Array; children: { name: string }[] };
+    expect(fresh.clsid?.[0]).toBe(0x02);
+    expect(fresh.children.map((c) => c.name)).toContain("Equation Native");
+    const back = docToParts(out).body;
+    expect((back.match(/data-doc-ole-eq/g) ?? []).length).toBe(2);
+    expect(back).toContain("<mi>a</mi>");
   });
 });
 
