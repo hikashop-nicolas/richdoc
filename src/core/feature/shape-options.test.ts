@@ -96,6 +96,10 @@ describe("shape options", () => {
     const box = back.querySelector<HTMLElement>(".docx-shape-box")!;
     const body = box.querySelector<HTMLElement>(".docx-shape-body")!;
     expect(box.style.transform).toContain("rotate(30deg)");
+    // Word keeps a .doc shape's text upright: the editor turns the text back (--rdoc-rot, docxedit.css).
+    expect(m.shape.hasAttribute("data-doc-upright")).toBe(true);
+    expect(m.shape.querySelector<HTMLElement>(".docx-shape-box")!.style.getPropertyValue("--rdoc-rot")).toBe("30deg");
+    expect(box.style.getPropertyValue("--rdoc-rot")).toBe("30deg");
     expect(box.style.borderTopStyle || box.style.borderStyle).toBe("dotted");
     expect(box.style.backgroundColor).toMatch(/rgba\(.*0\.6\)/);
     expect(Math.round(parseFloat(body.style.paddingLeft))).toBe(19);
