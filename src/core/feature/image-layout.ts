@@ -26,7 +26,7 @@ export interface ImageLayoutDeps {
   replace?: (img: HTMLImageElement) => void; // pick another picture for this one
   resetSize?: (img: HTMLImageElement) => void; // back to the picture's own size
   setSize?: (img: HTMLImageElement, w: number, h: number) => void; // a size typed in the size panel
-  editChart?: (img: HTMLImageElement) => void; // open the chart dialog for a chart picture
+  editChart?: (chart: HTMLElement) => void; // open the chart dialog for a chart (odt img, docx span)
 }
 
 export const WRAP_ICONS: Record<"inline" | "square" | "tight" | "topbottom" | "behind" | "front", string> = {
@@ -316,7 +316,9 @@ export function setupImageLayout(deps: ImageLayoutDeps) {
   };
   wIn.addEventListener("change", () => typed("w"));
   hIn.addEventListener("change", () => typed("h"));
-  const chartBtn = editChart ? mkBtn(BAR_ICONS.chart, t("editChart"), () => { if (img) editChart(img); }) : null;
+  // A docx chart is span.docx-chart around its picture; an odt chart is the img itself.
+  const chartOf = (el: HTMLImageElement | null): HTMLElement | null => (el?.closest(".docx-chart") as HTMLElement | null) ?? null;
+  const chartBtn = editChart ? mkBtn(BAR_ICONS.chart, t("editChart"), () => { const c = chartOf(img); if (c) editChart(c); }) : null;
   if (chartBtn) bar.append(chartBtn);
   bar.append(embedBtn, relinkBtn, sizeBtn);
   if (replaceBtn) bar.append(replaceBtn);
@@ -334,11 +336,12 @@ export function setupImageLayout(deps: ImageLayoutDeps) {
     const fixed = !!img?.hasAttribute("data-rdoc-inline-only");
     for (const b of Object.values(wrapBtns)) b.hidden = fixed;
     sep2.hidden = fixed;
+    const chart = !!chartOf(img);
     altBtn.hidden = ole;
-    if (replaceBtn) replaceBtn.hidden = ole;
-    if (resetBtn) resetBtn.hidden = ole || noData;
+    if (replaceBtn) replaceBtn.hidden = ole || chart;
+    if (resetBtn) resetBtn.hidden = ole || noData || chart;
     sizeBtn.hidden = !ole || !setSize;
-    if (chartBtn) chartBtn.hidden = !img?.classList.contains("docx-chart");
+    if (chartBtn) chartBtn.hidden = !chart;
     embedBtn.hidden = !linked || noData;
     relinkBtn.hidden = !linked;
     relinkBtn.title = linked ? `${t("relinkPicture")}: ${img!.getAttribute("data-rdoc-link")}` : t("relinkPicture");
