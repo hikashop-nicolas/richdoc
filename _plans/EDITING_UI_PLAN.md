@@ -114,7 +114,7 @@ Legend: C create, S select, T edit text/content, P change properties, M move/res
 | G16 | OLE objects | RO everywhere | Delete; resize; replace with picture | Select + Delete + Size popover; no content editing (needs the source app) | S-M (by design RO) | all |
 | G17 | Linked pictures | label only | See target, embed, relink | Image bar extra "Link: path, Embed, Change" | M | .doc (docx linked images similar) |
 | G18 | Small UX debts | `prompt()` for bookmark, furigana, list start | Native prompts look broken on mobile | Replace with the existing dialog component | S | all |
-| G19 | Charts | docx dialog | odt charts RO | Port ChartHooks to odt | L | .odt |
+| G19 | Charts | docx dialog | done: odt charts editable + Insert > Chart; Edit chart on the picture bar | Port ChartHooks to odt | L | .odt |
 
 ---
 
