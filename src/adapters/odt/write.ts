@@ -5,7 +5,7 @@ import { parseCrop, parsePictureBorder, uncroppedUrl } from "../../core/picture-
 import { clipCrop, cropClip } from "./crop";
 import { tocEdited, tocOptions } from "../../core/toc";
 import { fieldOf, textOf, type FieldInfo } from "../../core/feature/form-fields";
-import { ARROW_MARKER, applyGeometry, editOf, editedGraphicStyle, editedTextStyle, hasLook, type OdtShapeEdit } from "./shape-edit";
+import { ARROW_MARKER, DASHES, applyGeometry, editOf, editedGraphicStyle, editedTextStyle, hasLook, type OdtShapeEdit } from "./shape-edit";
 import { isShapeTag } from "./shapes";
 import { strFromU8, strToU8, unzipSync, zipSync, type AsyncZippable } from "fflate";
 import { zipAsync } from "../../core/zip";
@@ -804,16 +804,26 @@ let textBoxSeq = 0;
 // without it as a drawing, dropping its border and fill).
 const FRAME_STYLE = "Frame";
 
+/** The opacity of an rgba() colour (1 for any other). */
+const alphaOfCss = (c: string): number => { const m = /rgba\([^)]*,\s*([\d.]+)\s*\)/.exec(c); return m ? Number(m[1]) : 1; };
+/** Where a text box's text sits down its box. */
+const valignOf = (body: HTMLElement | null): "top" | "middle" | "bottom" => (body?.style.justifyContent === "center" ? "middle" : body?.style.justifyContent === "flex-end" ? "bottom" : "top");
+
 /** A text box's look as graphic properties: its box's outline and fill, its body's insets. */
 function textBoxLook(box: HTMLElement, body: HTMLElement | null): Record<string, string> {
   const out: Record<string, string> = {};
   const bw = parseFloat(box.style.borderTopWidth || "0");
   const lined = !!box.style.borderTopStyle && box.style.borderTopStyle !== "none" && bw > 0;
-  out["fo:border"] = lined ? `${Math.round(bw * 0.75 * 100) / 100}pt solid #${(toHex6(box.style.borderTopColor) ?? "000000").toLowerCase()}` : "none";
+  const dash = /^(dashed|dotted)$/.test(box.style.borderTopStyle) ? box.style.borderTopStyle : "solid";
+  out["fo:border"] = lined ? `${Math.round(bw * 0.75 * 100) / 100}pt ${dash} #${(toHex6(box.style.borderTopColor) ?? "000000").toLowerCase()}` : "none";
   const bg = toHex6(box.style.backgroundColor);
   out["fo:background-color"] = bg ? `#${bg.toLowerCase()}` : "transparent";
   out["draw:fill"] = bg ? "solid" : "none";
   if (bg) out["draw:fill-color"] = `#${bg.toLowerCase()}`;
+  const a = alphaOfCss(box.style.backgroundColor);
+  if (bg && a < 1) out["draw:opacity"] = `${Math.round(a * 100)}%`;
+  const v = valignOf(body);
+  if (v !== "top") out["draw:textarea-vertical-align"] = v;
   if (body) {
     for (const side of ["top", "right", "bottom", "left"] as const) {
       const v = parseFloat(body.style.getPropertyValue(`padding-${side}`));
@@ -887,7 +897,7 @@ function buildTextBoxFrame(el: HTMLElement, ctx: OdfCtx): Element | null {
 }
 
 /** What the reader saw of a text box (data-odt-base), to tell what the user changed. */
-interface TextBoxBase { w: number; h: number; border: string; bg: string; pad: string; wrap: string; align: string; hrel?: string; vrel?: string }
+interface TextBoxBase { w: number; h: number; border: string; bg: string; pad: string; wrap: string; align: string; hrel?: string; vrel?: string; alpha?: number; valign?: string }
 function readBase(el: HTMLElement): TextBoxBase | null {
   try {
     const b = JSON.parse(el.getAttribute("data-odt-base") ?? "null") as TextBoxBase | null;
@@ -935,6 +945,8 @@ function editReadTextBox(el: HTMLElement, frame: Element, tb: Element, box: HTML
       patch["draw:fill-color"] = look["draw:fill-color"] ?? null;
       dropImage = true; // a colour picked replaces a picture fill
     }
+    if (Math.abs(alphaOfCss(bs.backgroundColor) - (base.alpha ?? 1)) > 0.004) patch["draw:opacity"] = look["draw:opacity"] ?? null;
+    if (valignOf(body) !== (base.valign || "top")) patch["draw:textarea-vertical-align"] = valignOf(body);
     if (body && ["top", "right", "bottom", "left"].some((k) => Math.round(parseFloat(body.style.getPropertyValue(`padding-${k}`)) || 0) !== Math.round(parseFloat(was.getPropertyValue(`padding-${k}`)) || 0))) {
       patch["fo:padding"] = null;
       for (const k of ["top", "right", "bottom", "left"]) patch[`fo:padding-${k}`] = look[`fo:padding-${k}`] ?? "0cm";
@@ -2427,6 +2439,7 @@ function buildOdtFiles(html: string, original: Uint8Array, opts?: OdtOpts): Reco
   for (const old of Array.from(body.children)) if (old.tagName === "office:forms") old.remove();
   if (ctx.forms) body.insertBefore(ctx.forms, body.firstChild);
   ensureArrowMarker(files, ctx.auto); // new lines' arrowheads -> styles.xml
+  ensureDashes(files, ctx.auto); // the shape options' dashes -> styles.xml
   ensureFrameStyle(files, ctx.auto); // new text boxes' parent style -> styles.xml
   addManifestEntries(files, ctx.pics); // register any images embedded above
   addObjectManifestEntries(files, ctx.objs); // register any formula objects embedded above
@@ -2498,6 +2511,26 @@ function ensureArrowMarker(files: Record<string, Uint8Array>, auto: Element): vo
   m.setAttributeNS(NS.svg, "svg:viewBox", ARROW_MARKER.vb);
   m.setAttributeNS(NS.svg, "svg:d", ARROW_MARKER.d);
   styles.insertBefore(m, styles.firstChild);
+  files["styles.xml"] = strToU8(serializeXml(doc));
+}
+
+/** The dash styles the shape options set (draw:stroke-dash), defined in styles.xml when used. */
+function ensureDashes(files: Record<string, Uint8Array>, auto: Element): void {
+  const used = new Set(Array.from(auto.getElementsByTagName("style:graphic-properties")).map((p) => p.getAttribute("draw:stroke-dash")));
+  const want = Object.values(DASHES).filter((d) => used.has(d.name));
+  if (!want.length || !files["styles.xml"]) return;
+  const doc = new DOMParser().parseFromString(strFromU8(files["styles.xml"]), "application/xml");
+  const styles = doc.getElementsByTagName("office:styles")[0];
+  if (!styles) return;
+  if (!doc.documentElement.hasAttribute("xmlns:draw")) doc.documentElement.setAttributeNS("http://www.w3.org/2000/xmlns/", "xmlns:draw", NS.draw);
+  const have = new Set(Array.from(doc.getElementsByTagName("draw:stroke-dash")).map((d) => d.getAttribute("draw:name")));
+  for (const d of want) {
+    if (have.has(d.name)) continue;
+    const el = doc.createElementNS(NS.draw, "draw:stroke-dash");
+    el.setAttributeNS(NS.draw, "draw:name", d.name);
+    for (const [k, v] of Object.entries(d.attrs)) el.setAttributeNS(NS.draw, k, v);
+    styles.insertBefore(el, styles.firstChild);
+  }
   files["styles.xml"] = strToU8(serializeXml(doc));
 }
 

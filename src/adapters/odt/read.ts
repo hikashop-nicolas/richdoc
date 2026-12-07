@@ -459,9 +459,13 @@ function textBoxHtml(frame: Element, ctx: RCtx, level: "inline" | "block" = "inl
   const css = [`width:${Math.round(w)}px`, `height:${Math.round(h)}px`];
   const border = parseOdtBorder(gs?.border);
   css.push(border ? `border:${border}` : "border:none");
-  if (gs?.bg && gs.bg !== "transparent") css.push(`background-color:${gs.bg}`);
+  // A fill with draw:opacity below 100% shows through.
+  const op = gs?.opacity && /%$/.test(gs.opacity) ? Math.max(0, Math.min(100, parseFloat(gs.opacity))) / 100 : 1;
+  const bgHex = gs?.bg && /^#[0-9a-f]{6}$/i.test(gs.bg) ? gs.bg : undefined;
+  if (gs?.bg && gs.bg !== "transparent") css.push(`background-color:${bgHex && op < 1 ? `rgba(${[1, 3, 5].map((i) => parseInt(bgHex.slice(i, i + 2), 16)).join(", ")}, ${op})` : gs.bg}`);
   const p0 = lenToPx(gs?.padding) ?? 0;
   const pad = [0, 1, 2, 3].map((i) => `${Math.round(lenToPx(gs?.pads?.[i]) ?? p0)}px`).join(" ");
+  const jc = gs?.valign === "middle" ? ";justify-content:center" : gs?.valign === "bottom" ? ";justify-content:flex-end" : "";
   // Real blocks in a block box; spans that keep the surrounding paragraph whole otherwise.
   const saved = ctx.hoist;
   ctx.hoist = undefined;
@@ -487,12 +491,12 @@ function textBoxHtml(frame: Element, ctx: RCtx, level: "inline" | "block" = "inl
   }
   if (page) attrs += ` data-shape-page="${Number(frame.getAttribute("text:anchor-page-number")) || 1}"`;
   // What was read, so the writer rewrites only what the user then changed.
-  const base = { w: Math.round(w), h: Math.round(h), border: border ?? "none", bg: gs?.bg && gs.bg !== "transparent" ? gs.bg : "", pad, wrap, align: lay?.align ?? "left", hrel: gs?.hrel, vrel: gs?.vrel };
+  const base = { w: Math.round(w), h: Math.round(h), border: border ?? "none", bg: gs?.bg && gs.bg !== "transparent" ? gs.bg : "", pad, wrap, align: lay?.align ?? "left", hrel: gs?.hrel, vrel: gs?.vrel, alpha: op, valign: gs?.valign ?? "" };
   attrs += ` data-odt-base="${escapeAttr(JSON.stringify(base))}"`;
   if (block) {
-    return `<div class="docx-shape" contenteditable="false" data-odt-textbox data-odt-block${passthroughAttr(frame)}${attrs}><div class="docx-shape-box" style="${css.join(";")}"><div class="docx-shape-body" contenteditable="true" style="padding:${pad}">${body}</div></div></div>`;
+    return `<div class="docx-shape" contenteditable="false" data-odt-textbox data-odt-block${passthroughAttr(frame)}${attrs}><div class="docx-shape-box" style="${css.join(";")}"><div class="docx-shape-body" contenteditable="true" style="padding:${pad}${jc}">${body}</div></div></div>`;
   }
-  return `<span class="docx-shape" contenteditable="false" data-odt-textbox${passthroughAttr(frame)}${attrs}><span class="docx-shape-box" style="${css.join(";")}"><span class="docx-shape-body" contenteditable="true" style="padding:${pad}">${body}</span></span></span>`;
+  return `<span class="docx-shape" contenteditable="false" data-odt-textbox${passthroughAttr(frame)}${attrs}><span class="docx-shape-box" style="${css.join(";")}"><span class="docx-shape-body" contenteditable="true" style="padding:${pad}${jc}">${body}</span></span></span>`;
 }
 
 /** A draw:frame holding a draw:object that resolves to an embedded formula -> an equation span

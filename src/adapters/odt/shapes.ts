@@ -13,6 +13,8 @@ type LenToPx = (v: string | null | undefined) => number | undefined;
 /** How a shape is drawn: the graphic properties that matter, resolved through parent styles. */
 export interface Look {
   stroke: "none" | "solid" | "dash";
+  /** A dash made of dots only. */
+  dotted?: boolean;
   strokeColor: string;
   strokeWidth: number; // px; 0 = hairline
   strokeOpacity: number;
@@ -62,8 +64,16 @@ export function collectShapeStyles(docs: (Document | undefined)[], lenToPx: LenT
   const raw = new Map<string, Element>();
   let defaults: Element | undefined;
   const markers = new Map<string, Marker>();
+  // Dash styles made of dots only (one kind of dot, no longer than 100% or 0.05 cm).
+  const dotty = new Map<string, boolean>();
   for (const doc of docs) {
     if (!doc) continue;
+    for (const d of Array.from(doc.getElementsByTagName("draw:stroke-dash"))) {
+      const len = d.getAttribute("draw:dots1-length") ?? "";
+      const short = !len || (/%$/.test(len) ? parseFloat(len) <= 100 : (lenToPx(len) ?? 0) <= 2);
+      const dots = !(Number(d.getAttribute("draw:dots2")) > 0) && short;
+      for (const key of [d.getAttribute("draw:name"), d.getAttribute("draw:display-name")]) if (key && !dotty.has(key)) dotty.set(key, dots);
+    }
     for (const st of Array.from(doc.getElementsByTagName("style:style"))) {
       if (st.getAttribute("style:family") !== "graphic") continue;
       const name = st.getAttribute("style:name");
@@ -87,6 +97,7 @@ export function collectShapeStyles(docs: (Document | undefined)[], lenToPx: LenT
     const a = (n: string) => gp.getAttribute(n);
     const stroke = a("draw:stroke");
     if (stroke === "none" || stroke === "solid" || stroke === "dash") look.stroke = stroke;
+    if (gp.hasAttribute("draw:stroke-dash")) look.dotted = !!dotty.get(a("draw:stroke-dash")!);
     if (a("svg:stroke-color")) look.strokeColor = a("svg:stroke-color")!;
     const sw = lenToPx(a("svg:stroke-width"));
     if (sw !== undefined) look.strokeWidth = sw;
@@ -252,7 +263,7 @@ function arrowhead(marker: Marker, from: Pt, tip: Pt, width: number, color: stri
 function strokeAttrs(look: Look): string {
   if (look.stroke === "none") return ` stroke="none"`;
   const w = look.strokeWidth || 1;
-  const dash = look.stroke === "dash" ? ` stroke-dasharray="${fmt(w * 4)},${fmt(w * 3)}"` : "";
+  const dash = look.stroke !== "dash" ? "" : look.dotted ? ` stroke-dasharray="${fmt(w)},${fmt(w * 2)}"` : ` stroke-dasharray="${fmt(w * 4)},${fmt(w * 3)}"`;
   const op = look.strokeOpacity < 1 ? ` stroke-opacity="${fmt(look.strokeOpacity)}"` : "";
   return ` stroke="${escapeAttr(look.strokeColor)}" stroke-width="${fmt(w)}" stroke-linecap="round" stroke-linejoin="round"${dash}${op}`;
 }
@@ -335,7 +346,7 @@ function modelAttrs(el: Element, look: Look, ctx: ShapeCtx): string {
   const z = el.getAttribute("draw:z-index");
   const zAttr = z && /^\d+$/.test(z) ? ` data-shape-z="${z}"` : "";
   const hex = (c: string) => (/^#[0-9a-f]{6}$/i.test(c) ? c.toLowerCase() : "#000000");
-  const paint = (lk: Look) => ` data-shape-fill="${lk.fill ? hex(lk.fillColor) : "none"}" data-shape-line="${lk.stroke === "none" ? "none" : hex(lk.strokeColor)}" data-shape-linew="${fmt(lk.stroke === "none" ? 0 : lk.strokeWidth || 1)}"`;
+  const paint = (lk: Look) => ` data-shape-fill="${lk.fill ? hex(lk.fillColor) : "none"}" data-shape-line="${lk.stroke === "none" ? "none" : hex(lk.strokeColor)}" data-shape-linew="${fmt(lk.stroke === "none" ? 0 : lk.strokeWidth || 1)}"${lk.stroke === "dash" ? ` data-shape-dash="${lk.dotted ? "dotted" : "dashed"}"` : ""}${lk.opacity < 1 ? ` data-shape-opacity="${fmt(lk.opacity)}"` : ""}`;
   const ext = shapeExtent(el, ctx.lenToPx);
   if (!ext) {
     // A group shows its first filled member's look; an edit applies to every member.

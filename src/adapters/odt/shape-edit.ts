@@ -26,6 +26,53 @@ export interface OdtShapeEdit {
   memberMods?: Record<number, number[]>;
   /** A custom shape given another type: the Word preset its geometry is now drawn from. */
   prst?: string;
+  /** Turned clockwise by this many degrees about its centre; its outline's dashes; its opacity. */
+  rot?: number;
+  dash?: "solid" | "dashed" | "dotted";
+  alpha?: number;
+}
+
+/** The dash styles the shape options write, defined in styles.xml when used. */
+export const DASHES = {
+  dashed: { name: "rdoc_dash", attrs: { "draw:style": "rect", "draw:dots1": "1", "draw:dots1-length": "400%", "draw:distance": "300%" } },
+  dotted: { name: "rdoc_dot", attrs: { "draw:style": "rect", "draw:dots1": "1", "draw:dots1-length": "100%", "draw:distance": "200%" } },
+} as const;
+
+/** A box drawing's rotation in degrees clockwise (from its draw:transform), 0 when it has none. */
+export function rotationOf(el: Element): number {
+  const m = /rotate\s*\(\s*(-?[\d.e+-]+)\s*\)/.exec(el.getAttribute("draw:transform") ?? "");
+  const d = m ? (-Number(m[1]) * 180) / Math.PI : 0;
+  return Number.isFinite(d) ? Math.round((((d % 360) + 360) % 360) * 100) / 100 : 0;
+}
+
+/** Whether a drawing is a box that turns about its centre (not a line nor a group). */
+export const turnable = (el: Element): boolean => el.tagName !== "draw:g" && !el.hasAttribute("svg:x1") && el.hasAttribute("svg:width") && el.hasAttribute("svg:height") && !/skew|scale|matrix/.test(el.getAttribute("draw:transform") ?? "");
+
+/** Turn a box drawing to `deg` clockwise about its centre: draw:transform, or svg:x / svg:y at 0. */
+/** A box drawing's unturned corner (px): from the turn and offset it has, else svg:x / svg:y. */
+export function boxCorner(el: Element): { x: number; y: number } {
+  const w = lenPx(el.getAttribute("svg:width")), h = lenPx(el.getAttribute("svg:height"));
+  const tm = /rotate\s*\(\s*(-?[\d.e+-]+)\s*\)\s*translate\s*\(\s*([^\s,)]+)[\s,]+([^\s,)]+)\s*\)/.exec(el.getAttribute("draw:transform") ?? "");
+  if (!tm) return { x: lenPx(el.getAttribute("svg:x")), y: lenPx(el.getAttribute("svg:y")) };
+  const a = -Number(tm[1]), c = Math.cos(a), sn = Math.sin(a);
+  return { x: lenPx(tm[2]!) + (w / 2) * c - (h / 2) * sn - w / 2, y: lenPx(tm[3]!) + (w / 2) * sn + (h / 2) * c - h / 2 };
+}
+
+function setRotation(el: Element, deg: number): void {
+  const w = lenPx(el.getAttribute("svg:width")), h = lenPx(el.getAttribute("svg:height"));
+  const { x, y } = boxCorner(el);
+  const d = ((deg % 360) + 360) % 360;
+  if (!d) {
+    el.removeAttributeNS(DRAW, "transform");
+    setLen(el, "svg:x", x);
+    setLen(el, "svg:y", y);
+    return;
+  }
+  const r = (d * Math.PI) / 180, c = Math.cos(r), sn = Math.sin(r);
+  const tx = x + w / 2 - ((w / 2) * c - (h / 2) * sn), ty = y + h / 2 - ((w / 2) * sn + (h / 2) * c);
+  el.removeAttribute("svg:x");
+  el.removeAttribute("svg:y");
+  el.setAttributeNS(DRAW, "draw:transform", `rotate (${Math.round(-r * 1e9) / 1e9}) translate (${cm(tx)} ${cm(ty)})`);
 }
 
 export function editOf(shape: HTMLElement): OdtShapeEdit {
@@ -151,6 +198,7 @@ function setPreset(el: Element, prst: string): void {
 export function applyGeometry(el: Element, e: OdtShapeEdit): void {
   if (e.prst && el.tagName === "draw:custom-shape") setPreset(el, e.prst);
   if (e.w !== undefined || e.h !== undefined) resize(el, e.w, e.h);
+  if (e.rot !== undefined && turnable(el)) setRotation(el, e.rot);
   if (e.wrap === "inline") {
     // In line: anchored as a character, its place is the text's. A line or a group keeps its own
     // coordinates, from 0,0.
@@ -182,7 +230,7 @@ export function applyGeometry(el: Element, e: OdtShapeEdit): void {
 }
 
 /** Whether an edit changes the graphic style: its look or how it wraps. */
-export const hasLook = (e: OdtShapeEdit) => "fill" in e || "line" in e || "lineW" in e || !!e.ends || (!!e.wrap && e.wrap !== "inline");
+export const hasLook = (e: OdtShapeEdit) => "fill" in e || "line" in e || "lineW" in e || !!e.ends || !!e.dash || e.alpha !== undefined || (!!e.wrap && e.wrap !== "inline");
 
 const WRAP_VALUE = { square: "parallel", tight: "dynamic", topbottom: "none", behind: "run-through", front: "run-through" } as const;
 
@@ -233,6 +281,14 @@ export function applyGraphicProps(props: Element, e: OdtShapeEdit): void {
       props.setAttributeNS(SVG, "svg:stroke-color", e.line);
       props.setAttributeNS(SVG, "svg:stroke-width", cm(e.lineW));
     }
+  }
+  if (e.dash && props.getAttribute("draw:stroke") !== "none") {
+    if (e.dash === "solid") { props.setAttributeNS(DRAW, "draw:stroke", "solid"); props.removeAttributeNS(DRAW, "stroke-dash"); }
+    else { props.setAttributeNS(DRAW, "draw:stroke", "dash"); props.setAttributeNS(DRAW, "draw:stroke-dash", DASHES[e.dash].name); }
+  }
+  if (e.alpha !== undefined) {
+    if (e.alpha < 1) props.setAttributeNS(DRAW, "draw:opacity", `${Math.round(e.alpha * 100)}%`);
+    else props.removeAttributeNS(DRAW, "opacity");
   }
 }
 

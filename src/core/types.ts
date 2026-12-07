@@ -310,6 +310,13 @@ export interface ChartHooks {
 /** A shape's look as the shape bar edits it: colours #rrggbb (null for none), sizes in px. */
 export interface ShapeLook { fill: string | null; line: string | null; lineW: number; w: number; h: number }
 
+/** The parts of the Shape options panel: rotation, dashes, fill transparency, text insets and
+ *  anchor, typed position. */
+export type ShapeOption = "rot" | "dash" | "alpha" | "text" | "pos";
+
+/** A model shape's options as the panel shows them: degrees clockwise, opacity 0 to 1, px. */
+export interface ShapeOpts { rot: number; dash: "solid" | "dashed" | "dotted"; alpha: number; lined: boolean; filled: boolean; x?: number; y?: number }
+
 /** Shapes whose look the adapter keeps itself instead of as the box's CSS (odt drawings). */
 export interface ShapeModel {
   /** What a shape element matches, e.g. ".odt-shape". */
@@ -327,6 +334,12 @@ export interface ShapeModel {
   setWrap(shape: HTMLElement, wrap: ShapeWrap, align: "left" | "center" | "right"): void;
   /** The wrap modes it can take (lines and groups cannot go in line in odt). */
   wraps(shape: HTMLElement): ShapeWrap[];
+  /** Its Shape options, when the format saves them; `which` the parts it takes. */
+  options?: {
+    get(shape: HTMLElement): ShapeOpts;
+    set(shape: HTMLElement, patch: Partial<Pick<ShapeOpts, "rot" | "dash" | "alpha" | "x" | "y">>): void;
+    which(shape: HTMLElement): ShapeOption[];
+  };
 }
 
 /** How a shape sits in the text. */
@@ -359,6 +372,8 @@ export interface ShapeHooks {
   /** A box shape's rotation, dashes, fill transparency, text insets and anchor and typed
    *  position are saved (the shape bar's Shape options panel). */
   options?: boolean;
+  /** The parts of Shape options a box shape takes, when not all of them. */
+  optionsFor?(shape: HTMLElement): ShapeOption[];
 }
 
 /** One of the formats richdoc reads and writes. */
