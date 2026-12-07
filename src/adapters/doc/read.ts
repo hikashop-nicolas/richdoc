@@ -1995,7 +1995,9 @@ export function docDop(bytes: Uint8Array): Uint8Array | undefined {
     const fib = parseFib(wd);
     const { fc, lcb } = fib.fc(FC.dop);
     const t = cfb.get(fib.tableStream);
-    return t && lcb && fc + lcb <= t.length ? t.slice(fc, fc + lcb) : undefined;
+    // a Word 6 Dop shares only the DopBase fields with Word 97's
+    const n = fib.ww6 ? Math.min(lcb, 84) : lcb;
+    return t && lcb && fc + lcb <= t.length ? t.slice(fc, fc + n) : undefined;
   } catch {
     return undefined;
   }
@@ -2035,26 +2037,53 @@ export function docListSource(bytes: Uint8Array): ListSource | undefined {
   }
 }
 
+/** The source's styles: resolved character props by istd (stc in Word 2) and heading levels. */
+function sourceStyles(bytes: Uint8Array): { chps: Map<number, StyleProps>; levels: Map<number, number>; legacy: boolean } | undefined {
+  const w2 = isWord2(bytes);
+  const cfb = w2 ? new Map([["WordDocument", bytes]]) : readCfb(bytes);
+  const wd = cfb.get("WordDocument");
+  if (!wd) return undefined;
+  const fib = parseFib(wd);
+  const table = w2 ? wd : cfb.get(fib.tableStream);
+  if (!table) return undefined;
+  const sttb = fib.fc(FC.sttbfffn), stsh = fib.fc(FC.stshf);
+  const fonts = parseFontTable(table, sttb.fc, sttb.lcb, fib.ww6);
+  const levels = new Map<number, number>();
+  const chps = w2 && fib.ww6 ? word2StyleProps(wd, stsh, fonts, fib.ww6, levels) : parseStyleChps(table, stsh.fc, stsh.lcb, fonts, fib.ww6);
+  return { chps, levels: w2 ? levels : parseStyleHeadings(table, stsh.fc, stsh.lcb), legacy: !!fib.ww6 };
+}
+
+// A CHP sets 10 pt when no style names a size ([MS-DOC] Chp hps default 20)
+const DEFAULT_HPS = 20;
+
 /** The source's Heading 1..9 styles, by level: size (half-points), bold and italic as resolved. */
 export function docHeadingStyles(bytes: Uint8Array): Map<number, { sizeHalf?: number; b?: boolean; i?: boolean }> {
   const out = new Map<number, { sizeHalf?: number; b?: boolean; i?: boolean }>();
   try {
-    const cfb = readCfb(bytes);
-    const wd = cfb.get("WordDocument");
-    if (!wd) return out;
-    const fib = parseFib(wd);
-    const table = cfb.get(fib.tableStream);
-    if (!table) return out;
-    const sttb = fib.fc(FC.sttbfffn), stsh = fib.fc(FC.stshf);
-    const chps = parseStyleChps(table, stsh.fc, stsh.lcb, parseFontTable(table, sttb.fc, sttb.lcb, fib.ww6), fib.ww6);
-    for (const [istd, sti] of parseStyleHeadings(table, stsh.fc, stsh.lcb)) {
-      const c = chps.get(istd)?.chp;
-      if (c && !out.has(sti)) out.set(sti, { sizeHalf: c.sizeHalf, b: c.b, i: c.i });
+    const st = sourceStyles(bytes);
+    if (!st) return out;
+    // a Word 6 or older heading that names no size has Normal's
+    const normal = st.legacy ? st.chps.get(0)?.chp.sizeHalf ?? DEFAULT_HPS : undefined;
+    for (const [istd, sti] of st.levels) {
+      const c = st.chps.get(istd)?.chp;
+      if (c && !out.has(sti)) out.set(sti, { sizeHalf: c.sizeHalf ?? normal, b: c.b, i: c.i });
     }
   } catch {
     // an unreadable source keeps the default heading styles
   }
   return out;
+}
+
+/** A Word 6 or older source's Normal size and font, which the writer's Normal takes over. */
+export function docLegacyNormal(bytes: Uint8Array): { sizeHalf: number; font?: string } | undefined {
+  try {
+    const st = sourceStyles(bytes);
+    if (!st?.legacy) return undefined;
+    const c = st.chps.get(0)?.chp;
+    return { sizeHalf: c?.sizeHalf ?? DEFAULT_HPS, font: c?.font };
+  } catch {
+    return undefined;
+  }
 }
 
 /** The source's default language id: the language most of its text is in (runs that set none

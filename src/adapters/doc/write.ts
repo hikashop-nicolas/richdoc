@@ -1,7 +1,7 @@
 import { readCfb, readCfbStorage, writeCfb, type CfbStorage } from "./cfb";
 import { tocInstr } from "../../core/toc";
 import { FC } from "./fib";
-import { docDefaultLang, docDop, docHeadingStyles, docListSource, docNoteSprms, docParaStyles, type DocParaStyle, type ListSource } from "./read";
+import { docDefaultLang, docDop, docHeadingStyles, docLegacyNormal, docListSource, docNoteSprms, docParaStyles, type DocParaStyle, type ListSource } from "./read";
 import { B64, b64 } from "./templates";
 import type { Note, PageGeometry } from "../../core/types";
 import { blockBorders, imageSizePx, type BlockBorderSide } from "../../core/util";
@@ -1327,7 +1327,7 @@ const LIST_LEVELS = 9; // the deepest nesting a paragraph's sprmPIlvl may name
 const LSID_BULLET = 1;
 
 /** A list written by us: its nine levels and the first number of its top level. */
-interface ListDef { levels: LevelSpec[]; start: number }
+interface ListDef { levels: LevelSpec[]; start: number; hang?: number } // hang: the hanging indent, 360 by default
 /** Our two shared lists, bulleted and numbered, with the usual level cycles. */
 const builtinDef = (ordered: boolean): ListDef => ({ levels: Array.from({ length: LIST_LEVELS }, (_, d) => defaultLevel(ordered, d)), start: 1 });
 
@@ -1356,12 +1356,13 @@ function buildLvl(def: ListDef, d: number): Uint8Array {
   b.u32(0); // unused
   // The level's own indents, in the shape Word writes them: a left indent, a hanging
   // indent for the marker, and a tab stop at the text position.
-  const left = 360 * (d + 1);
+  const hang = def.hang ?? 360;
+  const left = 360 * d + hang;
   const papx = new Buf();
   papx.u16(0x845e); // sprmPDxaLeft
   papx.u16(left);
   papx.u16(0x8460); // sprmPDxaLeft1: hanging indent
-  papx.u16(0x10000 - 360);
+  papx.u16(0x10000 - hang);
   papx.u16(0xc615); // sprmPChgTabsPapx
   papx.u8(5);
   papx.u8(0); // cTabsDel
@@ -1468,7 +1469,14 @@ function buildPlfLfo(src: ListSource | undefined, ftc: (name: string) => number)
 const DOP_LEN = 610; // Dop2003 size, as LibreOffice writes with nFib 0x0101 (Word for the web wants it)
 function buildDop(src?: Uint8Array): Uint8Array {
   const d = new Uint8Array(DOP_LEN);
-  if (src && src.length >= 84) { d.set(src.subarray(0, DOP_LEN)); return d; }
+  if (src && src.length >= 84) {
+    d.set(src.subarray(0, DOP_LEN));
+    // a zero default tab or first note number (an older or damaged Dop) takes Word's default
+    if (!(d[10]! | d[11]!)) { d[10] = 0xd0; d[11] = 0x02; }
+    if (!((d[2]! | (d[3]! << 8)) >> 2)) d[2] = (d[2]! & 3) | 4;
+    if (!((d[52]! | (d[53]! << 8)) >> 2)) d[52] = (d[52]! & 3) | 4;
+    return d;
+  }
   d[0] = 0x02; // fWidowControl
   d[2] = 0x04; // nFtn = 1
   d[10] = 0xd0; d[11] = 0x02; // dxaTab = 720
@@ -1691,7 +1699,7 @@ function styleParaChpx(st: DocParaStyle, ftc: (name: string) => number): Uint8Ar
 
 // Rebuild the stylesheet, filling the template's empty istd 1..6 slots with Heading 1..6, then
 // one list style per list a source paragraph style carried (istd from TEMPLATE_CSTD up).
-function buildStshWithHeadings(lists: StyleLists = { headings: new Map(), extra: [] }, lang?: number, ftc: (name: string) => number = () => -1): Uint8Array {
+function buildStshWithHeadings(lists: StyleLists = { headings: new Map(), extra: [] }, lang?: number, ftc: (name: string) => number = () => -1, normal?: { sizeHalf: number; font?: string }): Uint8Array {
   const tpl = b64(B64.STSH);
   const dv = new DataView(tpl.buffer, tpl.byteOffset, tpl.byteLength);
   const cbStshi = dv.getUint16(0, true);
@@ -1709,6 +1717,13 @@ function buildStshWithHeadings(lists: StyleLists = { headings: new Map(), extra:
     }
   }
   if (lang && stds[0]) stds[0] = withStyleLang(stds[0], cbBase, lang);
+  if (normal && stds[0]) {
+    // a Word 6 or older source's Normal: its size, and its font when the font table has it
+    const set = new Map([[0x4a43, [normal.sizeHalf & 0xff, normal.sizeHalf >> 8]]]);
+    const f = normal.font ? ftc(normal.font) : -1;
+    if (f >= 0) for (const op of [0x4a4f, 0x4a50, 0x4a51]) set.set(op, [f & 0xff, f >> 8]);
+    stds[0] = withStyleChpx(stds[0], cbBase, set);
+  }
   for (let n = 1; n <= 9; n++) if (n <= 6 || lists.headings.has(n)) stds[n] = buildHeadingStd(n, lists.headings.get(n), lists.src?.get(n));
   lists.extra.forEach((l, k) => stds.push(buildParaStd(0x0ffe, cstd + k, `List Style ${k + 1}`, listPapx(l), new Uint8Array(0))));
   // A source style keeps its built-in sti unless the template already has that one.
@@ -1735,6 +1750,13 @@ function buildStshWithHeadings(lists: StyleLists = { headings: new Map(), extra:
 // A paragraph style with its Western language set to lid: the language sprms of its UpxChpx
 // rewritten, or sprmCRgLid0_80 and sprmCRgLid0 appended when it has none.
 function withStyleLang(std: Uint8Array, cbBase: number, lid: number): Uint8Array {
+  const v = [lid & 0xff, lid >> 8];
+  return withStyleChpx(std, cbBase, new Map([[0x486d, v], [0x4873, v]]));
+}
+
+// A paragraph style with fixed-size character sprms set: operands rewritten where its UpxChpx
+// has the sprm, the sprm appended where it has none.
+function withStyleChpx(std: Uint8Array, cbBase: number, set: Map<number, number[]>): Uint8Array {
   const out = std.slice();
   const dv = new DataView(out.buffer);
   let p = cbBase;
@@ -1745,15 +1767,16 @@ function withStyleLang(std: Uint8Array, cbBase: number, lid: number): Uint8Array
   if (p + 2 > out.length) return std;
   const cbChpx = dv.getUint16(p, true), start = p + 2, end = start + cbChpx;
   if (end > out.length) return std;
-  let found = false;
+  const found = new Set<number>();
   for (let i = start; i + 2 <= end;) {
     const op = dv.getUint16(i, true), spra = (op >> 13) & 7;
     const len = spra === 6 ? out[i + 2]! + 1 : [1, 1, 2, 4, 2, 2, 0, 3][spra]!;
-    if ((op === 0x486d || op === 0x4873) && i + 4 <= end) { dv.setUint16(i + 2, lid, true); found = true; }
+    const v = set.get(op);
+    if (v && v.length === len && i + 2 + len <= end) { out.set(v, i + 2); found.add(op); }
     i += 2 + len;
   }
-  if (found) return out;
-  const add = new Uint8Array([0x6d, 0x48, lid & 0xff, lid >> 8, 0x73, 0x48, lid & 0xff, lid >> 8]);
+  const add = [...set].filter(([op]) => !found.has(op)).flatMap(([op, v]) => [op & 0xff, op >> 8, ...v]);
+  if (!add.length) return out;
   const grown = new Uint8Array(out.length + add.length);
   grown.set(out.subarray(0, end));
   grown.set(add, end);
@@ -2445,6 +2468,16 @@ function writeDoc(bodyHtml: string, page?: PageGeometry, notes?: Note[], comment
   // Source lists keep their 1-based index; ours come after them: the shared bulleted and
   // numbered lists, then one per tree that has its own.
   const srcLfoCount = listSrc?.lists.lfos.length ?? 0;
+  // A number in big type (a heading's) gets a hanging indent of 1.5 em, so its tab still shows.
+  const hangDefs = new Map<number, number>();
+  for (const p of paras) {
+    const l = p.list;
+    if (!l?.ordered || l.def != null || (l.ilfo && l.ilfo <= srcLfoCount)) continue;
+    const hang = Math.ceil(Math.max(0, ...p.runs.map((r) => r.sizeHalf ?? 0)) * 15 / 360) * 360;
+    if (hang <= 360) continue;
+    if (!hangDefs.has(hang)) hangDefs.set(hang, writeCtx.listDefs.push({ ...builtinDef(true), hang }) - 1);
+    l.def = hangDefs.get(hang);
+  }
   for (const p of paras) {
     if (!p.list) continue;
     if (!p.list.ilfo || p.list.ilfo > srcLfoCount) p.list.ilfo = srcLfoCount + (p.list.def != null ? 3 + p.list.def : p.list.ordered ? 2 : 1);
@@ -2488,6 +2521,8 @@ function writeDoc(bodyHtml: string, page?: PageGeometry, notes?: Note[], comment
 
   // Collect fonts (base four match the template order) + any run fonts, build the table.
   const fontNames = ["Times New Roman", "Symbol", "Arial", "Times"];
+  const legacyNormal = opts.source ? docLegacyNormal(opts.source) : undefined;
+  if (legacyNormal?.font && !fontNames.some((f) => f.toLowerCase() === legacyNormal.font!.toLowerCase())) fontNames.push(legacyNormal.font);
   for (const n of namedStyles) if (n.style.chp.font && !fontNames.some((f) => f.toLowerCase() === n.style.chp.font!.toLowerCase())) fontNames.push(n.style.chp.font);
   for (const p of paras) for (const r of p.runs) {
     if (r.font && !fontNames.some((n) => n.toLowerCase() === r.font!.toLowerCase())) fontNames.push(r.font);
@@ -2686,7 +2721,7 @@ function writeDoc(bodyHtml: string, page?: PageGeometry, notes?: Note[], comment
   if (floats) wd.set(floats.delay, delayBase);
 
   // 3. 1Table = STSH + PlcfSed + PlcfBteChpx + PlcfBtePapx + Clx + Sttbfffn.
-  const stsh = buildStshWithHeadings(styleLists, opts.source ? docDefaultLang(opts.source) : undefined, fontTable.ftc);
+  const stsh = buildStshWithHeadings(styleLists, opts.source ? docDefaultLang(opts.source) : undefined, fontTable.ftc, legacyNormal);
   const sttb = fontTable.bytes;
   const tbl = new Buf();
   const fcStshf = 0;
