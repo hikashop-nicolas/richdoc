@@ -124,9 +124,13 @@ describe("editor host API", () => {
     const host = mountAt();
     const ed = createDocxEditor(host, docx(para("One")), { paginated: false });
     expect(ed.closeTopmost()).toBe(false);
-    const btn = host.querySelector<HTMLButtonElement>('.docxedit-toolbar [aria-haspopup="dialog"]')!;
-    btn.dispatchEvent(new MouseEvent("click", { bubbles: true }));
-    const pop = [...host.querySelectorAll<HTMLElement>(".rdoc-pop, .docxedit-menu, [role='dialog']")].find((p) => !p.hidden && !p.closest("[hidden]"));
+    // The first toolbar button that opens a popover in this environment.
+    const open = () => [...host.querySelectorAll<HTMLElement>(".rdoc-pop, .docxedit-menu, [role='dialog']")].find((p) => !p.hidden && !p.closest("[hidden]"));
+    let pop: HTMLElement | undefined;
+    for (const btn of host.querySelectorAll<HTMLButtonElement>('.docxedit-toolbar [aria-haspopup="dialog"]')) {
+      btn.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      if ((pop = open())) break;
+    }
     expect(pop).toBeTruthy();
     expect(ed.closeTopmost()).toBe(true);
     expect(pop!.hidden || !!pop!.closest("[hidden]") || !pop!.isConnected).toBe(true);
