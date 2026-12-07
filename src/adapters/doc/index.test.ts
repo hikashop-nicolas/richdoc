@@ -759,6 +759,19 @@ describe("doc write -> read round trip", () => {
     expect(has(htmlToDoc(toc, page), 9360)).toBe(true);
   });
 
+  it("keeps a named paragraph style through a save", async () => {
+    const src = gunzipSync(Uint8Array.from(atob(STYLE_ALIGN_DOC_GZ_B64), (c) => c.charCodeAt(0)));
+    const a = createDocAdapter(src);
+    const doc = a.read();
+    expect(doc.paragraphStyles?.map((x) => x.name)).toContain("CenterMe");
+    expect(doc.styleCss).toContain('[data-rdoc-style="CenterMe"]{text-align:center}');
+    const noEdits = { reactions: [], replies: [], done: new Map<string, boolean>(), deletedComments: [], edited: [] };
+    const out = await a.write(doc.body.replace("<p>Plain.</p>", '<p data-rdoc-style="CenterMe">Plain.</p>'), [], noEdits, doc.page, [], doc.notes);
+    const body = docToParts(out).body;
+    expect(body).toMatch(/<p style="text-align:center" data-rdoc-style="CenterMe">Plain\.<\/p>/);
+    expect(body).toMatch(/data-rdoc-style="CenterMe"[^>]*>Styled centre/);
+  });
+
   it("takes a paragraph's alignment from its style", () => {
     const s = readCfb(gunzipSync(Uint8Array.from(atob(STYLE_ALIGN_DOC_GZ_B64), (c) => c.charCodeAt(0))));
     // LibreOffice repeats the style's centring on the paragraph: turn those sprms into sprmPFKeep.
@@ -767,7 +780,7 @@ describe("doc write -> read round trip", () => {
     expect(at).toBeGreaterThan(0);
     wd[at] = wd[at + 3] = 0x05;
     const bytes = writeCfb([...s].map(([name, data]) => ({ name, data: name === "WordDocument" ? wd : data })));
-    expect(docToHtml(bytes)).toMatch(/<p style="text-align:center">Styled centre\.<\/p>/);
+    expect(docToHtml(bytes)).toMatch(/<p style="text-align:center" data-rdoc-style="CenterMe" data-rdoc-keeplines>Styled centre\.<\/p>/);
   });
 
   it("round-trips a table of contents as a TOC field", () => {

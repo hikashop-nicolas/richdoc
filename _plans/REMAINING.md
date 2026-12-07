@@ -62,8 +62,9 @@ the shipped set (text/runs, headings, lists, links, tables + cell shading, float
 and inline images, headers/footers, footnotes/endnotes, comments, TOC field,
 tategaki/furigana, multi-page FKP for large docs), the known gaps are:
 
-- **Single header/footer model**: one header + one footer for the document; no
-  per-section header/footer variants and no first-page / even-odd variants.
+- **Per-section first-page / even-page headers**: each section keeps its own default
+  header and footer, but the first-page and even-page variants are one set for the
+  whole document (section 0's slots).
 - **Intra-row table splitting**: a table row taller than a whole page cannot be
   broken across the page boundary (would need to split a cell's content mid-row).
   Multi-row tables split cleanly at row boundaries.
@@ -107,29 +108,21 @@ legacy writer has been checked automatically. It found six defects.
   each comment's ATRD names its entry; both sides now carry it. A range crossing a paragraph
   break is skipped rather than emitted unbalanced.
 
+**Fixed since (WP4, 2026-12-07):**
+
+- **Comment dates** are written to and read from an ATRDPost10 per comment (fcAtrdExtra);
+  the FIB now declares FibRgFcLcb2002 (nFibNew 0x0112).
+- **Endnote number format**: the source's footnote/endnote numbering section sprms
+  (0x303C..0x5043) are carried into every written SEPX.
+- **Hyperlink colour**: runs now take their character style (sprmCIstd), so a link's text
+  carries the Hyperlink style's colour and the writer keeps it.
+
 **Still open:**
 
-- **A comment's date is written as zeroes.** Word 97's ATRD has no date field. The date is a
-  separate 18-byte record per comment, starting with a packed DTTM, that FIB entry 112
-  (`fcAtrdExtra`) points at. Our FIB declares 108 entries, so reaching it means claiming a
-  later Word format version for every document the writer produces: a decision of its own
-  rather than a fix, and the reason this one is left alone.
-- **Endnotes number 1, 2, 3 where the original used i, ii, iii.** Not a section property:
-  both fixtures carry identical section sprms whether or not they have endnotes, and adding
-  the pair that looked like the note formats changed nothing. It is in the document
-  properties, whose field offset is not established, and the two files' property blocks
-  differ wholesale so a byte diff does not isolate it.
-- **Hyperlink text is written in the browser's default link blue** (#0000ee) rather than the
-  colour the document used. The writer hardcodes it because the reader does not resolve the
-  Hyperlink character style, so nothing in the editor's HTML carries a colour to preserve.
-- **A list nested deeper than two levels** falls back to numbering for its lower levels. Each
-  list is written as a single level definition. Written with nine, a reader finds the first
-  list's levels but not the second's, which points at the per-level stride: one level parses
-  correctly, so the size of a level as we write it must differ from what a reader expects
-  somewhere after the first. The levels the fixtures actually use are correct.
+- **A list nested deeper than two levels** in a list the writer creates (not one read from
+  the source) may fall back to numbering for its lower levels; source lists are carried as read.
 
-Each open item is recorded as a known difference in `scripts/lo-check.py`, so fixing one
-turns that entry into a failure until the entry is removed.
+Known differences go in `KNOWN` in `scripts/lo-check.py`; it is empty now.
 
 Two earlier readings of these results were wrong and are worth recording so they are not
 repeated: headers and footers looked like they were dropped entirely, and odt footnote
