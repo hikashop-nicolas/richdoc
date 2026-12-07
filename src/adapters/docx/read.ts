@@ -689,9 +689,10 @@ function tableHtml(tbl: Element, ctxIn: RenderCtx): string {
       const box: string[] = [];
       const mar = cellMargins(kid(ci.tcPr, "w:tcMar"), defMar);
       if (Object.keys(mar).length) box.push(`padding:${mar.top ?? 0}px ${mar.right ?? 7}px ${mar.bottom ?? 0}px ${mar.left ?? 7}px`);
+      // Vertical text wraps at the row's height (a definite height, else the column runs on).
       const dir = kid(ci.tcPr, "w:textDirection")?.getAttribute("w:val") ?? "";
-      if (/^(btLr|lrTbV)$/.test(dir) || dir === "lr") box.push("writing-mode:vertical-rl;transform:rotate(180deg)");
-      else if (/^(tbRl|tbRlV|tbLrV|rl)$/.test(dir)) box.push("writing-mode:vertical-rl");
+      const vert = /^(btLr|lrTbV|lr)$/.test(dir) ? "writing-mode:vertical-rl;transform:rotate(180deg)" : /^(tbRl|tbRlV|tbLrV|rl)$/.test(dir) ? "writing-mode:vertical-rl" : "";
+      if (vert) box.push(vert, `height:${rowH?.px ?? 96}px`);
       if (rowH?.exact) box.push(`max-height:${rowH.px}px;overflow:hidden`);
       const boxAttr = box.length ? ` style="${box.join(";")}"` : "";
       const rev = kid(ci.tcPr, "w:cellIns") ? ' class="docx-cell-ins"' : kid(ci.tcPr, "w:cellDel") ? ' class="docx-cell-del"' : "";

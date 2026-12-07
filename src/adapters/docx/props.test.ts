@@ -143,7 +143,7 @@ describe("docx table display properties", () => {
     expect(body).toMatch(/style="margin-left:auto;margin-right:auto"/);
     expect(body).toContain('<tr style="height:20px" class="docx-row-ins"');
     expect(body).toContain('style="width:100px;white-space:nowrap"');
-    expect(body).toContain('style="padding:10px 0px 0px 0px;writing-mode:vertical-rl;transform:rotate(180deg);max-height:20px;overflow:hidden"');
+    expect(body).toContain('style="padding:10px 0px 0px 0px;writing-mode:vertical-rl;transform:rotate(180deg);height:20px;max-height:20px;overflow:hidden"');
     const xml = saved(d);
     expect(xml).toContain('w:tblpY="1135"');
     expect(xml).toContain('<w:trHeight w:val="300" w:hRule="exact"/>');
