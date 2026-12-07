@@ -2,7 +2,7 @@
 // piece table (Clx) that maps logical character positions to byte offsets. We parse only
 // the fields the reader needs; the writer builds a matching FIB in write.ts.
 
-import { decode16, decode8, isWw6Fib, ww6DbcsEncoding, ww6Encoding, type Ww6Info } from "./ww6";
+import { decode16, decode8, isWw6Fib, ww6DbcsEncoding, ww6Encoding, ww6Fc, type Ww6Info } from "./ww6";
 
 // Indices into FibRgFcLcb97 (each entry is an fc/lcb pair of two uint32s).
 export const FC = {
@@ -105,7 +105,8 @@ export function parseFib(wd: Uint8Array): Fib {
 
 // Word 6 fc/lcb pairs this reader can use as they are (same layout as Word 97).
 const WW6_PAIRS = new Set([FC.stshf, FC.plcffndRef, FC.plcffndTxt, FC.plcfSed, FC.plcfHdd, FC.plcfBteChpx, FC.plcfBtePapx,
-  FC.sttbfffn, FC.plcffldMom, FC.plcffldHdr, FC.plcffldFtn, FC.sttbfBkmk, FC.plcfBkf, FC.plcfBkl, FC.clx]);
+  FC.sttbfffn, FC.plcffldMom, FC.plcffldHdr, FC.plcffldFtn, FC.sttbfBkmk, FC.plcfBkf, FC.plcfBkl, FC.clx,
+  FC.plcfandRef, FC.plcfandTxt, FC.plcffldAtn, FC.plcfendRef, FC.plcfendTxt, FC.plcffldEdn]);
 
 /** A Word for Windows 1.x / 2.0 file: no compound file, the FIB at byte 0. */
 export function isWord2(b: Uint8Array): boolean {
@@ -131,6 +132,7 @@ function parseFib6(wd: Uint8Array, textOnly = false): Fib {
     cpnBteChp: u16(0x18e),
     pnPapFirst: u16(0x18c),
     cpnBtePap: u16(0x190),
+    num: { keys: new Map(), entries: [] },
   };
   return {
     tableStream: "WordDocument",
@@ -145,9 +147,7 @@ function parseFib6(wd: Uint8Array, textOnly = false): Fib {
     blobOffset: 0x58,
     wd,
     fc(index: number) {
-      if (textOnly || !WW6_PAIRS.has(index as never)) return { fc: 0, lcb: 0 };
-      const fc = dv.getUint32(0x58 + index * 8, true), lcb = dv.getUint32(0x5c + index * 8, true);
-      return fc + lcb <= wd.length ? { fc, lcb } : { fc: 0, lcb: 0 };
+      return textOnly || !WW6_PAIRS.has(index as never) ? { fc: 0, lcb: 0 } : ww6Fc(wd, index);
     },
   };
 }

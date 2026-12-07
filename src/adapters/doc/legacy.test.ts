@@ -19,12 +19,15 @@ interface Ww6Opts {
   papx?: number[]; // Word 6 sprms of the one paragraph run
   fonts?: { name: string; chs: number }[];
   pieces?: { cp: number; fc: number }[]; // a complex file: piece starts, then the end CP
+  paras?: { len: number; papx: number[] }[]; // several paragraph runs instead of one
+  ccps?: Record<number, number>; // more FIB counts by offset (0x44 ccpAtn, 0x48 ccpEdn, 0x4c ccpTxbx)
+  extra?: [number, number[]][]; // more tables by their Word 97 FIB index
 }
 function ww6Doc(o: Ww6Opts): Uint8Array {
   const wd = new Uint8Array(4096);
   const dv = new DataView(wd.buffer);
   const step = o.extChar ? 2 : 1;
-  const fcMin = 0x200, fcMac = fcMin + o.text.length * step;
+  const fcMin = 0x300, fcMac = fcMin + o.text.length * step;
   dv.setUint16(0, 0xa5dc, true);
   dv.setUint16(2, 101, true); // nFib: Word 6
   dv.setUint16(6, o.lid ?? 0x409, true);
@@ -39,15 +42,25 @@ function ww6Doc(o: Ww6Opts): Uint8Array {
   dv.setUint32(chp, fcMin, true); dv.setUint32(chp + 4, fcMac, true);
   const chpx = o.chpx ?? [];
   wd[chp + 8] = 496 / 2; wd[chp + 496] = chpx.length; wd.set(chpx, chp + 497); wd[chp + 511] = 1;
-  dv.setUint32(pap, fcMin, true); dv.setUint32(pap + 4, fcMac, true);
-  const papx = o.papx ?? [];
-  wd[pap + 8] = 480 / 2; wd[pap + 480] = Math.ceil((2 + papx.length) / 2); wd.set(papx, pap + 483); wd[pap + 511] = 1;
+  const runs = o.paras ?? [{ len: o.text.length, papx: o.papx ?? [] }];
+  let fc = fcMin, top = 496;
+  runs.forEach((r, k) => {
+    dv.setUint32(pap + k * 4, fc, true);
+    fc += r.len * step;
+    const cw = Math.ceil((2 + r.papx.length) / 2);
+    top -= 2 + cw * 2;
+    top &= ~1;
+    wd[pap + (runs.length + 1) * 4 + k * 7] = top / 2; wd[pap + top] = cw; wd.set(r.papx, pap + top + 3);
+  });
+  dv.setUint32(pap + runs.length * 4, fc, true); wd[pap + 511] = runs.length;
   dv.setUint16(0x18a, 2, true); dv.setUint16(0x18c, 3, true); // pnChpFirst, pnPapFirst
   dv.setUint16(0x18e, 1, true); dv.setUint16(0x190, 1, true); // cpnBteChp, cpnBtePap
   // Tables from 2048: the two bin tables, the font table, the section table and SEPX.
   let at = 2048;
+  for (const [off, v] of Object.entries(o.ccps ?? {})) dv.setInt32(Number(off), v, true);
   const pair = (index: number, bytes: number[]) => {
-    dv.setUint32(0x58 + index * 8, at, true); dv.setUint32(0x5c + index * 8, bytes.length, true);
+    const fib = index < 38 ? 0x58 + index * 8 : 0x192 + (index - 38) * 8;
+    dv.setUint32(fib, at, true); dv.setUint32(fib + 4, bytes.length, true);
     wd.set(bytes, at); at += bytes.length + (bytes.length & 1);
   };
   const u32 = (v: number) => [v & 0xff, (v >> 8) & 0xff, (v >> 16) & 0xff, v >>> 24];
@@ -68,6 +81,7 @@ function ww6Doc(o: Ww6Opts): Uint8Array {
     const plc = [...o.pieces.flatMap((p) => u32(p.cp)), ...o.pieces.slice(0, n).flatMap((p) => [0, 0, ...u32(p.fc), 0, 0])];
     pair(FC.clx, [2, ...u32(plc.length), ...plc]);
   }
+  for (const [index, bytes] of o.extra ?? []) pair(index, bytes);
   return writeCfb([{ name: "WordDocument", data: wd }]);
 }
 
@@ -102,7 +116,7 @@ describe("Word 6 / Word 95 files", () => {
 
   it("follows the piece table of a fast-saved file", () => {
     // the stored bytes say "World Hello \r"; the pieces put "Hello " first
-    const doc = ww6Doc({ text: ascii("World Hello \r"), ccpText: 12, pieces: [{ cp: 0, fc: 0x206 }, { cp: 6, fc: 0x200 }, { cp: 11, fc: 0x20c }, { cp: 12, fc: 0 }] });
+    const doc = ww6Doc({ text: ascii("World Hello \r"), ccpText: 12, pieces: [{ cp: 0, fc: 0x306 }, { cp: 6, fc: 0x300 }, { cp: 11, fc: 0x30c }, { cp: 12, fc: 0 }] });
     expect(docToHtml(doc)).toContain("Hello World");
   });
 
@@ -111,6 +125,60 @@ describe("Word 6 / Word 95 files", () => {
     const parts = docToParts(ww6Doc({ text: ascii("Body\rHead\r\r"), ccpText: 5, ccpHdd: 6, hdd: [0, 5], grpfIhdt: 0x02 }));
     expect(parts.header).toContain("Head");
     expect(parts.body).not.toContain("Head");
+  });
+});
+
+const u32le = (v: number) => [v & 0xff, (v >> 8) & 0xff, (v >> 16) & 0xff, v >>> 24];
+const pascal = (s: string) => [s.length, ...ascii(s)];
+// A Word 6 ANLD: nfc, chars before / before + after the number, start, then 32 chars of text.
+const anld6 = (nfc: number, before: string, after: string) => {
+  const a = new Array(52).fill(0);
+  a[0] = nfc; a[1] = before.length; a[2] = before.length + after.length; a[10] = 1;
+  ascii(before + after).forEach((c, k) => (a[20 + k] = c));
+  return [12, 52, ...a];
+};
+
+describe("Word 6 comments, lists and revisions", () => {
+  it("reads a comment with its author", () => {
+    const main = "Body\x05\r", atn = "\x05Nice work\r\r";
+    const atrd = [2, ...ascii("AL"), 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff, 0xff, 0xff]; // initials, ibst 0, -1 tag
+    const parts = docToParts(ww6Doc({
+      text: ascii(main + atn), ccpText: main.length, ccps: { 0x44: atn.length },
+      extra: [[FC.plcfandRef, [...u32le(4), ...u32le(6), ...atrd]], [FC.plcfandTxt, [...u32le(0), ...u32le(11), ...u32le(12)]], [FC.grpXstAtnOwners, pascal("Alice Lee")]],
+    }));
+    expect(parts.comments).toHaveLength(1);
+    expect(parts.comments![0]).toMatchObject({ author: "Alice Lee", text: "Nice work" });
+    expect(parts.body).toContain("docx-comment-ref");
+  });
+
+  it("numbers autonumbered paragraphs and restarts a broken run", () => {
+    const num = [13, 10, ...anld6(0, "", ".")], bul = [13, 11, ...anld6(23, "\xb7", "")];
+    const parts = docToParts(ww6Doc({
+      text: ascii("One\rTwo\rPlain\rThree\rDot\r"), ccpText: 24,
+      paras: [{ len: 4, papx: num }, { len: 4, papx: num }, { len: 6, papx: [] }, { len: 6, papx: num }, { len: 4, papx: bul }],
+    }));
+    const doc = new DOMParser().parseFromString(parts.body, "text/html");
+    const labels = Array.from(doc.querySelectorAll("li, p"), (e) => `${(e as HTMLElement).style.listStyleType.replace(/['"]/g, "")}${e.textContent}`);
+    expect(labels).toEqual(["1. One", "2. Two", "Plain", "1. Three", "\u2022 Dot"]);
+    expect(doc.querySelectorAll("ol").length).toBe(2);
+    expect(doc.querySelectorAll("ul").length).toBe(1);
+  });
+
+  it("names the author of a tracked insertion", () => {
+    const parts = docToParts(ww6Doc({
+      text: ascii("Added\r"), ccpText: 6, chpx: [66, 1, 69, 1, 0],
+      extra: [[FC.sttbfRMark, [16, 0, ...pascal("Unknown"), ...pascal("Bob"), 0, 0]]],
+    }));
+    expect(parts.body).toMatch(/<ins [^>]*data-author="Bob"/);
+  });
+
+  it("reads endnotes", () => {
+    const main = "See\x02\r", edn = "\x02An endnote\r\r";
+    const parts = docToParts(ww6Doc({
+      text: ascii(main + edn), ccpText: main.length, ccps: { 0x48: edn.length },
+      extra: [[FC.plcfendRef, [...u32le(3), ...u32le(5), 1, 0]], [FC.plcfendTxt, [...u32le(0), ...u32le(13), ...u32le(14)]]],
+    }));
+    expect(parts.notes?.map((n) => [n.kind, n.html.replace(/<[^>]+>/g, "")])).toEqual([["endnote", "An endnote"]]);
   });
 });
 

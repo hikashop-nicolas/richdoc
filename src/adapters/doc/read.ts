@@ -1,6 +1,6 @@
 import { isCfb, readCfb, readCfbStorage, type CfbInput } from "./cfb";
 import { isWord2, parseFib, parsePieceTable, readPieceText, ww6Pieces, FC, type Piece } from "./fib";
-import { bteePages6, fontCharsets6, grpprl6to8, parseFontTable6, parseSttb6, ww6HddSlots, ww6TextEncoding, type Ww6Info } from "./ww6";
+import { bteePages6, fontCharsets6, grpprl6to8, parseFontTable6, parseSttb6, ww6Comments, ww6HddSlots, ww6ListTables, ww6RevisionAuthors, ww6TextEncoding, type Ww6Info } from "./ww6";
 import { ListNumberer, parseDocLists, type DocLists, type ListLabel } from "./lists";
 import { ffState, parseFormField, textType, type FormField } from "./formfield";
 import { EMPTY_TEXT, fieldHtml } from "../../core/feature/form-fields";
@@ -613,7 +613,7 @@ function readFkpSpans<T>(
         else if (ww6) {
           // cw words: istd, then Word 6 sprms
           const start = bOff * 2 + 1, end = Math.min(511, start + fkp[bOff * 2] * 2);
-          const g8 = grpprl6to8(fkp.subarray(start + 2, end));
+          const g8 = grpprl6to8(fkp.subarray(start + 2, end), ww6.num);
           const g = new Uint8Array(2 + g8.length);
           g.set(fkp.subarray(start, start + 2));
           g.set(g8, 2);
@@ -1182,8 +1182,9 @@ function parseComments(
   if (fib.ccpAtn <= 0) return [];
   const ref = fib.fc(FC.plcfandRef);
   const txt = fib.fc(FC.plcfandTxt);
-  const refCps = readPlcfCps(table, ref.fc, ref.lcb, 30);
-  const txtCps = readPlcfCps(table, txt.fc, txt.lcb, 0);
+  const w6 = fib.ww6 ? ww6Comments(table, ref, txt, fib.ww6.encoding) : null; // Word 6: 8-bit ATRDs
+  const refCps = w6?.refCps ?? readPlcfCps(table, ref.fc, ref.lcb, 30);
+  const txtCps = w6?.txtCps ?? readPlcfCps(table, txt.fc, txt.lcb, 0);
   const owners = parseAtnOwners(table, fib.fc(FC.grpXstAtnOwners).fc, fib.fc(FC.grpXstAtnOwners).lcb);
   const cAtn = Math.max(0, Math.min(refCps.length - 1, txtCps.length - 2));
   const atrdBase = ref.fc + refCps.length * 4;
@@ -1193,11 +1194,11 @@ function parseComments(
   for (let i = 0; i < cAtn; i++) {
     const id = `dc${i + 1}`;
     idsOut.push(id);
-    const ibst = dv.getUint16(atrdBase + i * 30 + 20, true);
+    const ibst = w6 ? -1 : dv.getUint16(atrdBase + i * 30 + 20, true);
     refMap.set(refCps[i], id);
     const raw = renderNoteBody(full, subStart + txtCps[i], subStart + txtCps[i + 1], cpToFc, charSpans);
     const text = raw.replace(/<[^>]+>/g, "").trim(); // comment bodies are stored as plain text
-    out.push({ id, author: owners[ibst] ?? "Author", date: extra.lcb >= (i + 1) * 18 ? dttmIso(table, extra.fc + i * 18) : "", text, reactions: [], paraId: id, replies: [], resolved: false });
+    out.push({ id, author: w6?.authors[i] ?? owners[ibst] ?? "Author", date: extra.lcb >= (i + 1) * 18 ? dttmIso(table, extra.fc + i * 18) : "", text, reactions: [], paraId: id, replies: [], resolved: false });
   }
   return out;
 }
@@ -1994,7 +1995,7 @@ function readParts(bytes: Uint8Array): DocParts {
   // A damaged optional structure costs only what it describes, never the whole open.
   const sttb = fib.fc(FC.sttbfffn);
   const fonts = soft(() => parseFontTable(table, sttb.fc, sttb.lcb, ww6), []);
-  const docLists = soft(() => parseDocLists(table, fib.fc(FC.plfLst), fib.fc(FC.plfLfo)), null);
+  let docLists = soft(() => parseDocLists(table, fib.fc(FC.plfLst), fib.fc(FC.plfLfo)), null);
   const bookmarks = parseBookmarks(table, fib.fc(FC.sttbfBkmk), fib.fc(FC.plcfBkf), fib.fc(FC.plcfBkl), ww6);
   const chpxPlc = fib.fc(FC.plcfBteChpx);
   const papxPlc = fib.fc(FC.plcfBtePapx);
@@ -2058,6 +2059,7 @@ function readParts(bytes: Uint8Array): DocParts {
   // Widow control is shown only where it differs from the Normal style's.
   for (const sp of paraSpans) if (sp.props.widow === normalWidow || (sp.props.widow && normalWidow == null)) sp.props.widow = undefined;
   const cpToFc = makeCpToFc(pieces);
+  if (ww6?.num) docLists = soft(() => ww6ListTables(ww6.num!, full, (cp) => lookup(paraSpans, cpToFc(cp)), ww6.encoding), null) ?? docLists;
   const imageAt = (offset: number) => extractImageHtml(dataStream, offset);
   // An embedded object's own equation (MTEF in its ObjectPool storage), as MathML.
   const oleMath = (id: number): string | null => {
@@ -2150,7 +2152,7 @@ function readParts(bytes: Uint8Array): DocParts {
   const eqNative = cfb.get("Equation Native");
   const equationMathml = eqNative ? soft(() => mtefToMathml(eqNative), null) : null;
   const rmFc = fib.fc(FC.sttbfRMark);
-  const rmAuthors = soft(() => parseSttbStrings(table, rmFc.fc, rmFc.lcb), []);
+  const rmAuthors = soft(() => (ww6 ? ww6RevisionAuthors(wd, ww6.encoding) : parseSttbStrings(table, rmFc.fc, rmFc.lcb)), []);
   const floats = soft(() => parseFloats(wd, table, fib, 0, page ? page.widthPx - page.margin.left - page.margin.right : 624, oleProg), []);
   for (const f of floats) {
     const st = f.ole !== undefined && f.spid ? soft(() => objectStory(f.spid!), null) : null;
