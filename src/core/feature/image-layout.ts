@@ -26,6 +26,7 @@ export interface ImageLayoutDeps {
   replace?: (img: HTMLImageElement) => void; // pick another picture for this one
   resetSize?: (img: HTMLImageElement) => void; // back to the picture's own size
   setSize?: (img: HTMLImageElement, w: number, h: number) => void; // a size typed in the size panel
+  editChart?: (img: HTMLImageElement) => void; // open the chart dialog for a chart picture
 }
 
 export const WRAP_ICONS: Record<"inline" | "square" | "tight" | "topbottom" | "behind" | "front", string> = {
@@ -58,6 +59,7 @@ export const BAR_ICONS = {
   replace: svg('<rect x="1.5" y="3.5" width="9" height="8" rx="1"/><path d="m1.5 10 3-3 3 3"/><path d="M12 6.5a3 3 0 0 1 2.5 3M14.5 9.5l-1.5-.5M14.5 9.5l.5-1.5"/>', false),
   reset: svg('<rect x="4.5" y="4.5" width="7" height="7" rx="1"/><path d="M1.5 4.5v-3h3M14.5 4.5v-3h-3M1.5 11.5v3h3M14.5 11.5v3h-3"/>', false),
   embed: svg('<rect x="1.5" y="5.5" width="13" height="9" rx="1"/><path d="M8 1v8M5.5 6.5 8 9l2.5-2.5"/>', false),
+  chart: svg('<rect x="2" y="8" width="3" height="6" rx=".5"/><rect x="6.5" y="4" width="3" height="10" rx=".5"/><rect x="11" y="6" width="3" height="8" rx=".5"/>'),
   relink: svg('<path d="M6.5 9.5 9.5 6.5"/><path d="M7.5 4.5l1-1a2.5 2.5 0 0 1 3.5 3.5l-1 1M8.5 11.5l-1 1A2.5 2.5 0 0 1 4 9l1-1"/><path d="M12 12.5h3M13.5 11v3" />', false),
 };
 export const ALIGN_ICONS: Record<"left" | "center" | "right", string> = {
@@ -67,7 +69,7 @@ export const ALIGN_ICONS: Record<"left" | "center" | "right", string> = {
 };
 
 export function setupImageLayout(deps: ImageLayoutDeps) {
-  const { wrap, doc, scroll, mark, getZoom, reposition, replace, resetSize, setSize } = deps;
+  const { wrap, doc, scroll, mark, getZoom, reposition, replace, resetSize, setSize, editChart } = deps;
   let img: HTMLImageElement | null = null;
 
   const bar = document.createElement("div");
@@ -316,6 +318,8 @@ export function setupImageLayout(deps: ImageLayoutDeps) {
   };
   wIn.addEventListener("change", () => typed("w"));
   hIn.addEventListener("change", () => typed("h"));
+  const chartBtn = editChart ? mkBtn(BAR_ICONS.chart, t("editChart"), () => { if (img) editChart(img); }) : null;
+  if (chartBtn) bar.append(chartBtn);
   bar.append(embedBtn, relinkBtn, sizeBtn);
   if (replaceBtn) bar.append(replaceBtn);
   if (resetBtn) bar.append(resetBtn);
@@ -336,6 +340,7 @@ export function setupImageLayout(deps: ImageLayoutDeps) {
     if (replaceBtn) replaceBtn.hidden = ole;
     if (resetBtn) resetBtn.hidden = ole || noData;
     sizeBtn.hidden = !ole || !setSize;
+    if (chartBtn) chartBtn.hidden = !img?.classList.contains("docx-chart");
     embedBtn.hidden = !linked || noData;
     relinkBtn.hidden = !linked;
     relinkBtn.title = linked ? `${t("relinkPicture")}: ${img!.getAttribute("data-rdoc-link")}` : t("relinkPicture");

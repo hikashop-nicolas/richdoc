@@ -295,6 +295,7 @@ const dict: Dict = {
   shapeGroupCallouts: "Callouts",
   insertChart: "Chart",
   chartEdit: "Chart",
+  editChart: "Edit chart",
   chartTitle: "Title",
   chartType: "Type",
   chartLegend: "Legend",

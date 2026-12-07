@@ -15,6 +15,8 @@ import { NS, fmtKey, FMT0, ODF_ALIGN, importPassthrough, IMG_MIME, equivalentSty
 import type { Fmt } from "./shared";
 import { isStyledTree, treeLevels, type LevelSpec } from "../../core/liststyle";
 import { applyFrameLayout, graphicStyleFor } from "./image-layout";
+import { CHART_MEDIA, sizeOdtChart } from "./chart";
+import { chartXmlIn, objectDir } from "./chart-hooks";
 import { blocksFromBody } from "../docx/shapes";
 
 const pxToCm = (px: number): string => `${Math.round((px / (96 / 2.54)) * 1000) / 1000}cm`;
@@ -238,7 +240,8 @@ interface OdfCtx {
   created: Map<string, string>;
   files: Record<string, Uint8Array>; // the archive, so embedded images can be added
   pics: { path: string; mime: string }[]; // images added this run, for the manifest
-  objs: { dir: string }[]; // embedded formula objects added this run, for the manifest
+  objs: { dir: string; media?: string }[]; // embedded objects added this run, for the manifest
+  dropped?: string[]; // replacement pictures of edited charts, removed when nothing else uses them
   refMeta: Map<string, RefMeta>; // comment id -> metadata, gathered from the body refs
   rangedIds: Set<string>; // comment ids that wrap a text range (vs a point comment)
   done: Map<string, boolean>; // resolve state keyed by comment paraId
@@ -512,11 +515,13 @@ function buildImageFrame(img: HTMLElement, ctx: OdfCtx): Element | null {
       if (hPx) frame.setAttributeNS(NS.svg, "svg:height", pxToCm(hPx));
       setFrameAlt(ctx.doc, frame, alt);
       applyFrameLayout(ctx.doc, frame, layout, ctx.auto, ctx.created);
+      if (img.hasAttribute("data-chart-dirty") && writeEditedChart(frame, img, ctx)) return frame;
       if (image) relinkImage(image, img, ctx);
       return frame;
     }
     return frame; // not a resolvable image frame: re-emit verbatim
   }
+  if (img.hasAttribute("data-chart-new")) return newChartFrame(img, ctx, wPx, hPx, alt, layout);
   const m = /^data:([^;]+);base64,(.+)$/.exec(img.getAttribute("src") ?? "");
   if (!m) return null; // not an embeddable image (e.g. an external URL): drop it
   const mime = m[1]!;
@@ -544,6 +549,60 @@ function buildImageFrame(img: HTMLElement, ctx: OdfCtx): Element | null {
   return frame;
 }
 
+/** An edited chart: its object's content.xml rewritten, its stale replacement picture let go
+ *  (LibreOffice draws a chart from its data when the picture is missing). */
+function writeEditedChart(frame: Element, img: HTMLElement, ctx: OdfCtx): boolean {
+  const obj = frame.getElementsByTagName("draw:object")[0];
+  const dir = objectDir(obj?.getAttribute("xlink:href"));
+  const xml = img.getAttribute("data-odt-chart-xml");
+  if (!obj || !dir || !xml || !chartXmlIn(ctx.files, dir)) return false;
+  ctx.files[`${dir}/content.xml`] = strToU8(sizeOdtChart(xml, frame.getAttribute("svg:width") ?? "", frame.getAttribute("svg:height") ?? ""));
+  for (const image of Array.from(frame.getElementsByTagName("draw:image"))) {
+    const path = (image.getAttribute("xlink:href") ?? "").replace(/^\.\//, "");
+    if (path && !/^[a-z][\w+.-]*:|^\.\.|^\//i.test(path)) (ctx.dropped ??= []).push(path);
+    image.remove();
+  }
+  return true;
+}
+
+/** A chart inserted in the editor: a new chart object and the frame showing it. */
+function newChartFrame(img: HTMLElement, ctx: OdfCtx, wPx: number | undefined, hPx: number | undefined, alt: string, layout: ImageLayout | null): Element | null {
+  const xml = img.getAttribute("data-odt-chart-xml");
+  if (!xml) return null;
+  let n = 1;
+  while (Object.keys(ctx.files).some((k) => k.startsWith(`Chart_rdoc${n}/`))) n++;
+  const dir = `Chart_rdoc${n}`;
+  const w = pxToCm(wPx ?? 576), h = pxToCm(hPx ?? 336);
+  ctx.files[`${dir}/content.xml`] = strToU8(sizeOdtChart(xml, w, h));
+  ctx.objs.push({ dir, media: CHART_MEDIA });
+  const frame = ctx.doc.createElementNS(NS.draw, "draw:frame");
+  frame.setAttributeNS(NS.draw, "draw:name", `Chart${n}`);
+  frame.setAttributeNS(NS.svg, "svg:width", w);
+  frame.setAttributeNS(NS.svg, "svg:height", h);
+  const obj = ctx.doc.createElementNS(NS.draw, "draw:object");
+  obj.setAttributeNS(NS.xlink, "xlink:href", `./${dir}`);
+  obj.setAttributeNS(NS.xlink, "xlink:type", "simple");
+  obj.setAttributeNS(NS.xlink, "xlink:show", "embed");
+  obj.setAttributeNS(NS.xlink, "xlink:actuate", "onLoad");
+  frame.appendChild(obj);
+  setFrameAlt(ctx.doc, frame, alt);
+  applyFrameLayout(ctx.doc, frame, layout, ctx.auto, ctx.created);
+  return frame;
+}
+
+/** Drop replacement pictures nothing refers to any more, with their manifest entries. */
+function dropUnused(files: Record<string, Uint8Array>, dropped: string[], texts: string[]): void {
+  const gone = dropped.filter((p, i) => dropped.indexOf(p) === i && files[p] && !texts.some((t) => t.includes(`"./${escXmlAttr(p)}"`) || t.includes(`"${escXmlAttr(p)}"`)));
+  if (!gone.length) return;
+  for (const p of gone) delete files[p];
+  const mf = files["META-INF/manifest.xml"];
+  if (!mf) return;
+  const doc = new DOMParser().parseFromString(strFromU8(mf), "application/xml");
+  for (const e of Array.from(doc.getElementsByTagName("manifest:file-entry"))) if (gone.includes(e.getAttribute("manifest:full-path") ?? "")) e.remove();
+  files["META-INF/manifest.xml"] = strToU8(serializeXml(doc));
+}
+const escXmlAttr = (s: string): string => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/"/g, "&quot;");
+
 /** Register newly embedded images in META-INF/manifest.xml. */
 function addManifestEntries(files: Record<string, Uint8Array>, pics: { path: string; mime: string }[]): void {
   if (!pics.length || !files["META-INF/manifest.xml"]) return;
@@ -561,8 +620,8 @@ function addManifestEntries(files: Record<string, Uint8Array>, pics: { path: str
   files["META-INF/manifest.xml"] = strToU8(serializeXml(doc));
 }
 
-/** Register newly embedded formula objects (the directory + its content.xml) in the manifest. */
-function addObjectManifestEntries(files: Record<string, Uint8Array>, objs: { dir: string }[]): void {
+/** Register newly embedded objects (the directory + its content.xml) in the manifest. */
+function addObjectManifestEntries(files: Record<string, Uint8Array>, objs: { dir: string; media?: string }[]): void {
   if (!objs.length || !files["META-INF/manifest.xml"]) return;
   const doc = new DOMParser().parseFromString(strFromU8(files["META-INF/manifest.xml"]), "application/xml");
   const root = doc.getElementsByTagName("manifest:manifest")[0] ?? doc.documentElement;
@@ -576,7 +635,7 @@ function addObjectManifestEntries(files: Record<string, Uint8Array>, objs: { dir
     root.appendChild(e);
   };
   for (const o of objs) {
-    add(`${o.dir}/`, "application/vnd.oasis.opendocument.formula");
+    add(`${o.dir}/`, o.media ?? "application/vnd.oasis.opendocument.formula");
     add(`${o.dir}/content.xml`, "text/xml");
   }
   files["META-INF/manifest.xml"] = strToU8(serializeXml(doc));
@@ -1398,7 +1457,7 @@ function ensureMasterPage(doc: Document): Element | null {
 /** Write edited header/footer HTML back into the master pages in styles.xml. A part path is
     "header"/"footer" for the default master, or "header@<master>"/"footer@<master>" for a
     distinct per-section master. */
-function applyHeaderFooter(files: Record<string, Uint8Array>, parts: { path: string; html: string }[]): void {
+function applyHeaderFooter(files: Record<string, Uint8Array>, parts: { path: string; html: string }[], dropped: string[] = []): void {
   // "header"/"footer" (default), "header@M"/"footer@M" (per-section master), "header-left@M" /
   // "header-first@M" (even / first-page variants, ODF style:header-left / style:header-first), and
   // the "header:even" / "header:first" sentinels from a freshly-toggled variant.
@@ -1415,6 +1474,7 @@ function applyHeaderFooter(files: Record<string, Uint8Array>, parts: { path: str
     files,
     pics: [],
     objs: [],
+    dropped,
     refMeta: new Map(),
     rangedIds: new Set(),
     done: new Map(),
@@ -1445,6 +1505,7 @@ function applyHeaderFooter(files: Record<string, Uint8Array>, parts: { path: str
     if (!el.firstChild) el.appendChild(doc.createElementNS(NS.text, "text:p"));
   }
   addManifestEntries(files, ctx.pics);
+  addObjectManifestEntries(files, ctx.objs);
   files["styles.xml"] = strToU8(serializeXml(doc));
 }
 
@@ -1758,13 +1819,15 @@ function buildOdtFiles(html: string, original: Uint8Array, opts?: OdtOpts): Reco
   ensureFrameStyle(files, ctx.auto); // new text boxes' parent style -> styles.xml
   addManifestEntries(files, ctx.pics); // register any images embedded above
   addObjectManifestEntries(files, ctx.objs); // register any formula objects embedded above
-  if (opts?.parts) applyHeaderFooter(files, opts.parts); // header/footer -> styles.xml
+  ctx.dropped ??= [];
+  if (opts?.parts) applyHeaderFooter(files, opts.parts, ctx.dropped); // header/footer -> styles.xml
   reconcileSectionBands(files, htmlDoc); // drop a relinked section master's header/footer
   if (opts?.page) applyPageMargins(files, opts.page); // margins -> styles.xml page-layout
   applySectionMasters(files, htmlDoc); // per-section page setup -> styles.xml master pages
   if (opts?.newStyles?.length) addOdtStyles(files, opts.newStyles); // authored styles -> styles.xml
 
   const out = serializeXml(doc);
+  if (ctx.dropped.length) dropUnused(files, ctx.dropped, [out, files["styles.xml"] ? strFromU8(files["styles.xml"]) : ""]);
   // Re-zip. ODF requires the "mimetype" entry first and stored (uncompressed).
   const repacked: Record<string, Uint8Array | [Uint8Array, { level: 0 }]> = {};
   if (files["mimetype"]) repacked["mimetype"] = [files["mimetype"], { level: 0 }];
