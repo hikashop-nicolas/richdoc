@@ -82,6 +82,10 @@ function mergeSplitTables(root: HTMLElement): void {
 function splitTallTables(parent: HTMLElement, contentHeight: number, firstBudget?: Map<HTMLElement, number>): void {
   const EPS = 2;
   const MIN_FRAG = 40; // don't bother filling a sliver at the page foot; start clean instead
+  // Reads and writes are batched in phases: interleaving them forced a full-document layout per
+  // row, which made long documents with big tables take minutes to open.
+  type Job = { t: HTMLElement; isTable: boolean; rows: HTMLElement[]; lock?: ReturnType<typeof readTableLock>; heights?: number[] };
+  const jobs: Job[] = [];
   for (const el of Array.from(parent.children)) {
     const isTable = el.tagName === "TABLE";
     if (!isTable && !isTocField(el)) continue;
@@ -90,7 +94,12 @@ function splitTallTables(parent: HTMLElement, contentHeight: number, firstBudget
     const rc = splitRowContainer(t);
     const rows = (isTable ? Array.from(rc.children) : Array.from(rc.querySelectorAll<HTMLElement>(":scope > .docx-field-toc-row, :scope > .docx-field-toc-title, :scope > .docx-field-toc-empty"))) as HTMLElement[];
     if (rows.length < 2) continue; // a single indivisible row cannot be split further
-    if (isTable) lockTableColumns(t as HTMLTableElement, rows);
+    jobs.push({ t, isTable, rows, lock: isTable ? readTableLock(t as HTMLTableElement, rows) : undefined });
+  }
+  for (const j of jobs) if (j.lock) applyTableLock(j.t as HTMLTableElement, j.lock);
+  for (const j of jobs) j.heights = j.rows.map((r) => r.offsetHeight); // one layout for all locked tables
+  for (const { t, isTable, rows, heights } of jobs) {
+    const rc = splitRowContainer(t);
     const gid = "ts" + Math.random().toString(36).slice(2, 9);
     t.setAttribute(TSPLIT_ATTR, gid);
     const hasTbody = isTable && !!(t as HTMLTableElement).tBodies[0];
@@ -99,8 +108,8 @@ function splitTallTables(parent: HTMLElement, contentHeight: number, firstBudget
     let curRc = rc;
     let curBlock: HTMLElement = t;
     let acc = 0;
-    for (const row of rows) {
-      const rh = row.offsetHeight;
+    rows.forEach((row, ri) => {
+      const rh = heights![ri]!;
       if (acc > 0 && acc + rh > limit - EPS) {
         const frag = t.cloneNode(false) as HTMLElement; // shell only (attrs + style)
         frag.setAttribute(TSPLIT_ATTR, gid);
@@ -116,23 +125,67 @@ function splitTallTables(parent: HTMLElement, contentHeight: number, firstBudget
         acc = 0;
         limit = contentHeight; // fragments after the first get a whole page
       }
-      curRc.appendChild(row);
+      if (row.parentNode !== curRc) curRc.appendChild(row);
       acc += rh;
-    }
+    });
   }
 }
 // Freeze a table's rendered column widths so its row heights survive being split across fragments.
-function lockTableColumns(t: HTMLTableElement, rows: HTMLElement[]): void {
+function readTableLock(t: HTMLTableElement, rows: HTMLElement[]): { widths: number[]; width: number } | undefined {
   const bodyRow = rows.find((r) => r.children.length) ?? rows[0];
-  if (!bodyRow) return;
-  const widths = Array.from(bodyRow.children).map((c) => (c as HTMLElement).getBoundingClientRect().width);
+  if (!bodyRow) return undefined;
+  return { widths: Array.from(bodyRow.children).map((c) => (c as HTMLElement).getBoundingClientRect().width), width: t.getBoundingClientRect().width };
+}
+function applyTableLock(t: HTMLTableElement, lock: { widths: number[]; width: number }): void {
   if (t.dataset.rdocSplitw === undefined) t.dataset.rdocSplitw = t.style.width;
-  t.style.width = `${t.getBoundingClientRect().width}px`;
+  t.style.width = `${lock.width}px`;
   t.style.tableLayout = "fixed";
   const cg = document.createElement("colgroup");
   cg.setAttribute(SPLITCOL_ATTR, "1");
-  for (const w of widths) { const col = document.createElement("col"); col.style.width = `${w}px`; cg.appendChild(col); }
+  for (const w of lock.widths) { const col = document.createElement("col"); col.style.width = `${w}px`; cg.appendChild(col); }
   t.insertBefore(cg, t.firstChild);
+}
+
+// Greedy fill of page boxes: each box takes as many blocks as fit (`full(box)` says it overflowed;
+// a lone oversized block stays). The fitting count is searched (gallop from the previous box's
+// count, then bisect), so a box costs a few layouts instead of one per block. A block for which
+// `breakBefore(i)` holds starts a new box unless the box is empty. Blocks never leave the document
+// (they wait in a holder inside `parent`), so a caret in one survives.
+function fillBoxes(parent: HTMLElement, blocks: HTMLElement[], newBox: (index: number) => HTMLElement, full: (box: HTMLElement) => boolean, finalize: (box: HTMLElement) => void, breakBefore?: (i: number) => boolean): HTMLElement[] {
+  const boxes: HTMLElement[] = [];
+  // Waiting blocks sit in a display:none holder, so each overflow check lays out only the boxes.
+  const hold = document.createElement("div");
+  hold.style.display = "none";
+  parent.appendChild(hold);
+  for (const b of blocks) hold.appendChild(b);
+  let i = 0, guess = 8;
+  do {
+    const box = newBox(boxes.length);
+    parent.insertBefore(box, hold);
+    boxes.push(box);
+    let max = blocks.length - i;
+    if (breakBefore) for (let j = i + 1; j < blocks.length; j++) if (breakBefore(j)) { max = j - i; break; }
+    let n = 0; // blocks currently in the box: blocks[i .. i+n)
+    const setCount = (k: number) => {
+      for (; n < k; n++) box.appendChild(blocks[i + n]!);
+      for (; n > k; n--) hold.insertBefore(blocks[i + n - 1]!, hold.firstChild);
+    };
+    const fits = (k: number) => { setCount(k); return k <= 1 || !full(box); };
+    let lo = Math.min(1, max), hi = max + 1; // fits(lo) holds; hi is a known misfit (or past the end)
+    let k = Math.min(Math.max(guess, 1), max);
+    if (k > 1 && !fits(k)) hi = k;
+    else {
+      lo = k;
+      for (let step = Math.max(k, 1); lo < max; step *= 2) { k = Math.min(lo + step, max); if (fits(k)) lo = k; else { hi = k; break; } }
+    }
+    while (hi - lo > 1) { const mid = (lo + hi) >> 1; if (fits(mid)) lo = mid; else hi = mid; }
+    setCount(lo);
+    finalize(box);
+    i += lo;
+    if (lo) guess = lo;
+  } while (i < blocks.length);
+  hold.remove();
+  return boxes;
 }
 
 export function createRichEditor(container: HTMLElement, adapter: Adapter, options: EditorOptions = {}): RichEditor {
@@ -1251,34 +1304,9 @@ export function createRichEditor(container: HTMLElement, adapter: Adapter, optio
     // a block straight from its old parent into the new wrapper, so the node holding the caret stays
     // connected and the selection is not collapsed.
     const EPS = 2;
-    const bucket = (reserveOf: (i: number) => number): HTMLElement[] => {
-      const ws: HTMLElement[] = [];
-      let wrap = newWrapper(true, reserveOf(0));
-      doc.appendChild(wrap);
-      ws.push(wrap);
-      for (const block of blocks) {
-        if (isManual(block) && wrap.children.length) {
-          finalize(wrap);
-          wrap = newWrapper(false, reserveOf(ws.length));
-          doc.appendChild(wrap);
-          ws.push(wrap);
-          wrap.appendChild(block);
-          continue;
-        }
-        wrap.appendChild(block);
-        // scrollWidth grows when content spills into an (N+1)th column: this page is full.
-        if (wrap.scrollWidth > wrap.clientWidth + EPS && wrap.children.length > 1) {
-          wrap.removeChild(block);
-          finalize(wrap);
-          wrap = newWrapper(false, reserveOf(ws.length));
-          doc.appendChild(wrap);
-          ws.push(wrap);
-          wrap.appendChild(block); // a lone oversized block stays even if it still overflows
-        }
-      }
-      finalize(wrap);
-      return ws;
-    };
+    const bucket = (reserveOf: (i: number) => number): HTMLElement[] =>
+      // scrollWidth grows when content spills into an (N+1)th column: this page is full.
+      fillBoxes(doc, blocks, (n) => newWrapper(n === 0, reserveOf(n)), (w) => w.scrollWidth > w.clientWidth + EPS, finalize, (i) => isManual(blocks[i]!));
     // Two passes when there are footnotes: the first finds which page each note lands on, the second
     // re-buckets with that page's reserve baked in so the body stops above the footnote strip.
     const footRefs = footnoteRefs();
@@ -1486,28 +1514,21 @@ export function createRichEditor(container: HTMLElement, adapter: Adapter, optio
     // Bucket every section into its page boxes, each reserving reserveOf(boxIndex) for footnotes.
     const buildBoxes = (reserveOf: (i: number) => number): BoxMeta[] => {
       const boxMeta: BoxMeta[] = [];
+      // Park every block out of layout first: loose blocks are flex items of the doc, and each
+      // overflow check would otherwise lay out all of them again.
+      const park = document.createElement("div");
+      park.style.display = "none";
+      doc.appendChild(park);
+      for (const sec of sections) for (const b of sec.blocks) park.appendChild(b);
       for (const sec of sections) {
         const cw = sec.geom.w - sec.geom.ml - sec.geom.mr;
         const hH = bandH(sec.headerEl, cw);
         const fH = bandH(sec.footerEl, cw);
         const meta = { g: sec.geom, hH, fH, headerEl: sec.headerEl, footerEl: sec.footerEl, boundaryEl: sec.boundaryEl };
         if (sec.geom.vertical && (sec.geom.cols ?? 0) > 1) { layoutVCols(sec, cw, hH, fH, meta, boxMeta, reserveOf); continue; }
-        let box = newBox(sec.geom, hH, fH, false, reserveOf(boxMeta.length));
-        doc.appendChild(box);
-        boxMeta.push({ box, ...meta });
-        for (const block of sec.blocks) {
-          box.appendChild(block);
-          if (overflowed(box, sec.geom) && box.children.length > 1) {
-            box.removeChild(block);
-            finalize(box, sec.geom);
-            box = newBox(sec.geom, hH, fH, false, reserveOf(boxMeta.length));
-            doc.appendChild(box);
-            boxMeta.push({ box, ...meta });
-            box.appendChild(block); // a lone oversized block stays even if it still overflows
-          }
-        }
-        finalize(box, sec.geom);
+        for (const box of fillBoxes(doc, sec.blocks, (n) => newBox(sec.geom, hH, fH, false, reserveOf(boxMeta.length + n)), (b) => overflowed(b, sec.geom), (b) => finalize(b, sec.geom))) boxMeta.push({ box, ...meta });
       }
+      park.remove();
       return boxMeta;
     };
     // Two passes when there are footnotes: bucket once to find each note's box (measuring it at that
@@ -1540,8 +1561,11 @@ export function createRichEditor(container: HTMLElement, adapter: Adapter, optio
     // clones its own section's bands; a non-main section also gets a corner chip to link/unlink.
     const dx = doc.offsetLeft, dy = doc.offsetTop;
     const total = boxMeta.length;
-    boxMeta.forEach(({ box, g, fH, headerEl, footerEl, boundaryEl }, i) => {
+    // Read every box position before adding clones: interleaving forced a layout per box.
+    const boxPos = boxMeta.map((m) => ({ left: m.box.offsetLeft, top: m.box.offsetTop }));
+    boxMeta.forEach(({ g, fH, headerEl, footerEl, boundaryEl }, i) => {
       const cw = g.w - g.ml - g.mr;
+      const box = { offsetLeft: boxPos[i]!.left, offsetTop: boxPos[i]!.top };
       const left = dx + box.offsetLeft + g.ml;
       // A section using the document default gets the first/even variant for its page; a section with
       // its own band keeps it. (i is the cumulative 0-based page index.)
@@ -1567,12 +1591,12 @@ export function createRichEditor(container: HTMLElement, adapter: Adapter, optio
     boxMeta.forEach((m, i) => {
       const refs = footRefs.filter((fr) => m.box.contains(fr.ref));
       if (!refs.length) return;
-      const g = m.g, cw = g.w - g.ml - g.mr, left = dx + m.box.offsetLeft + g.ml;
+      const g = m.g, cw = g.w - g.ml - g.mr, left = dx + boxPos[i]!.left + g.ml, top = boxPos[i]!.top;
       const area = document.createElement("div");
       area.className = g.vertical ? "docxedit-fnarea is-vertical" : "docxedit-fnarea";
       area.style.cssText = g.vertical
-        ? `top:${dy + m.box.offsetTop + g.mt + m.hH}px;left:${left}px;width:${reserve[i] || 0}px;height:${colHeightOf(m)}px;${noteAreaCss}`
-        : `top:${dy + m.box.offsetTop + g.h - g.mb - m.fH - (reserve[i] || 0)}px;left:${left}px;width:${cw}px;${noteAreaCss}`;
+        ? `top:${dy + top + g.mt + m.hH}px;left:${left}px;width:${reserve[i] || 0}px;height:${colHeightOf(m)}px;${noteAreaCss}`
+        : `top:${dy + top + g.h - g.mb - m.fH - (reserve[i] || 0)}px;left:${left}px;width:${cw}px;${noteAreaCss}`;
       for (const fr of refs) { const row = fnRow.get(fr.id); if (row) area.appendChild(row); }
       hflayer.appendChild(area);
     });
@@ -2046,8 +2070,9 @@ export function createRichEditor(container: HTMLElement, adapter: Adapter, optio
     requestAnimationFrame(scrollRight);
     setTimeout(scrollRight, 200);
   }
-  if (document.fonts?.ready) document.fonts.ready.then(reflow).catch(() => {});
-  for (const img of Array.from(doc.querySelectorAll("img"))) img.addEventListener("load", reflow);
+  // Debounced: a document with hundreds of pictures would otherwise lay out once per picture.
+  if (document.fonts?.ready) document.fonts.ready.then(scheduleReflow).catch(() => {});
+  for (const img of Array.from(doc.querySelectorAll("img"))) img.addEventListener("load", scheduleReflow);
   let lastWidth = scroll.clientWidth;
   const repositionObserver = new ResizeObserver(() => {
     const w = scroll.clientWidth;

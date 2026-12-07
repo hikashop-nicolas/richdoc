@@ -92,8 +92,13 @@ export function setupFields(deps: FieldsDeps) {
       const toc = frags[0]!;
       const headings = Array.from(doc.querySelectorAll<HTMLElement>("h1,h2,h3")).filter((h) => !h.closest(".docx-field-toc"));
       const pageOf = (el: HTMLElement) => (vertical ? "" : String(pageAt(el)));
-      const sig = `${cardCount}|` + headings.map((h) => `${h.tagName}:${h.textContent}:${pageOf(h)}`).join("|");
-      if (tocSig.get(toc) === sig) continue; // unchanged: don't rebuild (and keep any page split)
+      const sig = headings.map((h) => `${h.tagName}:${h.textContent}`).join("|");
+      if (tocSig.get(toc) === sig) {
+        // Same entries: refresh page numbers in place, without a rebuild or another reflow (a
+        // rebuild could change the TOC height and the pages again, looping forever).
+        const pages = frags.flatMap((f) => Array.from(f.querySelectorAll<HTMLElement>(".docx-field-toc-page")));
+        if (pages.length === headings.length) { headings.forEach((h, k) => { const v = pageOf(h); if (pages[k]!.textContent !== v) pages[k]!.textContent = v; }); continue; }
+      }
       tocSig.set(toc, sig);
       needReflow = true;
       for (let k = 1; k < frags.length; k++) frags[k]!.remove(); // discard split fragments; rebuild whole
