@@ -7,6 +7,7 @@ import { mtefToMathml } from "./mtef";
 import { docShapeSvg } from "./shapes";
 import { bytesToBase64, placeholderPictureUrl } from "../../core/util";
 import { t } from "../../core/i18n";
+import { picfLink } from "./picf";
 import { metafileBlipUrl } from "./metafile";
 import { docArtHtml, docShapeHtml } from "./shape-html";
 import { boxedFrame, frameHtml } from "./frames";
@@ -1098,10 +1099,9 @@ interface PicInfo {
   h: number;
   blip?: { type: number; inst: number; data: Uint8Array };
   hr?: { color: string; shade: boolean }; // a horizontal-rule picture (fHorizRule)
-  link?: string; // a linked picture's file name (pibName), when no image is stored
 }
 
-// The shape container of a PICF: horizontal-rule flags and a linked file name, from its property tables.
+// The shape container of a PICF: horizontal-rule flags, from its property tables.
 function picShapeProps(data: Uint8Array, q: number, end: number, info: PicInfo): void {
   const dv = new DataView(data.buffer, data.byteOffset, data.byteLength);
   if (q + 8 > end || dv.getUint16(q + 2, true) !== 0xf004) return;
@@ -1116,11 +1116,6 @@ function picShapeProps(data: Uint8Array, q: number, end: number, info: PicInfo):
         const opid = dv.getUint16(o + 8 + k * 6, true), v = dv.getUint32(o + 10 + k * 6, true);
         const id = opid & 0x3fff;
         if (opid & 0x8000) {
-          if (id === 0x0105 && cx + v <= cEnd) {
-            let name = "";
-            for (let i = cx; i + 1 < cx + v; i += 2) { const ch = dv.getUint16(i, true); if (!ch) break; name += String.fromCharCode(ch); }
-            info.link = name;
-          }
           cx += v;
           continue;
         }
@@ -1198,6 +1193,13 @@ export function extractImageHtml(data: Uint8Array | undefined, offset: number): 
   if (!info) return legacyImageHtml(data, offset);
   const raw = bytesToBase64(info.raw);
   const url = picUrl(info);
+  // A linked picture: shown from the copy stored with it, else as a box naming the file.
+  const link = picfLink(info.raw);
+  if (link !== null) {
+    const shown = url ?? metafileUrl(info.blip);
+    const src = shown ?? placeholderPictureUrl(link.split(/[\\/]/).pop() || link, info.w, info.h);
+    return `<img src="${src}" data-doc-pic="${raw}" data-doc-size="${info.w},${info.h}" data-rdoc-link="${esc(link).replace(/"/g, "&quot;")}"${shown ? "" : ' data-rdoc-nodata="1"'} data-rdoc-inline-only="link" width="${info.w}" height="${info.h}">`;
+  }
   // shown at the PICF's display size; data-doc-size tells the writer whether it was resized
   if (url) return `<img src="${url}" data-doc-pic="${raw}" data-doc-size="${info.w},${info.h}" width="${info.w}" height="${info.h}">`;
   if (!info.blip && info.hr) {
@@ -1205,11 +1207,6 @@ export function extractImageHtml(data: Uint8Array | undefined, offset: number): 
     const line = info.hr.shade ? "border-top:1px solid #a0a0a0;border-bottom:1px solid #f4f4f4;background:#d8d8d8" : `background:${info.hr.color}`;
     const style = `display:inline-block;box-sizing:border-box;width:${info.w}px;height:${Math.max(2, info.h)}px;${line};vertical-align:middle`;
     return `<span class="doc-pic" data-doc-pic="${raw}" data-doc-hr="1" contenteditable="false" style="${style}"></span>`;
-  }
-  if (!info.blip && info.link) {
-    const name = info.link.split(/[\\/]/).pop() || info.link;
-    const style = `display:inline-flex;align-items:center;justify-content:center;overflow:hidden;box-sizing:border-box;width:${info.w}px;height:${info.h}px;border:1px dashed #9aa0a6;background:#f1f3f4;color:#5f6368;font:11px sans-serif;vertical-align:bottom`;
-    return `<span class="doc-pic" data-doc-pic="${raw}" data-doc-link="${esc(info.link)}" title="${esc(info.link)}" contenteditable="false" style="${style}">${esc(name)}</span>`;
   }
   return picPlaceholder(raw, info.w, info.h, info.blip);
 }

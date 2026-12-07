@@ -307,7 +307,8 @@ function infoFieldHtml(kind: string, cached: string, display?: string | null, fm
  *  wrap/anchor surfaces as data-rdoc-* so the image toolbar can edit it. */
 function imageHtml(frame: Element, ctx: RCtx): string {
   const imgEl = frame.getElementsByTagName("draw:image")[0];
-  const href = (imgEl?.getAttribute("xlink:href") ?? "").replace(/^\.\//, "");
+  const rawHref = imgEl?.getAttribute("xlink:href") ?? "";
+  const href = rawHref.replace(/^\.\//, "");
   const bytes = href ? ctx.files[href] : undefined;
   const obj = frame.getElementsByTagName("draw:object")[0] ?? frame.getElementsByTagName("draw:object-ole")[0];
   const w = lenToPx(frame.getAttribute("svg:width"));
@@ -320,7 +321,14 @@ function imageHtml(frame: Element, ctx: RCtx): string {
     const src = (bytes && previewUrl(bytes)) || placeholderPictureUrl(t("embeddedObject"), w, h);
     return `<img src="${escapeAttr(src)}" alt="${escapeAttr(alt)}" data-rdoc-ole="" contenteditable="false"${passthroughAttr(frame)}${dims}${lay}>`;
   }
-  if (!bytes) return inlinePass(frame); // can't resolve (linked, object without a size, unknown): keep verbatim
+  // A linked picture: a labelled box standing for the file, which only the link names.
+  if (!bytes && imgEl && w && h && /^(?:[a-z][\w+.-]*:|\.\.\/|\/)/i.test(rawHref) && !imgEl.getElementsByTagName("office:binary-data").length) {
+    const last = rawHref.split(/[\\/]/).pop() || rawHref;
+    let name = last;
+    try { name = decodeURIComponent(last); } catch { /* shown as written */ }
+    return `<img src="${escapeAttr(placeholderPictureUrl(name, w, h))}" alt="${escapeAttr(alt)}" contenteditable="false"${passthroughAttr(frame)} data-rdoc-link="${escapeAttr(rawHref)}" data-rdoc-nodata="1"${dims}${lay}>`;
+  }
+  if (!bytes) return inlinePass(frame); // can't resolve (object without a size, unknown): keep verbatim
   const ext = (href.split(".").pop() ?? "png").toLowerCase();
   const mime = IMG_MIME[ext] ?? "image/png";
   return `<img src="data:${mime};base64,${bytesToBase64(bytes)}" alt="${escapeAttr(alt)}" contenteditable="false"${passthroughAttr(frame)}${dims}${lay}>`;

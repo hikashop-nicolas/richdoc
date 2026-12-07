@@ -476,6 +476,25 @@ function editedShapeNode(el: HTMLElement, stash: string, ctx: OdfCtx): Element |
   return node;
 }
 
+/** A linked picture as the editor left it: a new target (relinked), or its picture stored (embedded). */
+function relinkImage(image: Element, img: HTMLElement, ctx: OdfCtx): void {
+  const href = image.getAttribute("xlink:href") ?? "";
+  if (!/^(?:[a-z][\w+.-]*:|\.\.\/|\/)/i.test(href)) return;
+  const link = img.getAttribute("data-rdoc-link");
+  if (link !== null) { if (link !== href) image.setAttributeNS(NS.xlink, "xlink:href", link); return; }
+  const m = img.hasAttribute("data-rdoc-nodata") ? null : /^data:([^;]+);base64,(.+)$/.exec(img.getAttribute("src") ?? "");
+  if (!m) return; // nothing to store: the link stays
+  const mime = m[1]!;
+  const ext = Object.entries(IMG_MIME).find(([, v]) => v === mime)?.[0] ?? (mime.split("/")[1] || "png");
+  let n = ctx.pics.length;
+  while (ctx.files[`Pictures/ot_img${n}.${ext}`]) n++;
+  const path = `Pictures/ot_img${n}.${ext}`;
+  ctx.files[path] = Uint8Array.from(atob(m[2]!), (c) => c.charCodeAt(0));
+  ctx.pics.push({ path, mime });
+  image.setAttributeNS(NS.xlink, "xlink:href", path);
+  image.setAttributeNS(NS.xlink, "xlink:show", "embed");
+}
+
 /** Serialize an edited <img> back to a draw:frame. A preserved image (data-odt-xml carrying its
  *  original frame) is rebuilt around its own draw:image so the picture part is reused, picking up
  *  the editor's current size + wrap; a brand-new image embeds fresh bytes. */
@@ -493,6 +512,7 @@ function buildImageFrame(img: HTMLElement, ctx: OdfCtx): Element | null {
       if (hPx) frame.setAttributeNS(NS.svg, "svg:height", pxToCm(hPx));
       setFrameAlt(ctx.doc, frame, alt);
       applyFrameLayout(ctx.doc, frame, layout, ctx.auto, ctx.created);
+      if (image) relinkImage(image, img, ctx);
       return frame;
     }
     return frame; // not a resolvable image frame: re-emit verbatim

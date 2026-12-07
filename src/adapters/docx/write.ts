@@ -85,9 +85,11 @@ function ensureContentType(files: Record<string, Uint8Array>, ext: string, mime:
   files[key] = strToU8(serializeXml(doc));
 }
 
-/** Embed a data: URL image as a new media part + relationship; return a w:drawing run.
- *  `layout` null = inline; otherwise the run is anchored (floating) with the given wrap. */
-function buildImageDrawing(ctx: DocxCtx, src: string, widthPx: number, heightPx: number, layout: ImageLayout | null, alt: string): Element | null {
+const relById = (ctx: DocxCtx, id: string): Element | undefined =>
+  ctx.rels ? Array.from(ctx.rels.getElementsByTagName("Relationship")).find((r) => r.getAttribute("Id") === id) : undefined;
+
+/** A data: URL picture as a new media part and its relationship; returns the relationship id. */
+function addImageMedia(ctx: DocxCtx, src: string): string | null {
   if (!ctx.rels) return null;
   const m = /^data:([^;,]+)(;base64)?,(.*)$/s.exec(src);
   if (!m) return null;
@@ -115,7 +117,15 @@ function buildImageDrawing(ctx: DocxCtx, src: string, widthPx: number, heightPx:
   rel.setAttribute("Target", name);
   ctx.rels.documentElement.appendChild(rel);
   ctx.relsAdded = true;
+  return rid;
+}
 
+/** Embed a data: URL image as a new media part + relationship; return a w:drawing run.
+ *  `layout` null = inline; otherwise the run is anchored (floating) with the given wrap. */
+function buildImageDrawing(ctx: DocxCtx, src: string, widthPx: number, heightPx: number, layout: ImageLayout | null, alt: string): Element | null {
+  const rid = addImageMedia(ctx, src);
+  if (!rid) return null;
+  const name = relById(ctx, rid)?.getAttribute("Target") ?? "image";
   const cx = Math.max(1, Math.round((widthPx || 200) * EMU_PER_PX));
   const cy = Math.max(1, Math.round((heightPx || 200) * EMU_PER_PX));
   const ce = (ns: string, name: string) => ctx.doc.createElementNS(ns, name);
@@ -172,6 +182,36 @@ function resizeVml(run: Element, img: HTMLElement): void {
   shape.setAttribute("style", [`width:${pt(w)}`, `height:${pt(h)}`, ...rest].join(";"));
 }
 
+/** A linked picture's link as the editor left it: a new target (relinked), or none (embedded). */
+function relinkBlip(ctx: DocxCtx, graphic: Element, img: HTMLElement): void {
+  const blip = graphic.getElementsByTagName("a:blip")[0];
+  const had = blip?.getAttribute("r:link");
+  if (!blip || !had || !ctx.rels) return;
+  const link = img.getAttribute("data-rdoc-link");
+  if (link !== null) {
+    if (relById(ctx, had)?.getAttribute("Target") === link) return;
+    const rid = `rId${ctx.nextRid++}`;
+    const rel = ctx.rels.createElementNS(PKG, "Relationship");
+    rel.setAttribute("Id", rid);
+    rel.setAttribute("Type", "http://schemas.openxmlformats.org/officeDocument/2006/relationships/image");
+    rel.setAttribute("Target", link);
+    rel.setAttribute("TargetMode", "External");
+    ctx.rels.documentElement.appendChild(rel);
+    ctx.relsAdded = true;
+    blip.setAttributeNS(R, "r:link", rid);
+    return;
+  }
+  // Embedded: the copy the file stored beside the link, else the picture shown.
+  const emb = blip.getAttribute("r:embed");
+  const stored = emb ? relById(ctx, emb) : undefined;
+  if (!stored || stored.getAttribute("TargetMode") === "External") {
+    const rid = addImageMedia(ctx, img.getAttribute("src") ?? "");
+    if (!rid) return; // nothing to embed: the link stays
+    blip.setAttributeNS(R, "r:embed", rid);
+  }
+  blip.removeAttribute("r:link");
+}
+
 /** Serialize an edited <img> back to a run. A preserved image (data-docx-xml carrying its
  *  original drawing) is rebuilt around its own a:graphic so the blip relationship survives,
  *  picking up the editor's current size + wrap; a brand-new image embeds fresh media. Returns
@@ -200,6 +240,7 @@ function buildImageRun(ctx: DocxCtx, img: HTMLElement): Element | null {
       const cy = h ? Math.max(1, Math.round(h * EMU_PER_PX)) : Number(old?.getAttribute("cy")) || 1;
       const container = drawing.firstElementChild; // wp:inline or wp:anchor
       drawing.replaceChild(makeContainer(ctx.doc, graphic, docPr, cx, cy, layout), container!);
+      relinkBlip(ctx, graphic, img);
       return run;
     }
     if (run) resizeVml(run, img);

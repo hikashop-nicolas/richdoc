@@ -279,7 +279,7 @@ export function setupImages(deps: ImagesDeps) {
     if (!url) return;
     const w = Number(img.getAttribute("width")) || img.getBoundingClientRect().width || 0;
     img.src = url;
-    for (const a of ["data-docx-xml", "data-odt-xml", "data-doc-pic", "data-doc-size", "data-rdoc-inline-only", "data-rdoc-size"]) img.removeAttribute(a);
+    for (const a of ["data-docx-xml", "data-odt-xml", "data-doc-pic", "data-doc-size", "data-rdoc-link", "data-rdoc-nodata", "data-rdoc-inline-only", "data-rdoc-size"]) img.removeAttribute(a);
     const [nw, nh] = naturalSize(img);
     if (nw && nh) setSize(img, w || nw, ((w || nw) * nh) / nw);
     else { placeHandle(); mark(); }

@@ -240,7 +240,10 @@ function imageHtml(run: Element, ctx: RenderCtx): string {
     if (sh) return sh;
   }
   const blip = run.getElementsByTagName("a:blip")[0] ?? run.getElementsByTagName("pic:blipFill")[0]?.getElementsByTagName("a:blip")[0];
-  let rid = blip?.getAttribute("r:embed") ?? blip?.getAttribute("r:link") ?? undefined;
+  // A linked picture: its target, shown from the copy stored beside it when there is one.
+  const linkId = blip?.getAttribute("r:link");
+  const link = linkId ? ctx.rels.get(linkId) : undefined;
+  let rid = blip?.getAttribute("r:embed") ?? linkId ?? undefined;
   if (!rid) rid = run.getElementsByTagName("v:imagedata")[0]?.getAttribute("r:id") ?? undefined;
   const target = rid ? ctx.rels.get(rid) : undefined;
   const bytes = target ? resolveMedia(target, ctx.files) : undefined;
@@ -266,6 +269,11 @@ function imageHtml(run: Element, ctx: RenderCtx): string {
   }
   const lay = imageLayoutAttrs(readLayout(run));
   const altText = run.getElementsByTagName("wp:docPr")[0]?.getAttribute("descr") ?? "";
+  const linkAttr = link ? ` data-rdoc-link="${escapeAttr(link)}"` : "";
+  if (link && (!bytes || !mime) && wpx && cy) {
+    const name = link.split(/[\\/]/).pop() || link;
+    return `<img src="${escapeAttr(placeholderPictureUrl(name, wpx, cy))}" alt="${escapeAttr(altText)}" contenteditable="false"${pass}${linkAttr} data-rdoc-nodata="1" width="${wpx}" height="${cy}"${lay}>`;
+  }
   if (bytes && (ext === "emf" || ext === "wmf")) {
     // A metafile: drawn as SVG inside the preserved placeholder (which the writer re-emits
     // verbatim, so the picture is saved as it was); else a box of the picture's size.
@@ -281,7 +289,7 @@ function imageHtml(run: Element, ctx: RenderCtx): string {
   // A VML picture keeps its markup: sized again when resized, but it cannot be floated.
   const vml = !extent && wpx && cy ? ` data-rdoc-size="${wpx},${cy}" data-rdoc-inline-only="vml"` : "";
   // A floating (anchored) image: its wrap mode + position (lay) render it out of line for the bar.
-  return `<img src="data:${mime};base64,${bytesToBase64(bytes)}" alt="${escapeAttr(altText)}" contenteditable="false"${pass}${dims}${lay}${vml}>`;
+  return `<img src="data:${mime};base64,${bytesToBase64(bytes)}" alt="${escapeAttr(altText)}" contenteditable="false"${pass}${dims}${lay}${linkAttr}${vml}>`;
 }
 
 const hasDrawing = (run: Element): boolean =>

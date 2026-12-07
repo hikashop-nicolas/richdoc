@@ -570,6 +570,9 @@ const dict: Dict = {
   embeddedObject: "Embedded object",
   objectSize: "Object size",
   deleteObject: "Delete object",
+  embedPicture: "Embed picture",
+  relinkPicture: "Change picture link",
+  pictureLinkPrompt: "Linked file or address",
 };
 
 export default dict;

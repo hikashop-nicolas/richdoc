@@ -5,6 +5,7 @@ import { createOdtEditor } from "../../adapters/odt/index";
 import { createDocEditor, htmlToDoc } from "../../adapters/doc/index";
 import { docToParts } from "../../adapters/doc/read";
 import { readCfb, readCfbStorage, writeCfb } from "../../adapters/doc/cfb";
+import { picfLink, setPicfLink } from "../../adapters/doc/picf";
 
 beforeAll(() => {
   const g = globalThis as unknown as { ResizeObserver?: unknown };
@@ -15,6 +16,7 @@ beforeAll(() => {
 });
 
 const PNG8 = "iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAYAAADED76LAAAAFElEQVR42mP8z8BQz0AEYBxVSF+FAP5FDvcfRYWgAAAAAElFTkSuQmCC";
+const PNG42 = "iVBORw0KGgoAAAANSUhEUgAAAAQAAAACCAIAAAASFvFNAAAAEklEQVR42mP4z8DwHwoZcDEA6w0P8WjXv3EAAAAASUVORK5CYII=";
 const bin = (b64: string) => Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
 const OLE_DATA = Uint8Array.from({ length: 300 }, (_, i) => (i * 7) & 0xff);
 
@@ -35,6 +37,12 @@ const DOCX_OLE = docx(
   `<Relationship Id="rId5" Type="${REL}/image" Target="media/image1.png"/><Relationship Id="rId6" Type="${REL}/oleObject" Target="embeddings/oleObject1.bin"/>`,
   { "word/media/image1.png": bin(PNG8), "word/embeddings/oleObject1.bin": OLE_DATA },
 );
+const drawing = (blip: string) =>
+  `<w:r><w:drawing><wp:inline><wp:extent cx="762000" cy="381000"/><wp:docPr id="1" name="Picture 1"/><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic><pic:nvPicPr><pic:cNvPr id="0" name="logo.png"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill>${blip}<a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="762000" cy="381000"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>`;
+const LINK_REL = `<Relationship Id="rId7" Type="${REL}/image" Target="file:///C:/pics/logo.png" TargetMode="External"/>`;
+const DOCX_LINK = docx(drawing('<a:blip r:link="rId7"/>'), LINK_REL);
+const DOCX_LINK_STORED = docx(drawing('<a:blip r:embed="rId5" r:link="rId7"/>'), `${LINK_REL}<Relationship Id="rId5" Type="${REL}/image" Target="media/image1.png"/>`, { "word/media/image1.png": bin(PNG8) });
+
 const ODT_NS = 'xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0" xmlns:style="urn:oasis:names:tc:opendocument:xmlns:style:1.0" xmlns:fo="urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0" xmlns:draw="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0" xmlns:svg="urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0" xmlns:xlink="http://www.w3.org/1999/xlink"';
 const XL = 'xlink:type="simple" xlink:show="embed" xlink:actuate="onLoad"';
 function odt(frame: string, extra: Record<string, Uint8Array> = {}) {
@@ -50,11 +58,14 @@ const ODT_OLE = odt(
   `<draw:frame draw:name="Object1" svg:width="2.54cm" svg:height="1.27cm" text:anchor-type="as-char"><draw:object xlink:href="./Object 1" ${XL}/><draw:image xlink:href="./ObjectReplacements/Object 1" ${XL}/></draw:frame>`,
   { "Object 1/content.xml": OBJ_CONTENT, "ObjectReplacements/Object 1": bin(PNG8) },
 );
+const ODT_LINK = odt(`<draw:frame draw:name="Image1" svg:width="2cm" svg:height="1cm" text:anchor-type="as-char"><draw:image xlink:href="../pics/logo.png" ${XL}/></draw:frame>`);
+
 /** A PNG picture's PICF as the .doc writer stores it. */
 function pngPicf(): string {
   const body = docToParts(htmlToDoc(`<p><img src="data:image/png;base64,${PNG8}" width="80" height="40"></p>`)).body;
   return /data-doc-pic="([^"]+)"/.exec(body)![1]!;
 }
+const b64 = (u: Uint8Array) => btoa(String.fromCharCode(...u));
 /** A .doc holding one embedded object (ObjectPool/_42: an "\x01Ole" and a CONTENTS stream). */
 function docWithObject(): Uint8Array {
   const base = htmlToDoc("<p>x</p>");
@@ -80,7 +91,14 @@ function mount(open: Open, bytes: Uint8Array) {
     document.dispatchEvent(new MouseEvent("pointermove", { bubbles: true, clientX: 100 + dx, clientY: 100 + dy, shiftKey }));
     document.dispatchEvent(new MouseEvent("pointerup", { bubbles: true }));
   };
-  return { host, ed, img, bar, btn, drag, done: () => { ed.destroy(); host.remove(); } };
+  const answer = async (text: string) => {
+    await new Promise((r) => setTimeout(r, 0));
+    const input = host.querySelector<HTMLInputElement>(".rdoc-ask input")!;
+    input.value = text;
+    host.querySelector<HTMLButtonElement>(".rdoc-ask .docxedit-dialog-primary")!.click();
+    await new Promise((r) => setTimeout(r, 0));
+  };
+  return { host, ed, img, bar, btn, drag, answer, done: () => { ed.destroy(); host.remove(); } };
 }
 const shown = (b: HTMLElement | undefined) => !!b && !b.hidden;
 const docXml = (bytes: Uint8Array, part = "word/document.xml") => strFromU8(unzipSync(bytes)[part]!);
@@ -178,6 +196,109 @@ describe("embedded object bar", { timeout: 30000 }, () => {
     expect(back).toContain(`src="${src}"`);
     const st = readCfbStorage(out, ["ObjectPool", "_42"])!;
     expect((st.children.find((c) => c.name === "CONTENTS") as { data: Uint8Array }).data).toEqual(OLE_DATA);
+    m.done();
+  });
+});
+
+// --- linked pictures --------------------------------------------------------------------------
+describe("linked picture bar", { timeout: 30000 }, () => {
+  it("offers Change link and Replace, not Embed, for a .docx link with no stored copy", async () => {
+    const m = mount(createDocxEditor, DOCX_LINK);
+    expect(m.img.getAttribute("data-rdoc-link")).toBe("file:///C:/pics/logo.png");
+    expect(shown(m.btn("Embed picture"))).toBe(false);
+    expect(shown(m.btn("Change picture link"))).toBe(true);
+    expect(shown(m.btn("Replace picture"))).toBe(true);
+    m.btn("Change picture link").click();
+    await m.answer("https://example.com/new.png");
+    const out = await m.ed.getBytes();
+    const rels = docXml(out, "word/_rels/document.xml.rels");
+    const id = /r:link="([^"]+)"/.exec(docXml(out))![1];
+    expect(rels).toMatch(new RegExp(`Id="${id}"[^>]*Target="https://example.com/new.png"[^>]*TargetMode="External"`));
+    m.done();
+  });
+
+  it("embeds a .docx link from the copy stored with it", async () => {
+    const m = mount(createDocxEditor, DOCX_LINK_STORED);
+    expect(m.img.getAttribute("src")).toContain(PNG8.slice(0, 30));
+    expect(shown(m.btn("Embed picture"))).toBe(true);
+    m.btn("Embed picture").click();
+    expect(m.img.hasAttribute("data-rdoc-link")).toBe(false);
+    const xml = docXml(await m.ed.getBytes());
+    expect(xml).toContain('r:embed="rId5"');
+    expect(xml).not.toContain("r:link");
+    m.done();
+  });
+
+  it("embeds a .docx link replaced from a file", async () => {
+    const m = mount(createDocxEditor, DOCX_LINK);
+    const file = new File([bin(PNG42)], "new.png", { type: "image/png" });
+    const click = HTMLInputElement.prototype.click;
+    HTMLInputElement.prototype.click = function (this: HTMLInputElement) {
+      if (this.type !== "file") return click.call(this);
+      Object.defineProperty(this, "files", { value: [file] });
+      this.dispatchEvent(new Event("change"));
+    };
+    try { m.btn("Replace picture").click(); } finally { HTMLInputElement.prototype.click = click; }
+    await new Promise((r) => setTimeout(r, 20));
+    const xml = docXml(await m.ed.getBytes());
+    expect(xml).toMatch(/r:embed="/);
+    expect(xml).not.toContain("r:link");
+    m.done();
+  });
+
+  it("relinks an .odt picture and embeds one replaced from a file", async () => {
+    const m = mount(createOdtEditor, ODT_LINK);
+    expect(m.img.getAttribute("data-rdoc-link")).toBe("../pics/logo.png");
+    expect(shown(m.btn("Embed picture"))).toBe(false);
+    m.btn("Change picture link").click();
+    await m.answer("../pics/other.png");
+    expect(docXml(await m.ed.getBytes(), "content.xml")).toContain('xlink:href="../pics/other.png"');
+    const file = new File([bin(PNG42)], "new.png", { type: "image/png" });
+    const click = HTMLInputElement.prototype.click;
+    HTMLInputElement.prototype.click = function (this: HTMLInputElement) {
+      if (this.type !== "file") return click.call(this);
+      Object.defineProperty(this, "files", { value: [file] });
+      this.dispatchEvent(new Event("change"));
+    };
+    try { m.btn("Replace picture").click(); } finally { HTMLInputElement.prototype.click = click; }
+    await new Promise((r) => setTimeout(r, 20));
+    const out = await m.ed.getBytes();
+    const href = /<draw:image [^>]*xlink:href="([^"]+)"/.exec(docXml(out, "content.xml"))![1]!;
+    expect(href).toMatch(/^Pictures\//);
+    expect(unzipSync(out)[href]).toEqual(bin(PNG42));
+    m.done();
+  });
+
+  it("relinks a .doc picture with no stored copy", async () => {
+    // A PICF with an empty shape container: no picture stored, only the link.
+    const bare = new Uint8Array(76);
+    const dv = new DataView(bare.buffer);
+    dv.setUint32(0, 76, true); dv.setUint16(4, 68, true); dv.setUint16(6, 0x64, true);
+    dv.setInt16(28, 1200, true); dv.setInt16(30, 600, true); dv.setUint16(32, 1000, true); dv.setUint16(34, 1000, true);
+    dv.setUint16(68, 0xf, true); dv.setUint16(70, 0xf004, true);
+    const raw = setPicfLink(bare, "C:\\pics\\logo.gif");
+    expect(picfLink(raw)).toBe("C:\\pics\\logo.gif");
+    const bytes = htmlToDoc(`<p>a<img src="x" data-doc-pic="${b64(raw)}" data-rdoc-link="C:\\pics\\logo.gif" data-rdoc-nodata="1">b</p>`);
+    const m = mount(createDocEditor, bytes);
+    expect(m.img.getAttribute("data-rdoc-link")).toBe("C:\\pics\\logo.gif");
+    expect(shown(m.btn("Embed picture"))).toBe(false);
+    m.btn("Change picture link").click();
+    await m.answer("D:\\art\\new.gif");
+    expect(docToParts(await m.ed.getBytes()).body).toContain('data-rdoc-link="D:\\art\\new.gif"');
+    m.done();
+  });
+
+  it("embeds a .doc picture linked with a stored copy, which can then float", async () => {
+    const raw = setPicfLink(bin(pngPicf()), "C:\\pics\\logo.png");
+    const bytes = htmlToDoc(`<p>a<img src="data:image/png;base64,${PNG8}" data-doc-pic="${b64(raw)}" data-doc-size="80,40" data-rdoc-link="C:\\pics\\logo.png" width="80" height="40">b</p>`);
+    const m = mount(createDocEditor, bytes);
+    expect(m.img.getAttribute("data-rdoc-link")).toBe("C:\\pics\\logo.png");
+    expect(shown(m.btn("Wrap text"))).toBe(false);
+    m.btn("Embed picture").click();
+    expect(shown(m.btn("Wrap text"))).toBe(true);
+    const back = docToParts(await m.ed.getBytes()).body;
+    expect(back).not.toContain("data-rdoc-link");
+    expect(back).toContain(`<img src="data:image/png;base64,${PNG8}`);
     m.done();
   });
 });

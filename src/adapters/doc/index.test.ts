@@ -351,7 +351,8 @@ describe("doc write -> read round trip", () => {
     const utf16 = new Uint8Array((file.length + 1) * 2);
     for (let i = 0; i < file.length; i++) utf16[i * 2] = file.charCodeAt(i);
     const linked = docToHtml(htmlToDoc(pic(picf(0x66, [[0xc105, utf16.length], [0x0106, 0x0d]], utf16))));
-    expect(linked).toMatch(/<span class="doc-pic"[^>]*data-doc-link="C:\\pics\\logo.gif"[^>]*>logo\.gif<\/span>/);
+    // a picture the bar can relink or replace: a box naming the file stands in for it
+    expect(linked).toMatch(/<img src="data:image\/svg\+xml[^"]*logo\.gif[^"]*" data-doc-pic="[^"]+"[^>]*data-rdoc-link="C:\\pics\\logo.gif" data-rdoc-nodata="1"/);
   });
 
   it("keeps the source's heading style sizes on save", () => {
