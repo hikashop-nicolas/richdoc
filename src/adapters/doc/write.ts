@@ -1202,7 +1202,8 @@ function papxGrpprl(p: Para, textTw = 8640): Uint8Array {
 
   // A right-to-left paragraph names start / end (sprmPJc): right is its start, left its end.
   if (p.bidi) { if (p.bidiJc) add(0x2461, (b) => b.u8(p.bidiJc!)); }
-  else if (p.align) add(0x2403, (b) => b.u8(p.align));
+  // Both alignment sprms, as Word writes them: Word for the web reads only sprmPJc.
+  else if (p.align) { add(0x2403, (b) => b.u8(p.align)); add(0x2461, (b) => b.u8(p.align)); } // sprmPJc80, sprmPJc
   if (p.list && !p.list.viaStyle) {
     add(0x260a, (b) => b.u8(Math.min(p.list!.ilvl, LIST_LEVELS - 1))); // sprmPIlvl: which level
     add(0x460b, (b) => b.u16(p.list!.ilfo ?? (p.list!.ordered ? 2 : 1))); // sprmPIlfo: which list (1-based)

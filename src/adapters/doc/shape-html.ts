@@ -104,7 +104,7 @@ export function docShapeHtml(raw: Uint8Array, o: DocShapeOpts): string | null {
   if (look.fill) css.push(look.alpha !== undefined ? `background-color:rgba(${[0, 2, 4].map((i) => parseInt(look.fill!.slice(i, i + 2), 16)).join(", ")}, ${look.alpha})` : `background-color:#${look.fill}`);
   if (look.line) css.push(`border:${look.lineW}px ${look.dash ?? "solid"} #${look.line}`);
   if (look.radius) css.push(`border-radius:${look.radius}`);
-  if (rot) css.push(`transform:rotate(${r2(rot)}deg)`);
+  if (rot) css.push(`transform:rotate(${r2(rot)}deg)`, `--rdoc-rot:${r2(rot)}deg`);
 
   let body = "";
   // A shape read without text still gets an (empty) body, so text can be typed into it.
