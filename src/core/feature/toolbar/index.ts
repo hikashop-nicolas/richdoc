@@ -676,6 +676,215 @@ export function setupToolbar(deps: ToolbarDeps) {
   const spaceBeforeItem = spaceItem("marginTop");
   const spaceAfterItem = spaceItem("marginBottom");
   lineSpacingMenu.append(divider, spaceBeforeItem, spaceAfterItem);
+  // "Paragraph...": every paragraph property in one popover (indents, spacing, line rule, flow).
+  const paraPop = buildParagraphPopover();
+  const paraItem = document.createElement("button");
+  paraItem.type = "button";
+  paraItem.className = "docxedit-menu-item";
+  paraItem.textContent = t("paragraphDialog");
+  paraItem.addEventListener("mousedown", (e) => e.preventDefault());
+  paraItem.addEventListener("click", (e) => {
+    e.stopPropagation();
+    lineSpacingMenu.hidden = true;
+    paraPop.open(lineSpacingBtn);
+  });
+  const divider2 = document.createElement("div");
+  divider2.className = "docxedit-menu-sep";
+  lineSpacingMenu.append(divider2, paraItem);
+  function buildParagraphPopover() {
+    const full = !!caps.paragraphProps;
+    const pop = document.createElement("div");
+    pop.className = "docxedit-menu docxedit-para-pop";
+    pop.setAttribute("role", "dialog");
+    pop.setAttribute("aria-label", t("paragraphDialog"));
+    pop.hidden = true;
+    const field = (key: string, el: HTMLInputElement | HTMLSelectElement): HTMLLabelElement => {
+      const lab = document.createElement("label");
+      lab.className = "docxedit-dialog-num";
+      lab.append(document.createTextNode(t(key)), el);
+      return lab;
+    };
+    const num = (step: string, min = "0"): HTMLInputElement => {
+      const i = document.createElement("input");
+      i.type = "number";
+      i.step = step;
+      i.min = min;
+      return i;
+    };
+    const select = (opts: [string, string][]): HTMLSelectElement => {
+      const sel = document.createElement("select");
+      for (const [v, k] of opts) sel.add(new Option(t(k), v));
+      return sel;
+    };
+    const check = (key: string): [HTMLLabelElement, HTMLInputElement] => {
+      const lab = document.createElement("label");
+      lab.className = "docxedit-pagesetup-check";
+      const i = document.createElement("input");
+      i.type = "checkbox";
+      lab.append(i, document.createTextNode(t(key)));
+      return [lab, i];
+    };
+    const head = (key: string): HTMLElement => {
+      const h = document.createElement("div");
+      h.className = "docxedit-list-head";
+      h.textContent = t(key);
+      return h;
+    };
+    const row = (...els: HTMLElement[]): HTMLElement => {
+      const r = document.createElement("div");
+      r.className = "docxedit-dialog-row";
+      r.append(...els);
+      return r;
+    };
+    const left = num("0.1", "-20"), right = num("0.1"), by = num("0.1");
+    const special = select([["", "indentSpecialNone"], ["first", "indentFirstLine"], ["hanging", "indentHanging"]]);
+    const before = num("1"), after = num("1"), at = num("0.25");
+    const rule = select([["1", "lineSingle"], ["1.15", "line115"], ["1.5", "line15"], ["2", "lineDouble"], ["multiple", "lineMultiple"], ...(full ? [["exact", "lineExact"], ["atLeast", "lineAtLeast"]] as [string, string][] : [])]);
+    const [keepNextLab, keepNext] = check("keepWithNext");
+    const [keepLinesLab, keepLines] = check("keepLinesTogether");
+    const [widowLab, widow] = check("widowControl");
+    const [pbbLab, pbb] = check("pageBreakBefore");
+    const atLab = field("lineAt", at);
+    const syncAt = (): void => {
+      atLab.hidden = !["multiple", "exact", "atLeast"].includes(rule.value);
+      at.step = rule.value === "multiple" ? "0.05" : "0.5";
+    };
+    rule.addEventListener("change", () => {
+      if (rule.value === "multiple" && !(parseFloat(at.value) > 0)) at.value = "1";
+      if ((rule.value === "exact" || rule.value === "atLeast") && !(parseFloat(at.value) > 3)) at.value = "12";
+      syncAt();
+    });
+    const cancel = document.createElement("button");
+    cancel.type = "button";
+    cancel.className = "docxedit-menu-item";
+    cancel.textContent = t("cancel");
+    const ok = document.createElement("button");
+    ok.type = "button";
+    ok.className = "docxedit-menu-item docxedit-dialog-primary";
+    ok.textContent = t("apply");
+    pop.append(
+      head("indentation"), row(field("indentLeftSideCm", left), ...(full ? [field("indentRightCm", right)] : [])),
+      ...(full ? [row(field("indentSpecial", special), field("indentByCm", by))] : []),
+      head("spacing"), row(field("spaceBeforePt", before), field("spaceAfterPt", after)),
+      row(field("lineSpacing", rule), atLab),
+      ...(full ? [head("textFlow"), keepNextLab, keepLinesLab, widowLab] : []),
+      ...(full && caps.pageBreak ? [pbbLab] : []),
+      row(cancel, ok),
+    );
+    (ok.parentElement as HTMLElement).classList.add("docxedit-dialog-actions");
+    wrap.appendChild(pop);
+    let targets: HTMLElement[] = [];
+    let saved: Range | null = null;
+    let opener: HTMLElement | null = null;
+    const CM = 96 / 2.54, PT = 4 / 3;
+    const round = (n: number): string => String(Math.round(n * 100) / 100);
+    const pageBreakBefore = (b: HTMLElement): boolean => {
+      const prev = b.previousElementSibling;
+      return b.getAttribute("data-rdoc-pbb") === "1" || (b.getAttribute("data-odt-break-before") === "page" && !b.hasAttribute("data-odt-masterpage")) || (!!prev && prev.getAttribute("data-docx-pagebreak") === "manual");
+    };
+    const fill = (b: HTMLElement): void => {
+      const ml = parseFloat(b.style.marginLeft) || 0, ti = parseFloat(b.style.textIndent) || 0;
+      left.value = round(ml / CM);
+      right.value = round((parseFloat(b.style.marginRight) || 0) / CM);
+      special.value = ti > 0 ? "first" : ti < 0 ? "hanging" : "";
+      by.value = ti ? round(Math.abs(ti) / CM) : "";
+      before.value = b.style.marginTop !== "" ? round((parseFloat(b.style.marginTop) || 0) / PT) : "";
+      after.value = b.style.marginBottom !== "" ? round((parseFloat(b.style.marginBottom) || 0) / PT) : "";
+      const lh = b.style.lineHeight;
+      if (/(pt|px)$/.test(lh)) {
+        rule.value = b.getAttribute("data-rdoc-line-rule") === "atLeast" ? "atLeast" : "exact";
+        at.value = round(parseFloat(lh) * (lh.endsWith("px") ? 0.75 : 1));
+      } else if (!lh || ["1", "1.15", "1.5", "2"].includes(lh)) {
+        rule.value = lh || "1";
+        at.value = "";
+      } else {
+        rule.value = "multiple";
+        at.value = lh;
+      }
+      if (!rule.value) rule.value = "1"; // an exact rule on a format without it
+      keepNext.checked = b.getAttribute("data-rdoc-keepnext") === "1";
+      keepLines.checked = b.getAttribute("data-rdoc-keeplines") === "1";
+      widow.checked = b.getAttribute("data-rdoc-widow") !== "0";
+      pbb.checked = pageBreakBefore(b);
+      syncAt();
+    };
+    const setFlag = (b: HTMLElement, attr: string, on: boolean, offValue: string | null = null): void => {
+      if (on) b.setAttribute(attr, "1");
+      else if (offValue) b.setAttribute(attr, offValue);
+      else b.removeAttribute(attr);
+    };
+    const apply = (): void => {
+      const len = (v: string, per: number): string => (v.trim() !== "" && Number.isFinite(parseFloat(v)) && parseFloat(v) !== 0 ? `${Math.round(parseFloat(v) * per * 100) / 100}px` : "");
+      for (const b of targets) {
+        b.style.marginLeft = len(left.value, CM);
+        if (full) {
+          b.style.marginRight = len(right.value, CM);
+          const ti = special.value ? len(by.value, CM) : "";
+          b.style.textIndent = ti && special.value === "hanging" ? `-${ti}` : ti;
+        }
+        // Spacing: an empty field leaves the style's value; 0 is an explicit "none".
+        for (const [inp, prop] of [[before, "marginTop"], [after, "marginBottom"]] as const) {
+          b.style[prop] = inp.value.trim() === "" ? "" : `${Math.max(0, Math.round((parseFloat(inp.value) || 0) * PT * 100) / 100)}px`;
+        }
+        b.removeAttribute("data-rdoc-line-rule");
+        const a = parseFloat(at.value);
+        if (rule.value === "multiple") b.style.lineHeight = a > 0 ? String(a) : "";
+        else if (rule.value === "exact" || rule.value === "atLeast") {
+          b.style.lineHeight = a > 0 ? `${a}pt` : "";
+          if (a > 0 && rule.value === "atLeast") b.setAttribute("data-rdoc-line-rule", "atLeast");
+        } else b.style.lineHeight = rule.value === "1" && !b.style.lineHeight ? "" : rule.value;
+        if (full) {
+          setFlag(b, "data-rdoc-keepnext", keepNext.checked);
+          setFlag(b, "data-rdoc-keeplines", keepLines.checked);
+          setFlag(b, "data-rdoc-widow", false, widow.checked ? null : "0");
+          if (caps.pageBreak && pbb.checked !== pageBreakBefore(b)) {
+            if (pbb.checked) b.setAttribute("data-rdoc-pbb", "1");
+            else {
+              b.removeAttribute("data-rdoc-pbb");
+              if (!b.hasAttribute("data-odt-masterpage")) b.removeAttribute("data-odt-break-before");
+              const prev = b.previousElementSibling;
+              if (prev?.getAttribute("data-docx-pagebreak") === "manual") prev.remove();
+            }
+          }
+          b.setAttribute("data-rdoc-pedit", "1");
+        }
+        if (!b.getAttribute("style")) b.removeAttribute("style");
+      }
+      close();
+      mark();
+      getActiveEl().dispatchEvent(new Event("input", { bubbles: true })); // reflow / repaginate
+      syncToolbarState();
+    };
+    const close = (): void => {
+      if (pop.hidden) return;
+      pop.hidden = true;
+      getActiveEl().focus({ preventScroll: true });
+      if (saved) { const sel = window.getSelection(); sel?.removeAllRanges(); sel?.addRange(saved); }
+      opener?.setAttribute("aria-expanded", "false");
+    };
+    ok.addEventListener("click", (e) => { e.stopPropagation(); apply(); });
+    cancel.addEventListener("click", (e) => { e.stopPropagation(); close(); });
+    pop.addEventListener("click", (e) => e.stopPropagation());
+    pop.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); close(); opener?.focus(); }
+      else if (e.key === "Enter" && (e.target as HTMLElement).tagName === "INPUT") { e.preventDefault(); apply(); }
+    });
+    const open = (anchor: HTMLElement): void => {
+      targets = selectedBlocks();
+      if (!targets.length) return;
+      const sel = window.getSelection();
+      saved = sel && sel.rangeCount ? sel.getRangeAt(0).cloneRange() : null;
+      opener = anchor;
+      fill(targets[0]!);
+      pop.hidden = false;
+      const vis = anchor.getBoundingClientRect().width > 0 ? anchor : toolbar;
+      const r = vis.getBoundingClientRect(), wr = wrap.getBoundingClientRect();
+      pop.style.top = `${r.bottom - wr.top + 2}px`;
+      fitX(pop, wrap, r.left - wr.left);
+      left.focus();
+    };
+    return { el: pop, open, close };
+  }
   // Reflect the current block's state on the two toggle items (add vs remove).
   const refreshSpaceItems = (): void => {
     const b = selectedBlocks()[0];
@@ -1461,6 +1670,7 @@ export function setupToolbar(deps: ToolbarDeps) {
     if (!shapesMenu.hidden && !shapesMenu.contains(e.target as Node) && !shapesBtn?.contains(e.target as Node)) shapesMenu.hidden = true;
     if (!listMenu.hidden && !listMenu.contains(e.target as Node) && !listNumBtn.contains(e.target as Node)) closeListMenu();
     if (!borderMenu.hidden && !borderMenu.contains(e.target as Node) && !borderBtn.contains(e.target as Node)) borderMenu.hidden = true;
+    if (!paraPop.el.hidden && !paraPop.el.contains(e.target as Node)) paraPop.close();
   };
   document.addEventListener("click", closeOverflow);
   toolbar.append(...toolbarItems, moreBtn);

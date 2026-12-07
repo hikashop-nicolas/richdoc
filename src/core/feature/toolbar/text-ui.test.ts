@@ -1,6 +1,7 @@
 import { beforeAll, describe, expect, it } from "vitest";
 import { strToU8, zipSync } from "fflate";
 import { createDocxEditor } from "../../../adapters/docx/index";
+import { createOdtEditor } from "../../../adapters/odt/index";
 
 beforeAll(() => {
   const g = globalThis as unknown as { ResizeObserver?: unknown };
@@ -21,10 +22,16 @@ const docx = (body: string) => zipSync({
 });
 const PARA = "<w:p><w:r><w:t>one two three</w:t></w:r></w:p>";
 
-export function mount(body = PARA) {
+const ODT_NS = 'xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0" xmlns:style="urn:oasis:names:tc:opendocument:xmlns:style:1.0" xmlns:fo="urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0"';
+const ODT = zipSync({
+  mimetype: [strToU8("application/vnd.oasis.opendocument.text"), { level: 0 }],
+  "content.xml": strToU8(`<?xml version="1.0"?><office:document-content ${ODT_NS}><office:body><office:text><text:p>one two three</text:p></office:text></office:body></office:document-content>`),
+});
+
+export function mount(body = PARA, odt = false) {
   const host = document.createElement("div");
   document.body.appendChild(host);
-  const ed = createDocxEditor(host, docx(body));
+  const ed = odt ? createOdtEditor(host, ODT) : createDocxEditor(host, docx(body));
   const doc = host.querySelector(".docxedit-doc") as HTMLElement;
   const select = (word: string, collapse = false) => {
     const walker = document.createTreeWalker(doc, NodeFilter.SHOW_TEXT);
@@ -119,6 +126,80 @@ describe("paragraph styles", () => {
     const styles = strFromU8(unzipSync(await m.ed.getBytes())["word/styles.xml"]!);
     expect(styles).toMatch(/<w:name w:val="Pull quote"\/>/);
     expect(styles).toMatch(/w:styleId="Quote"[\s\S]*<w:jc w:val="center"\/>/);
+    m.done();
+  });
+});
+
+describe("paragraph popover", () => {
+  const openPop = (m: ReturnType<typeof mount>) => {
+    m.select("two", true);
+    m.btn("Line spacing").click();
+    const item = Array.from(m.host.querySelectorAll<HTMLButtonElement>(".docxedit-menu-item")).find((b) => b.textContent === "Paragraph…")!;
+    item.click();
+    const pop = m.host.querySelector<HTMLElement>(".docxedit-para-pop")!;
+    expect(pop.hidden).toBe(false);
+    const field = (label: string) => Array.from(pop.querySelectorAll("label")).find((l) => l.textContent!.startsWith(label))!.querySelector<HTMLInputElement & HTMLSelectElement>("input, select")!;
+    return { pop, field };
+  };
+  const set = (el: HTMLInputElement | HTMLSelectElement, v: string | boolean) => {
+    if (typeof v === "boolean") (el as HTMLInputElement).checked = v; else el.value = v;
+    el.dispatchEvent(new Event("change"));
+  };
+
+  it("saves hanging and right indents, exact line height and the flow flags (docx)", async () => {
+    const m = mount();
+    const { pop, field } = openPop(m);
+    set(field("Left (cm)"), "2");
+    set(field("Right (cm)"), "1");
+    set(field("Special"), "hanging");
+    set(field("By (cm)"), "0.5");
+    set(field("Before (pt)"), "6");
+    set(field("Line spacing"), "exact");
+    set(field("At"), "18");
+    set(field("Keep with next"), true);
+    set(field("Widow and orphan control"), false);
+    set(field("Page break before"), true);
+    Array.from(pop.querySelectorAll("button")).find((b) => b.textContent === "Apply")!.click();
+    expect(pop.hidden).toBe(true);
+    const p = m.doc.querySelector("p")!;
+    expect(p.style.textIndent).toMatch(/^-/);
+    const { unzipSync, strFromU8 } = await import("fflate");
+    const xml = strFromU8(unzipSync(await m.ed.getBytes())["word/document.xml"]!);
+    expect(xml).toMatch(/<w:keepNext\/>/);
+    expect(xml).toMatch(/<w:pageBreakBefore\/>/);
+    expect(xml).toMatch(/<w:widowControl w:val="0"\/>/);
+    expect(xml).toMatch(/<w:spacing w:before="120" w:line="360" w:lineRule="exact"\/>/);
+    expect(xml).toMatch(/<w:ind w:left="1134" w:right="567" w:hanging="28[34]"\/>/);
+    m.done();
+  });
+
+  it("saves first line, at-least line height and keep flags (odt)", async () => {
+    const m = mount(PARA, true);
+    const { pop, field } = openPop(m);
+    set(field("Special"), "first");
+    set(field("By (cm)"), "1");
+    set(field("Line spacing"), "atLeast");
+    set(field("At"), "15");
+    set(field("Keep lines together"), true);
+    Array.from(pop.querySelectorAll("button")).find((b) => b.textContent === "Apply")!.click();
+    const { unzipSync, strFromU8 } = await import("fflate");
+    const xml = strFromU8(unzipSync(await m.ed.getBytes())["content.xml"]!);
+    expect(xml).toMatch(/fo:text-indent="1cm"/);
+    expect(xml).toMatch(/style:line-height-at-least="0\.529cm"/);
+    expect(xml).toMatch(/fo:keep-together="always"/);
+    m.done();
+  });
+
+  it("reopens with the paragraph's values", () => {
+    const m = mount();
+    const p = m.doc.querySelector("p")!;
+    p.style.textIndent = "48px";
+    p.style.lineHeight = "1.3";
+    const { field } = openPop(m);
+    expect(field("Special").value).toBe("first");
+    expect(field("By (cm)").value).toBe("1.27");
+    expect(field("Line spacing").value).toBe("multiple");
+    expect(field("At").value).toBe("1.3");
     m.done();
   });
 });

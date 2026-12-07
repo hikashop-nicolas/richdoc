@@ -163,7 +163,31 @@ function buildOdtTabStops(doc: Document, stops: { pos: number; val?: string; lea
 // Modeled style:paragraph-properties attributes (rebuilt from the DOM on save).
 const MODELED_PP_W = ["fo:text-align", "fo:margin-left", "fo:line-height", "fo:margin-top", "fo:margin-bottom", "fo:break-before", "fo:break-after", "fo:background-color", "fo:border", "fo:border-top", "fo:border-right", "fo:border-bottom", "fo:border-left"];
 
-function paraStyleFor(doc: Document, auto: Element, created: Map<string, string>, p: { align?: string; indentPx?: number; lineHeight?: number; spaceBeforePx?: number; spaceAfterPx?: number; parent?: string; breakBefore?: string; breakAfter?: string; masterPage?: string; tabStops?: { pos: number; val?: string; leader?: string }[]; shading?: string; borders?: BlockBorderSide[]; stashXml?: string | null }): string | null {
+// Attributes the paragraph popover owns once it has edited a paragraph.
+const PEDIT_PP_W = ["fo:text-indent", "fo:margin-right", "style:line-height-at-least", "fo:keep-with-next", "fo:keep-together", "fo:widows", "fo:orphans"];
+/** The paragraph popover's properties (first line / hanging, right indent, exact or at-least line
+    height, keep and widow flags, page break before) as ODF paragraph-properties attributes. */
+function popoverParaAttrs(el: HTMLElement): Record<string, string> | null {
+  const out: Record<string, string> = {};
+  const first = parseFloat(el.style.textIndent) || 0;
+  if (first) out["fo:text-indent"] = pxToCm(first);
+  const right = parseFloat(el.style.marginRight) || 0;
+  if (right > 0) out["fo:margin-right"] = pxToCm(right);
+  const lh = el.style.lineHeight;
+  if (/(pt|px)$/.test(lh)) {
+    const px = parseFloat(lh) * (lh.endsWith("pt") ? 4 / 3 : 1);
+    out[el.getAttribute("data-rdoc-line-rule") === "atLeast" ? "style:line-height-at-least" : "fo:line-height"] = pxToCm(px);
+  }
+  const flag = (a: string): string | null => el.getAttribute(a);
+  if (flag("data-rdoc-keepnext") === "1") out["fo:keep-with-next"] = "always";
+  if (flag("data-rdoc-keeplines") === "1") out["fo:keep-together"] = "always";
+  const widow = flag("data-rdoc-widow");
+  if (widow) { out["fo:widows"] = widow === "1" ? "2" : "0"; out["fo:orphans"] = widow === "1" ? "2" : "0"; }
+  if (flag("data-rdoc-pbb") === "1") out["fo:break-before"] = "page";
+  return Object.keys(out).length || el.hasAttribute("data-rdoc-pedit") ? out : null;
+}
+
+function paraStyleFor(doc: Document, auto: Element, created: Map<string, string>, p: { align?: string; indentPx?: number; lineHeight?: number; spaceBeforePx?: number; spaceAfterPx?: number; parent?: string; breakBefore?: string; breakAfter?: string; masterPage?: string; tabStops?: { pos: number; val?: string; leader?: string }[]; shading?: string; borders?: BlockBorderSide[]; stashXml?: string | null; extra?: Record<string, string> | null }): string | null {
   const a = p.align ? ODF_ALIGN[p.align] : undefined;
   const align = a && a !== "left" ? a : undefined;
   const indentPx = p.indentPx && p.indentPx > 0 ? Math.round(p.indentPx) : undefined;
@@ -174,9 +198,10 @@ function paraStyleFor(doc: Document, auto: Element, created: Map<string, string>
   const tabStops = p.tabStops && p.tabStops.length ? p.tabStops : undefined;
   const shading = p.shading || undefined; // 6-hex (no #) paragraph shading
   const borders = p.borders && p.borders.length ? p.borders : undefined;
+  const extra = p.extra ?? undefined; // paragraph popover attributes ({} = edited, all off)
   // With no direct formatting and no section break / tabs / stash, reference the named style.
-  if (!align && !indentPx && !lineHeight && before === undefined && after === undefined && !breakBefore && !breakAfter && !masterPage && !tabStops && !shading && !borders && !stashXml) return null;
-  const key = `p_${align ?? ""}_${indentPx ?? ""}_${lineHeight ?? ""}_${before ?? ""}_${after ?? ""}_${p.parent ?? ""}_${breakBefore ?? ""}_${breakAfter ?? ""}_${masterPage ?? ""}_${tabStops ? JSON.stringify(tabStops) : ""}_${shading ?? ""}_${borders ? borders.map((b) => `${b.side}${b.px}${b.style}${b.hex}`).join(",") : ""}_${stashXml ?? ""}`;
+  if (!align && !indentPx && !lineHeight && before === undefined && after === undefined && !breakBefore && !breakAfter && !masterPage && !tabStops && !shading && !borders && !stashXml && !(extra && Object.keys(extra).length)) return null;
+  const key = `p_${align ?? ""}_${indentPx ?? ""}_${lineHeight ?? ""}_${before ?? ""}_${after ?? ""}_${p.parent ?? ""}_${breakBefore ?? ""}_${breakAfter ?? ""}_${masterPage ?? ""}_${tabStops ? JSON.stringify(tabStops) : ""}_${shading ?? ""}_${borders ? borders.map((b) => `${b.side}${b.px}${b.style}${b.hex}`).join(",") : ""}_${stashXml ?? ""}_${extra ? JSON.stringify(extra) : ""}`;
   const existing = created.get(key);
   if (existing) return existing;
   const name = `OT_p${created.size}`;
@@ -192,6 +217,7 @@ function paraStyleFor(doc: Document, auto: Element, created: Map<string, string>
       pp = st.getElementsByTagName("style:paragraph-properties")[0] ?? null;
       if (pp) {
         for (const attr of MODELED_PP_W) pp.removeAttribute(attr);
+        if (extra) for (const attr of PEDIT_PP_W) pp.removeAttribute(attr); // set in the paragraph popover
         if (tabStops) for (const ts0 of Array.from(pp.getElementsByTagName("style:tab-stops"))) ts0.remove();
       }
     }
@@ -215,6 +241,7 @@ function paraStyleFor(doc: Document, auto: Element, created: Map<string, string>
   if (breakAfter) pp.setAttributeNS(NS.fo, "fo:break-after", breakAfter);
   if (shading) pp.setAttributeNS(NS.fo, "fo:background-color", `#${shading}`);
   for (const b of borders ?? []) pp.setAttributeNS(NS.fo, `fo:border-${b.side}`, `${pxToCm(b.px)} ${b.style} #${b.hex.toLowerCase()}`);
+  for (const [k, v] of Object.entries(extra ?? {})) if (v) pp.setAttributeNS(k.startsWith("style:") ? NS.style : NS.fo, k, v);
   const ts = buildOdtTabStops(doc, tabStops);
   if (ts) pp.appendChild(ts);
   const reused = equivalentStyleName(auto, st);
@@ -1545,7 +1572,7 @@ function htmlBlockToOdf(node: Node, ctx: OdfCtx): Element | null {
     const name = paraStyleFor(ctx.doc, ctx.auto, ctx.created, {
       align: el.style.textAlign || undefined,
       indentPx: parseFloat(el.style.marginLeft) || undefined,
-      lineHeight: parseFloat(el.style.lineHeight) || undefined,
+      lineHeight: /(pt|px)$/.test(el.style.lineHeight) ? undefined : parseFloat(el.style.lineHeight) || undefined,
       spaceBeforePx: el.style.marginTop !== "" ? parseFloat(el.style.marginTop) || 0 : undefined,
       spaceAfterPx: el.style.marginBottom !== "" ? parseFloat(el.style.marginBottom) || 0 : undefined,
       parent: base,
@@ -1556,6 +1583,7 @@ function htmlBlockToOdf(node: Node, ctx: OdfCtx): Element | null {
       shading: toHex6(el.style.backgroundColor) || undefined,
       borders: blockBorders(el),
       stashXml: el.getAttribute("data-odt-ppr"),
+      extra: popoverParaAttrs(el),
     });
     // direct formatting -> an automatic style (parented to the named one); otherwise the named style itself
     if (name) block.setAttributeNS(NS.text, "text:style-name", name);

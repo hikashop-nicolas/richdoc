@@ -212,6 +212,9 @@ export interface Capabilities {
   lineNumbering: "full" | "basic" | false;
   /** Page-content vertical alignment authoring (docx w:vAlign; odt has no equivalent). */
   pageVAlign: boolean;
+  /** The paragraph popover's first-line / hanging and right indents, exact line heights and keep
+      flags save (docx, odt); without it only left indent, spacing and line multiples show. */
+  paragraphProps?: boolean;
   /** Pictures in front of or behind the text are offset from their paragraph (odt anchors to the
       paragraph or a character) rather than from the page (docx). */
   floatsFromParagraph?: boolean;

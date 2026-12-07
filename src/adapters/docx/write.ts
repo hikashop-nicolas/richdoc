@@ -1142,7 +1142,16 @@ function makeParagraph(ctx: DocxCtx, src: HTMLElement, opts: { heading?: number;
   const p = ctx.doc.createElementNS(W, "w:p");
   const jc = JC_BY_ALIGN[src.style.textAlign || ""];
   const indentPx = parseFloat(src.style.marginLeft) || 0;
-  const lineHeight = parseFloat(src.style.lineHeight) || 0; // unitless multiple
+  const rightPx = parseFloat(src.style.marginRight) || 0;
+  const firstPx = parseFloat(src.style.textIndent) || 0; // > 0 first line, < 0 hanging
+  // A unitless line-height is a multiple; pt / px is an exact (or at-least) height.
+  const lhRaw = src.style.lineHeight;
+  const lhFixed = /(pt|px)$/.test(lhRaw) ? Math.round(parseFloat(lhRaw) * (lhRaw.endsWith("pt") ? 20 : 15)) : 0;
+  const lineHeight = lhFixed ? 0 : parseFloat(lhRaw) || 0;
+  const lineRule = src.getAttribute("data-rdoc-line-rule") === "atLeast" ? "atLeast" : "exact";
+  // Paragraph popover flags ("1" on, "0" off); data-rdoc-pedit says the DOM owns them over the stash.
+  const pEdited = src.hasAttribute("data-rdoc-pedit");
+  const flags: [string, string | null][] = [["w:keepNext", src.getAttribute("data-rdoc-keepnext")], ["w:keepLines", src.getAttribute("data-rdoc-keeplines")], ["w:pageBreakBefore", src.getAttribute("data-rdoc-pbb")], ["w:widowControl", src.getAttribute("data-rdoc-widow")]];
   // Space before/after: only when set inline (margin-top/bottom present), so 0 round-trips too.
   const hasBefore = src.style.marginTop !== "";
   const hasAfter = src.style.marginBottom !== "";
@@ -1160,7 +1169,7 @@ function makeParagraph(ctx: DocxCtx, src: HTMLElement, opts: { heading?: number;
   const shadeHex = toHex6(src.style.backgroundColor); // paragraph shading -> w:shd
   const borders = blockBorders(src); // paragraph borders -> w:pBdr
   const pprStash = src.getAttribute("data-docx-ppr"); // unmodeled original pPr content to merge back
-  if (opts.heading || namedStyle || opts.listNumId || jc || revPara || sectXml || regenSect || tabStops || shadeHex || borders.length || indentPx > 0 || lineHeight > 0 || hasBefore || hasAfter || pprStash) {
+  if (opts.heading || namedStyle || opts.listNumId || jc || revPara || sectXml || regenSect || tabStops || shadeHex || borders.length || indentPx > 0 || rightPx > 0 || firstPx || lineHeight > 0 || lhFixed || hasBefore || hasAfter || pprStash || flags.some(([, v]) => v)) {
     const pPr = ctx.doc.createElementNS(W, "w:pPr");
     if (opts.heading || namedStyle) {
       const st = ctx.doc.createElementNS(W, "w:pStyle");
@@ -1202,19 +1211,21 @@ function makeParagraph(ctx: DocxCtx, src: HTMLElement, opts: { heading?: number;
     const tabsEl = wTabsEl(ctx.doc, tabStops);
     if (tabsEl) pPr.appendChild(tabsEl);
     // schema order: w:spacing and w:ind come before w:jc; line + before/after share one element
-    if (lineHeight > 0 || hasBefore || hasAfter) {
+    if (lineHeight > 0 || lhFixed || hasBefore || hasAfter) {
       const sp = ctx.doc.createElementNS(W, "w:spacing");
       if (hasBefore) sp.setAttributeNS(W, "w:before", String(Math.round(beforePx * 15)));
       if (hasAfter) sp.setAttributeNS(W, "w:after", String(Math.round(afterPx * 15)));
-      if (lineHeight > 0) {
-        sp.setAttributeNS(W, "w:line", String(Math.round(lineHeight * 240)));
-        sp.setAttributeNS(W, "w:lineRule", "auto");
+      if (lineHeight > 0 || lhFixed) {
+        sp.setAttributeNS(W, "w:line", String(lhFixed || Math.round(lineHeight * 240)));
+        sp.setAttributeNS(W, "w:lineRule", lhFixed ? lineRule : "auto");
       }
       pPr.appendChild(sp);
     }
-    if (indentPx > 0) {
+    if (indentPx > 0 || rightPx > 0 || firstPx) {
       const ind = ctx.doc.createElementNS(W, "w:ind");
-      ind.setAttributeNS(W, "w:left", String(Math.round(indentPx * 15)));
+      if (indentPx > 0) ind.setAttributeNS(W, "w:left", String(Math.round(indentPx * 15)));
+      if (rightPx > 0) ind.setAttributeNS(W, "w:right", String(Math.round(rightPx * 15)));
+      if (firstPx) ind.setAttributeNS(W, firstPx > 0 ? "w:firstLine" : "w:hanging", String(Math.round(Math.abs(firstPx) * 15)));
       pPr.appendChild(ind);
     }
     if (jc) {
@@ -1242,7 +1253,13 @@ function makeParagraph(ctx: DocxCtx, src: HTMLElement, opts: { heading?: number;
       const sect = importPassthrough(ctx, sectXml);
       if (sect) pPr.appendChild(sect);
     }
-    if (pprStash) mergePPr(ctx, pPr, pprStash);
+    for (const [tag, v] of flags) {
+      if (v !== "1" && !(v === "0" && tag === "w:widowControl")) continue; // widow control is on by default
+      const e = ctx.doc.createElementNS(W, tag);
+      if (v === "0") e.setAttributeNS(W, "w:val", "0");
+      insertInOrder(pPr, e, PPR_ORDER);
+    }
+    if (pprStash) mergePPr(ctx, pPr, pprStash, pEdited);
     p.appendChild(pPr);
   }
   dropPlaceholderBr(src);
@@ -1270,17 +1287,23 @@ function dropPlaceholderBr(el: Element): void {
 // Modeled pPr children (owned by the DOM state and rebuilt in makeParagraph);
 // w:spacing and w:ind get attribute-level treatment in mergePPr instead.
 const MODELED_PPR_W = new Set(["w:pStyle", "w:numPr", "w:pBdr", "w:shd", "w:tabs", "w:jc", "w:rPr", "w:sectPr", "w:pageBreakBefore"]);
+const PEDIT_PPR_W = new Set(["w:keepNext", "w:keepLines", "w:widowControl"]);
 
 /** Merge the stashed original pPr's unmodeled content into the freshly built pPr, at
     schema position. For w:spacing/w:ind only the unmodeled attributes are carried over
     (exact/atLeast line rules, first-line and hanging indents, ...); the DOM wins on the
     modeled ones so removals stick. */
-function mergePPr(ctx: DocxCtx, pPr: Element, stashXml: string): void {
+function mergePPr(ctx: DocxCtx, pPr: Element, stashXml: string, edited = false): void {
   const base = importPassthrough(ctx, stashXml);
   if (!base || base.tagName !== "w:pPr") return;
   for (const c of Array.from(base.children)) {
     const tag = c.tagName;
     if (MODELED_PPR_W.has(tag)) continue;
+    if (edited) {
+      // Set in the paragraph popover: the DOM owns indents, line rule and the flow flags.
+      if (PEDIT_PPR_W.has(tag)) continue;
+      for (const a of tag === "w:ind" ? ["w:right", "w:end", "w:firstLine", "w:hanging", "w:firstLineChars", "w:hangingChars", "w:rightChars", "w:endChars"] : tag === "w:spacing" ? ["w:line", "w:lineRule"] : []) c.removeAttribute(a);
+    }
     if (tag === "w:spacing" || tag === "w:ind") {
       c.removeAttribute(tag === "w:spacing" ? "w:before" : "w:left");
       c.removeAttribute(tag === "w:spacing" ? "w:after" : "w:start");
