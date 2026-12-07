@@ -65,6 +65,19 @@ describe.skipIf(!existsSync(CORPUS))("LibreOffice-oracle corpus", () => {
         variants++;
       }
     }
+    // An .odt's text boxes, flagged as edited in every way: what was read is written as read.
+    for (const name of names.filter((n) => n.endsWith(".odt"))) {
+      let found = false;
+      const out = await roundTrip(name, new Uint8Array(readFileSync(join(CORPUS, name))), (html) => {
+        const root = document.createElement("div");
+        root.innerHTML = html;
+        root.querySelectorAll<HTMLElement>(".docx-shape[data-odt-textbox]").forEach((s) => { found = true; s.setAttribute("data-shape-dirty", "look wrap text"); });
+        return root.innerHTML;
+      });
+      if (!found) continue;
+      writeFileSync(join(OUT, name.replace(/\.odt$/, "~rebuilt.odt")), out);
+      variants++;
+    }
     expect(readdirSync(OUT).length).toBe(names.length + variants);
     // 60s, not vitest's 5s default: these round-trip every fixture, and under the full
     // suite's parallel load that runs past five seconds and fails as a timeout.

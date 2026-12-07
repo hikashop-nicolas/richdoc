@@ -88,6 +88,7 @@ interface RCtx {
   changes: Map<string, ChangeInfo>; // tracked-change id -> metadata
   openIns: Set<string>; // insertion ranges currently open (reopened per paragraph)
   graphicStyles: Map<string, GraphicStyleInfo>; // graphic style-name -> wrap properties
+  hoist?: string[]; // block text boxes met in the paragraph being read, to place before it
   paraBreaks: Map<string, ParaBreak>; // paragraph style-name -> section break (the odt sectPr equivalent)
   listStarts: Map<string, number>; // list style-name -> level-1 start number
   listRun: { last: number }; // running end-count of the last level-1 ordered list (for continue-numbering)
@@ -349,13 +350,21 @@ function previewUrl(b: Uint8Array): string | null {
   return wmf || emf ? metafileToSvgUrl(b) ?? null : null;
 }
 
-/** A draw:frame holding only a draw:text-box of paragraphs -> an editable text box, as a
- *  docx text box is shown. The frame is stashed: one left untouched is written back as read. */
-function textBoxHtml(frame: Element, ctx: RCtx): string | null {
+/** A draw:frame holding a draw:text-box -> an editable text box (a block one for tables or the page). */
+function textBoxHtml(frame: Element, ctx: RCtx, level: "inline" | "block" = "inline"): string | null {
   const kids = Array.from(frame.children).filter((c) => c.tagName !== "svg:title" && c.tagName !== "svg:desc");
   const tb = kids[0];
   if (kids.length !== 1 || tb?.tagName !== "draw:text-box") return null;
-  if (Array.from(tb.children).some((c) => c.tagName !== "text:p" && c.tagName !== "text:h") || tb.getElementsByTagName("draw:frame").length) return null;
+  const blocks = Array.from(tb.children);
+  const simple = blocks.every((c) => c.tagName === "text:p" || c.tagName === "text:h");
+  if (!blocks.every((c) => /^(text:p|text:h|text:list|table:table)$/.test(c.tagName))) return null;
+  // Pictures and formulas inside are edited as in the body; a nested box or drawing is not.
+  const nested = Array.from(tb.getElementsByTagName("*")).some((c) => c.tagName === "draw:text-box" || isShapeTag(c.tagName));
+  if (nested) return null;
+  const anchor = frame.getAttribute("text:anchor-type") ?? "paragraph";
+  const page = anchor === "page";
+  const block = level === "block" || page || !simple;
+  if (block && (anchor === "as-char" || anchor === "char" && !simple || (level === "inline" && !ctx.hoist))) return null;
   const w = lenToPx(frame.getAttribute("svg:width")) ?? 192;
   const h = lenToPx(frame.getAttribute("svg:height")) ?? lenToPx(tb.getAttribute("fo:min-height")) ?? 48;
   const gs = ctx.graphicStyles.get(frame.getAttribute("draw:style-name") ?? "");
@@ -363,18 +372,39 @@ function textBoxHtml(frame: Element, ctx: RCtx): string | null {
   const border = parseOdtBorder(gs?.border);
   css.push(border ? `border:${border}` : "border:none");
   if (gs?.bg && gs.bg !== "transparent") css.push(`background-color:${gs.bg}`);
-  const pad = lenToPx(gs?.padding) ?? 0;
-  const body = Array.from(tb.children).map((c) => blockToHtml(c, ctx)).join("");
+  const p0 = lenToPx(gs?.padding) ?? 0;
+  const pad = [0, 1, 2, 3].map((i) => `${Math.round(lenToPx(gs?.pads?.[i]) ?? p0)}px`).join(" ");
+  // Real blocks in a block box; spans that keep the surrounding paragraph whole otherwise.
+  const saved = ctx.hoist;
+  ctx.hoist = undefined;
+  const inner = blocks.map((c) => blockToHtml(c, ctx)).join("");
+  ctx.hoist = saved;
+  const body = block ? inner || "<p><br></p>" : inlineBlocks(inner) || '<span class="docx-tb-p"><br></span>';
   const lay = readOdtLayout(frame, ctx.graphicStyles, lenToPx);
+  let wrap = lay?.wrap ?? "inline";
+  // On the page, text cannot flow around it in the editor: it floats over (or under) the text.
+  if (page && wrap !== "behind") wrap = "front";
   let attrs = "";
-  if (lay) {
-    attrs = ` data-shape-wrap="${lay.wrap}" data-shape-align="${lay.align}"`;
-    if (lay.wrap === "behind" || lay.wrap === "front") {
-      const x = Math.round(lay.x), y = Math.round(lay.y);
-      attrs += ` data-shape-relh="${lay.relh === "page" ? "page" : "margin"}" data-shape-relv="${lay.relv ?? "para"}" data-shape-x="${x}" data-shape-y="${y}" style="left:${x}px;top:${y}px"`;
+  if (wrap !== "inline") {
+    attrs = ` data-shape-wrap="${wrap}" data-shape-align="${lay?.align ?? "left"}"`;
+    if (wrap === "behind" || wrap === "front") {
+      // Offsets from the page, its text area or the paragraph, as the style says.
+      const ref = (v: string | undefined, def: "page" | "para") => (!v ? def : v === "page-content" ? "margin" : /^page/.test(v) ? "page" : page ? "page" : "para");
+      const relh = ref(gs?.hrel, page ? "page" : "para"), relv = ref(gs?.vrel, page ? "page" : "para");
+      const hpos = gs?.hpos ?? "", x = Math.round(lay?.x ?? 0), y = Math.round(lay?.y ?? 0);
+      // Aligned across its reference rather than offset: placed by that alignment.
+      const alignh = /^(left|center|right)$/.test(hpos) ? hpos : "";
+      attrs += ` data-shape-relh="${relh}" data-shape-relv="${relv}"${alignh ? ` data-shape-alignh="${alignh}"` : ` data-shape-x="${x}"`} data-shape-y="${y}" style="${alignh ? "" : `left:${x}px;`}top:${y}px"`;
     }
   }
-  return `<span class="docx-shape" contenteditable="false" data-odt-textbox${passthroughAttr(frame)}${attrs}><span class="docx-shape-box" style="${css.join(";")}"><span class="docx-shape-body" contenteditable="true" style="padding:${Math.round(pad)}px">${inlineBlocks(body) || '<span class="docx-tb-p"><br></span>'}</span></span></span>`;
+  if (page) attrs += ` data-shape-page="${Number(frame.getAttribute("text:anchor-page-number")) || 1}"`;
+  // What was read, so the writer rewrites only what the user then changed.
+  const base = { w: Math.round(w), h: Math.round(h), border: border ?? "none", bg: gs?.bg && gs.bg !== "transparent" ? gs.bg : "", pad, wrap, align: lay?.align ?? "left", hrel: gs?.hrel, vrel: gs?.vrel };
+  attrs += ` data-odt-base="${escapeAttr(JSON.stringify(base))}"`;
+  if (block) {
+    return `<div class="docx-shape" contenteditable="false" data-odt-textbox data-odt-block${passthroughAttr(frame)}${attrs}><div class="docx-shape-box" style="${css.join(";")}"><div class="docx-shape-body" contenteditable="true" style="padding:${pad}">${body}</div></div></div>`;
+  }
+  return `<span class="docx-shape" contenteditable="false" data-odt-textbox${passthroughAttr(frame)}${attrs}><span class="docx-shape-box" style="${css.join(";")}"><span class="docx-shape-body" contenteditable="true" style="padding:${pad}">${body}</span></span></span>`;
 }
 
 /** A draw:frame holding a draw:object that resolves to an embedded formula -> an equation span
@@ -907,9 +937,12 @@ function inlineToHtml(el: Element, ctx: RCtx): string {
         html += `<a href="${escapeHtml(href)}">${inlineToHtml(child, ctx)}</a>`;
         break;
       }
-      case "draw:frame":
-        html += textBoxHtml(child, ctx) ?? frameMathHtml(child, ctx) ?? imageHtml(child, ctx);
+      case "draw:frame": {
+        const box = textBoxHtml(child, ctx);
+        if (box?.startsWith("<div")) ctx.hoist!.push(box);
+        else html += box ?? frameMathHtml(child, ctx) ?? imageHtml(child, ctx);
         break;
+      }
       case "office:annotation": {
         const name = child.getAttribute("office:name") ?? `c${ctx.threads.length}`;
         const m = readAnnotation(child);
@@ -1133,6 +1166,16 @@ function odtTableHtml(el: Element, ctx: RCtx): string {
   return `<table class="docx-table" contenteditable="false"${passthroughAttr(el)}${indStyle}${tableStyle}${colsAttr}>${rows}</table>`;
 }
 
+/** Run `f` collecting the block text boxes it meets; returns its HTML and theirs. */
+function withHoist(ctx: RCtx, f: () => string): [string, string] {
+  const saved = ctx.hoist;
+  ctx.hoist = [];
+  const html = f();
+  const boxes = ctx.hoist.join("");
+  ctx.hoist = saved;
+  return [html, boxes];
+}
+
 function blockToHtml(el: Element, ctx: RCtx): string {
   const alignAttr = (): string => {
     const pf = ctx.paras.get(el.getAttribute("text:style-name") ?? "");
@@ -1187,8 +1230,8 @@ function blockToHtml(el: Element, ctx: RCtx): string {
     case "text:h": {
       ctx.script.script = leadingScript(el.textContent ?? "");
       const lvl = Math.min(3, Math.max(1, parseInt(el.getAttribute("text:outline-level") ?? "1", 10) || 1));
-      const inner = inlineToHtml(el, ctx);
-      return `${before}<h${lvl}${alignAttr()}${breakAttr}${tabAttr}${pprAttr}>${inner || "<br>"}</h${lvl}>${after}`;
+      const [inner, boxes] = withHoist(ctx, () => inlineToHtml(el, ctx));
+      return `${before}${boxes}<h${lvl}${alignAttr()}${breakAttr}${tabAttr}${pprAttr}>${inner || "<br>"}</h${lvl}>${after}`;
     }
     case "text:list":
       return listToHtml(el, ctx);
@@ -1196,12 +1239,15 @@ function blockToHtml(el: Element, ctx: RCtx): string {
       return odtTableHtml(el, ctx);
     case "text:p": {
       ctx.script.script = leadingScript(el.textContent ?? "");
-      const inner = inlineToHtml(el, ctx);
+      const [inner, boxes] = withHoist(ctx, () => inlineToHtml(el, ctx));
       // A paragraph carrying a caption sequence field is a figure/table/equation caption (type from the seq name).
       const capKind = /data-seq="[^"]*[Tt]able/.test(inner) ? "table" : /data-seq="[^"]*[Ee]quation/.test(inner) ? "equation" : "figure";
       const capAttr = inner.includes('data-field="seq"') ? ` data-rdoc-caption="${capKind}"` : "";
-      return `${before}<p${alignAttr()}${namedAttr()}${breakAttr}${tabAttr}${pprAttr}${capAttr}>${inner || "<br>"}</p>${after}`;
+      return `${before}${boxes}<p${alignAttr()}${namedAttr()}${breakAttr}${tabAttr}${pprAttr}${capAttr}>${inner || "<br>"}</p>${after}`;
     }
+    case "draw:frame":
+      // A text box anchored to the page sits in the body itself, placed from the page.
+      return textBoxHtml(el, ctx, "block") ?? blockPass(el);
     default:
       // A page-anchored shape sits in the body itself: drawn from the page's corner.
       if (isShapeTag(el.tagName)) return shapeHtml(el, ctx.shapes, "block") ?? blockPass(el);
