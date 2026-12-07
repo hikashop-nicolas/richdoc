@@ -264,6 +264,7 @@ export const docxShapeHooks: ShapeHooks = {
     return galleryCache;
   },
   textBox: true,
+  options: true,
   retypable,
   retype(shape, id) {
     retypeFrom(shape, docxShapeHooks.create!(id)!);

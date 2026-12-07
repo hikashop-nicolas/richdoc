@@ -576,6 +576,43 @@ function setShapePaint(spPr: Element, look: ReturnType<typeof shapeLookOf>): voi
   spPr.insertBefore(ln, after);
 }
 
+/** A shape's rotation, fill transparency, dashes, text insets and vertical anchor, from its
+ *  box's and text body's CSS, onto its wps:spPr and wps:bodyPr. */
+function applyShapeExtras(spPr: Element, bodyPr: Element | undefined, el: HTMLElement): void {
+  const box = el.querySelector<HTMLElement>(":scope > .docx-shape-box");
+  if (!box) return;
+  const doc = spPr.ownerDocument;
+  const kidOf = (p: Element | undefined, name: string) => Array.from(p?.children ?? []).find((c) => c.localName === name);
+  const deg = Number(/rotate\(\s*(-?[\d.]+)deg/.exec(box.style.transform)?.[1]) || 0;
+  const xfrm = kidOf(spPr, "xfrm");
+  const rot = Math.round(((deg % 360) + 360) % 360 * 60000);
+  if (xfrm) { if (rot) xfrm.setAttribute("rot", String(rot)); else xfrm.removeAttribute("rot"); }
+  const clr = kidOf(kidOf(spPr, "solidFill"), "srgbClr");
+  const a = /rgba\([^)]*,\s*([\d.]+)\s*\)/.exec(box.style.backgroundColor)?.[1];
+  if (clr) {
+    for (const c of Array.from(clr.children)) if (c.localName === "alpha") c.remove();
+    if (a !== undefined && Number(a) < 1) { const al = doc.createElementNS(NS_A, "a:alpha"); al.setAttribute("val", String(Math.round(Number(a) * 100000))); clr.appendChild(al); }
+  }
+  const ln = kidOf(spPr, "ln");
+  if (ln) {
+    for (const c of Array.from(ln.children)) if (c.localName === "prstDash" || c.localName === "custDash") c.remove();
+    const st = box.style.borderTopStyle;
+    if (st === "dashed" || st === "dotted") {
+      const d = doc.createElementNS(NS_A, "a:prstDash");
+      d.setAttribute("val", st === "dashed" ? "dash" : "sysDot");
+      const after = Array.from(ln.children).find((c) => !/^(noFill|solidFill|gradFill|pattFill)$/.test(c.localName)) ?? null;
+      ln.insertBefore(d, after);
+    }
+  }
+  const body = box.querySelector<HTMLElement>(":scope > .docx-shape-body");
+  if (bodyPr && body) {
+    const pad = [body.style.paddingTop, body.style.paddingRight, body.style.paddingBottom, body.style.paddingLeft].map((v) => parseFloat(v));
+    ["tIns", "rIns", "bIns", "lIns"].forEach((k, i) => { if (Number.isFinite(pad[i]!)) bodyPr.setAttribute(k, String(Math.round((pad[i]! * PX_EMU) / 360) * 360)); }); // on a 0.01 mm grid
+    const jc = body.style.justifyContent;
+    bodyPr.setAttribute("anchor", jc === "center" ? "ctr" : jc === "flex-end" ? "b" : "t");
+  }
+}
+
 /** Rebuild a w:txbxContent from an edited text box body. */
 function fillTxbx(ctx: DocxCtx, txbx: Element, body: Element): void {
   while (txbx.firstChild) txbx.removeChild(txbx.firstChild);
@@ -634,6 +671,7 @@ function shapeRun(ctx: DocxCtx, el: HTMLElement): Element | null {
       const aExt = spPr?.getElementsByTagNameNS(NS_A, "xfrm")[0]?.getElementsByTagNameNS(NS_A, "ext")[0];
       if (aExt && look.w && look.h) { aExt.setAttribute("cx", String(look.w)); aExt.setAttribute("cy", String(look.h)); }
       if (spPr) setShapePaint(spPr, look);
+      if (spPr) applyShapeExtras(spPr, Array.from(sps[0]!.children).find((c) => c.localName === "bodyPr"), el);
     } else if (sps.length > 1) {
       // A group: its new size goes on the group (its members keep their child coordinates, which
       // Word stretches to it); each member box carries its own look, in the members' order.
@@ -835,6 +873,7 @@ function newShapeRun(ctx: DocxCtx, el: HTMLElement, body: Element | undefined): 
   if (!run) return null;
   const spPr = run.getElementsByTagNameNS(NS_WPS, "spPr")[0];
   if (spPr) setShapePaint(spPr, look);
+  if (spPr) applyShapeExtras(spPr, run.getElementsByTagNameNS(NS_WPS, "bodyPr")[0], el);
   const adj = shapeAdjust(el);
   if (spPr && adj) setAvLst(spPr, adj);
   const ln = spPr?.getElementsByTagNameNS(NS_A, "ln")[0];

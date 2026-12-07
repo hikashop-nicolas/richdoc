@@ -39,6 +39,12 @@ export function paintShapeGeom(box: HTMLElement): void {
     }
     p.setAttribute("fill", mode === "none" || !fill ? "none" : shadeColor(fill, SHADE[mode] ?? 0));
     if (p.getAttribute("data-stroke") === "0" || !line) p.setAttribute("stroke", "none");
-    else { p.setAttribute("stroke", line); p.setAttribute("stroke-width", String(bw)); }
+    else {
+      p.setAttribute("stroke", line);
+      p.setAttribute("stroke-width", String(bw));
+      // The box's dashes or dots on the drawn outline.
+      const dash = st.borderTopStyle === "dashed" ? `${bw * 4} ${bw * 3}` : st.borderTopStyle === "dotted" ? `${bw} ${bw * 2}` : "";
+      if (dash) p.setAttribute("stroke-dasharray", dash); else p.removeAttribute("stroke-dasharray");
+    }
   }
 }

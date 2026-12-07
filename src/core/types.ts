@@ -340,6 +340,9 @@ export interface ShapeHooks {
   retype?(shape: HTMLElement, id: string): void;
   /** Whether a shape without data-shape-prst can change type all the same (a read one). */
   retypable?(shape: HTMLElement): boolean;
+  /** A box shape's rotation, dashes, fill transparency, text insets and anchor and typed
+   *  position are saved (the shape bar's Shape options panel). */
+  options?: boolean;
 }
 
 /** The irreducible per-format layer: parse, serialize, comment markers, feature flags. */
