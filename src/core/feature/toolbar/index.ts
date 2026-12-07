@@ -95,9 +95,13 @@ export function setupToolbar(deps: ToolbarDeps) {
   // syncToolbarState refers to them, so the holder is declared up front.
   let styles: ReturnType<typeof setupStyles> | null = null;
 
+  // The last formatting command, for F4 (repeat).
+  let lastAction: (() => void) | null = null;
+  const REPEATABLE = new Set(["bold", "italic", "underline", "strikeThrough", "superscript", "subscript", "foreColor", "hiliteColor", "fontName", "justifyLeft", "justifyCenter", "justifyRight", "justifyFull", "insertUnorderedList", "insertOrderedList", "removeFormat", "formatBlock"]);
   const exec = (cmd: string, val?: string) => {
     getActiveEl().focus();
     document.execCommand(cmd, false, val);
+    if (REPEATABLE.has(cmd)) lastAction = () => { beginFormatChange(); exec(cmd, val); };
     mark();
     syncToolbarState();
   };
@@ -111,6 +115,7 @@ export function setupToolbar(deps: ToolbarDeps) {
   // Wrap the current selection in a span carrying one CSS property (for font size, which
   // has no execCommand equivalent in CSS mode). No-op on a collapsed selection.
   const styleSel = (prop: string, val: string) => {
+    lastAction = () => { beginFormatChange(); styleSel(prop, val); };
     getActiveEl().focus();
     const sel = window.getSelection();
     if (!sel || !sel.rangeCount) return;
@@ -426,8 +431,8 @@ export function setupToolbar(deps: ToolbarDeps) {
   const italicBtn = btn("I", withSc(t("italic"), "I"), () => { beginFormatChange(); exec("italic"); }, "docxedit-tb-italic");
   const underlineBtn = btn("U", withSc(t("underline"), "U"), () => { beginFormatChange(); exec("underline"); }, "docxedit-tb-underline");
   const strikeBtn = btn("S", t("strikethrough"), () => { beginFormatChange(); exec("strikeThrough"); }, "docxedit-tb-strike");
-  const supBtn = iconBtn(supIcon, t("superscript"), () => { beginFormatChange(); exec("superscript"); });
-  const subBtn = iconBtn(subIcon, t("subscript"), () => { beginFormatChange(); exec("subscript"); });
+  const supBtn = iconBtn(supIcon, withSc(t("superscript"), "=", { shift: true }), () => { beginFormatChange(); exec("superscript"); });
+  const subBtn = iconBtn(subIcon, withSc(t("subscript"), "="), () => { beginFormatChange(); exec("subscript"); });
   // Small caps and all caps have no editing command: a span with the CSS property, turned off
   // with the property's plain value so an outer setting is undone too.
   const caretEl = (): HTMLElement | null => {
@@ -843,6 +848,7 @@ export function setupToolbar(deps: ToolbarDeps) {
   lineSpacingMenu.className = "docxedit-menu";
   lineSpacingMenu.hidden = true;
   const setLineHeight = (v: string): void => {
+    lastAction = () => setLineHeight(v);
     getActiveEl().focus();
     for (const b of selectedBlocks()) b.style.lineHeight = v;
     mark();
@@ -1937,6 +1943,16 @@ export function setupToolbar(deps: ToolbarDeps) {
     if (dir === 1) indentLi(li); else outdentLi(li);
     if (r && sel) { sel.removeAllRanges(); sel.addRange(r); } // moving the item drops the caret
     labelStyledLists(getActiveEl());
+  }, more: {
+    clearChar: clearCharFormatting,
+    lineHeight: setLineHeight,
+    pageBreak: caps.pageBreak ? insertPageBreak : null,
+    paragraphStyle: (v) => styles?.applyParagraphStyle(v),
+    textOptions: () => textPop.open(textBtn),
+    changeCase: () => changeCase("cycle"),
+    repeat: () => lastAction?.(),
+    toggleTrack: caps.trackChanges ? () => suggestBtn.click() : null,
+    save: options.onSave,
   } });
 
   const teardown = () => {

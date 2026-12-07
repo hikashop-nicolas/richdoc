@@ -261,3 +261,47 @@ describe("text options", () => {
     m.done();
   });
 });
+
+describe("Word shortcuts", () => {
+  it("binds line spacing, Normal, headings 4-6, sub/superscript, case, repeat and save", () => {
+    let saved = 0;
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    const calls: string[] = [];
+    const d = document as unknown as { execCommand: (c: string, u?: boolean, v?: string) => boolean };
+    const orig = d.execCommand;
+    d.execCommand = (c: string, _u?: boolean, v?: string) => { calls.push(v ? `${c}:${v}` : c); return true; };
+    const ed = createDocxEditor(host, docx(PARA), { onSave: () => saved++ });
+    try {
+      const doc = host.querySelector(".docxedit-doc") as HTMLElement;
+      const p = doc.querySelector("p")!;
+      const sel = (a: number, b: number) => { const r = document.createRange(); r.setStart(p.firstChild!, a); r.setEnd(p.firstChild!, b); getSelection()!.removeAllRanges(); getSelection()!.addRange(r); };
+      const key = (k: string, o: KeyboardEventInit = {}) => { const e = new KeyboardEvent("keydown", { key: k, bubbles: true, cancelable: true, ...o }); p.dispatchEvent(e); return e.defaultPrevented; };
+      sel(0, 3);
+      expect(key("5", { ctrlKey: true })).toBe(true);
+      expect(p.style.lineHeight).toBe("1.5");
+      expect(key("2", { ctrlKey: true })).toBe(true);
+      expect(p.style.lineHeight).toBe("2");
+      calls.length = 0;
+      key("4", { ctrlKey: true, altKey: true });
+      key("=", { ctrlKey: true });
+      key("+", { ctrlKey: true, shiftKey: true });
+      key("N", { ctrlKey: true, shiftKey: true });
+      expect(calls).toEqual(["formatBlock:H4", "subscript", "superscript", "formatBlock:P"]);
+      calls.length = 0;
+      key("F4");
+      expect(calls).toEqual(["formatBlock:P"]); // repeat the last command
+      sel(4, 7);
+      key("F3", { shiftKey: true });
+      expect(p.textContent).toBe("one TWO three");
+      expect(key("s", { ctrlKey: true })).toBe(true);
+      expect(saved).toBe(1);
+      key(" ", { ctrlKey: true });
+      expect(calls).toContain("removeFormat");
+    } finally {
+      d.execCommand = orig;
+      ed.destroy();
+      host.remove();
+    }
+  });
+});

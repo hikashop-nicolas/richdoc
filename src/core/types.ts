@@ -451,6 +451,8 @@ export interface EditorOptions {
    * photo into JPEG). Without it the picture goes in as picked. A rejection cancels the insert.
    */
   convertPicture?: (file: File) => Promise<{ name: string; bytes: Uint8Array; mime: string }>;
+  /** Ctrl/Cmd+S in the editor: the host saves. Without it the browser's own save is left alone. */
+  onSave?: () => void;
 }
 
 export interface RichEditor {
