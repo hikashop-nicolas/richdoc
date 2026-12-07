@@ -79,6 +79,9 @@ export interface PageGeometry {
   lineNumberRestart?: "continuous" | "newPage" | "newSection";
   /** Starting line number (docx w:lnNumType@w:start); round-tripped, no dedicated control. */
   lineNumberStart?: number;
+  /** Line grid pitch (docx w:docGrid of type lines): paragraphs without their own line spacing
+      advance by this many px per line. View-only, never written back. */
+  linePitchPx?: number;
   /** Vertical alignment of page content (docx w:vAlign; docx only). "top" = default. */
   pageVAlign?: "top" | "center" | "both" | "bottom";
   /** Top-to-bottom, right-to-left text (Japanese tategaki) when true. */
@@ -120,6 +123,8 @@ export interface RichDoc {
   defaultFont?: string;
   defaultFontEastAsia?: string; // the default East Asian typeface, a display fallback after defaultFont
   defaultSizeHalfPt?: number; // the default run size (half-points), the page's base font size
+  hyphenate?: boolean; // the document turns on automatic hyphenation
+  lang?: string; // the document's default language (BCP 47), which hyphenation needs
   page?: PageGeometry; // the document's own page size/margins, if it declares them
   paragraphStyles?: ParagraphStyle[]; // named paragraph styles, for the style picker
   characterStyles?: ParagraphStyle[]; // named character styles, for the character-style picker
