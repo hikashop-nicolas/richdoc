@@ -1,3 +1,7 @@
+import { geomSvg, type Look } from "../docx/shapes";
+import type { DocLfo, DocList, DocListLevel, DocLists } from "./lists";
+import { inlineBlocks, presetSpPr } from "./shape-html";
+
 // Word 6.0 / Word 95 (nFib 101..105) files. Their FIB keeps the Word 97 fc/lcb order up to
 // grpXstAtnOwners/sttbfAtnBkmk but at fixed offsets, the "table" lives in the WordDocument
 // stream, text is 8-bit in the document code page (or 16-bit when fExtChar is set), strings are
@@ -16,6 +20,7 @@ export interface Ww6Info {
   cpnBteChp: number;
   pnPapFirst: number;
   cpnBtePap: number;
+  num?: Ww6Numbering; // autonumbered paragraphs met while reading
 }
 
 /** True for a Word 6 / Word 95 FIB. */
@@ -188,9 +193,15 @@ function tdef97(v: Uint8Array): number[] {
   return out;
 }
 
-/** Translate a Word 6 grpprl to the Word 97 sprms the reader decodes; the rest is dropped. */
-export function grpprl6to8(g: Uint8Array): Uint8Array {
+/** Word 6 autonumbering met while reading paragraphs: each distinct ANLD + level gets a
+ *  provisional list id, which ww6ListTables turns into real lists once the text is read. */
+export interface Ww6Numbering { keys: Map<string, number>; entries: { anld: Uint8Array; lvl: number }[] }
+
+/** Translate a Word 6 grpprl to the Word 97 sprms the reader decodes; the rest is dropped.
+ *  With `num`, a paragraph's autonumber (sprmPAnld, sprmPNLvlAnm) becomes a provisional list. */
+export function grpprl6to8(g: Uint8Array, num?: Ww6Numbering): Uint8Array {
   const out: number[] = [];
+  let anld: Uint8Array | undefined, nLvl = 0;
   const op16 = (op: number, v: ArrayLike<number>) => { out.push(op & 0xff, op >> 8); for (let k = 0; k < v.length; k++) out.push(v[k]!); };
   for (let i = 0; i < g.length;) {
     const op = g[i++]!;
@@ -208,8 +219,77 @@ export function grpprl6to8(g: Uint8Array): Uint8Array {
     else if (op === 68 && len >= 4) op16(0x6a03, v.subarray(0, 4)); // sprmCPicLocation
     else if (op >= 38 && op <= 41) op16(0x6424 + op - 38, brc80(v[0]! | (v[1]! << 8)));
     else if (op === 190) { const t = tdef97(v); op16(0xd608, [(t.length + 1) & 0xff, (t.length + 1) >> 8, ...t]); }
+    else if (op === 12) anld = v; // sprmPAnld
+    else if (op === 13) nLvl = v[0] ?? 0; // sprmPNLvlAnm: 1..9 outline level, 10 numbered, 11 bulleted
+  }
+  if (num && anld && anld.length >= 20 && nLvl >= 1 && nLvl <= 11) {
+    const key = `${nLvl}:${Array.from(anld).join(",")}`;
+    let id = num.keys.get(key);
+    if (id === undefined) { num.entries.push({ anld: anld.slice(), lvl: nLvl }); num.keys.set(key, (id = num.entries.length)); }
+    op16(0x460b, [id & 0xff, id >> 8]); // sprmPIlfo
+    op16(0x260a, [nLvl <= 9 ? nLvl - 1 : 0]); // sprmPIlvl
   }
   return Uint8Array.from(out);
+}
+
+// Symbol-font bullet bytes as the glyph a browser shows.
+const BULLET6: Record<number, string> = { 0xb7: "\u2022", 0xa7: "\u25aa", 0xa8: "\u25c6", 0x6f: "o", 0x6e: "\u25a0", 0x71: "\u274f", 0x76: "\u2756", 0xd8: "\u27a2", 0xfc: "\u2713", 0x2d: "-", 0x3e: ">" };
+
+/** One ANLD (Word 6: 20 bytes, then 32 8-bit chars of text before and after the number) as a list level. */
+function anldLevel(anld: Uint8Array, lvl: number, bullet: boolean, encoding: string, prev: boolean): DocListLevel {
+  const before = Math.min(32, anld[1] ?? 0), after = Math.max(before, Math.min(32, anld[2] ?? 0));
+  const chars = anld.subarray(20, 52);
+  const nfc = anld[0] ?? 0;
+  const start = (anld[10] ?? 0) | ((anld[11] ?? 0) << 8);
+  let text = "";
+  const nums: number[] = [];
+  if (bullet || nfc === 23) {
+    const b = chars.subarray(0, Math.max(1, after));
+    text = Array.from(b, (c) => BULLET6[c] ?? (c >= 0x80 || c < 0x20 ? "\u2022" : String.fromCharCode(c))).join("").trim() || "\u2022";
+  } else {
+    text = decode8(chars.subarray(0, before), encoding);
+    // fPrev: the higher outline levels' numbers come first ("1.2.")
+    for (let k = prev ? 0 : lvl; k <= lvl; k++) { nums.push(text.length + 1); text += String.fromCharCode(k) + (k < lvl ? "." : ""); }
+    text += decode8(chars.subarray(before, after), encoding);
+  }
+  return { start: start || 1, nfc: bullet ? 23 : nfc, legal: false, noRestart: false, restartLim: 0, nums, follow: 0, text, raw: new Uint8Array(0), fonts: [] };
+}
+
+/** Word 6 autonumbered paragraphs as real lists. Numbered and bulleted paragraphs (levels 10, 11)
+ *  form a list per unbroken run; outline levels 1..9 share one nine-level list. Each paragraph's
+ *  provisional id is replaced by its list's ilfo. */
+export function ww6ListTables(num: Ww6Numbering, text: string, paraAt: (cp: number) => { ilfo?: number; ilvl?: number } | undefined, encoding: string): DocLists | null {
+  if (!num.entries.length) return null;
+  const lists: DocList[] = [], lfos: DocLfo[] = [];
+  const add = (levels: DocListLevel[]): number => {
+    const lsid = 0x6000 + lists.length;
+    lists.push({ lsid, raw: new Uint8Array(28), levels });
+    lfos.push({ lsid, raw: new Uint8Array(16), data: new Uint8Array(0), starts: new Map(), formats: new Map(), dataLevels: [] });
+    return lfos.length;
+  };
+  const done = new Set<object>();
+  let outline = 0, outlineLevels: DocListLevel[] = [];
+  let runIlfo = 0, runId = 0;
+  for (let cp = 0; cp < text.length;) {
+    const end = text.slice(cp).search(/[\r\x07]/);
+    const next = end < 0 ? text.length : cp + end + 1;
+    const pp = paraAt(cp);
+    if (pp && done.has(pp)) { cp = next; continue; } // already mapped (one run over several paragraphs)
+    if (pp) done.add(pp);
+    const id = pp?.ilfo ?? 0;
+    const e = id > 0 ? num.entries[id - 1] : undefined;
+    if (!e) { if (text.slice(cp, next - 1).trim()) runId = 0; cp = next; continue; } // an empty paragraph keeps the run
+    if (e.lvl <= 9) {
+      if (!outline) { outlineLevels = Array.from({ length: 9 }, (_, k) => anldLevel(new Uint8Array(52), k, false, encoding, false)); outline = add(outlineLevels); }
+      outlineLevels[e.lvl - 1] = anldLevel(e.anld, e.lvl - 1, false, encoding, ((e.anld[3] ?? 0) & 4) !== 0);
+      pp!.ilfo = outline;
+    } else {
+      if (runId !== id) { runIlfo = add([anldLevel(e.anld, 0, e.lvl === 11, encoding, false)]); runId = id; }
+      pp!.ilfo = runIlfo;
+    }
+    cp = next;
+  }
+  return { lists, lfos };
 }
 
 /** A Word 6 bin table: (n+1) FCs then n two-byte page numbers, completed by consecutive pages. */
@@ -290,4 +370,182 @@ export function ww6TextEncoding(runs: { fcStart: number; fcEnd: number; props: {
   let best = -1, most = 0;
   for (const [c, w] of weight) if (w > most) { best = c; most = w; }
   return (best > 0 && CHS_CP[best]) || fallback;
+}
+
+/** A Word 6 fc/lcb pair by its Word 97 index: pairs from 38 on sit after the FKP page counts,
+ *  at 0x192 (Word 97's unused 38 and 39 are Word 6's drawing object tables). */
+export function ww6Fc(wd: Uint8Array, index: number): { fc: number; lcb: number } {
+  const at = index < 38 ? 0x58 + index * 8 : 0x192 + (index - 38) * 8;
+  const u32 = (o: number) => (wd[o]! | (wd[o + 1]! << 8) | (wd[o + 2]! << 16) | (wd[o + 3]! << 24)) >>> 0;
+  if (at + 8 > wd.length || at + 8 > u32(0x18)) return { fc: 0, lcb: 0 }; // the FIB ends where the text starts (fcMin)
+  const fc = u32(at), lcb = u32(at + 4);
+  return lcb && fc + lcb <= wd.length ? { fc, lcb } : { fc: 0, lcb: 0 };
+}
+
+/** Back-to-back 8-bit Pascal strings (Word 6 comment authors). */
+export function parsePascalGroup(buf: Uint8Array, fc: number, lcb: number, encoding: string): string[] {
+  const out: string[] = [];
+  for (let at = fc, end = Math.min(buf.length, fc + lcb); at < end;) {
+    const n = buf[at]!;
+    out.push(decode8(buf.subarray(at + 1, Math.min(end, at + 1 + n)), encoding));
+    at += 1 + n;
+  }
+  return out;
+}
+
+/** Word 6 comments: reference CPs, text spans and each one's author. The ATRD keeps 8-bit
+ *  initials (a count and 9 bytes), then ibst; its size is told from the table's length. */
+export function ww6Comments(wd: Uint8Array, ref: { fc: number; lcb: number }, txt: { fc: number; lcb: number }, encoding: string): { refCps: number[]; txtCps: number[]; authors: string[] } | null {
+  if (ref.lcb < 8 || txt.lcb < 8) return null;
+  const u32 = (o: number) => (wd[o]! | (wd[o + 1]! << 8) | (wd[o + 2]! << 16) | (wd[o + 3]! << 24)) >>> 0;
+  const nTxt = txt.lcb / 4 - 2; // spans, then a closing CP and a trailing one
+  const cb = [20, 18, 28, 30].find((c) => (ref.lcb - 4) % (4 + c) === 0 && (ref.lcb - 4) / (4 + c) === nTxt)
+    ?? [20, 18, 28, 30].find((c) => (ref.lcb - 4) % (4 + c) === 0);
+  if (cb === undefined) return null;
+  const n = (ref.lcb - 4) / (4 + cb);
+  const refCps: number[] = [], txtCps: number[] = [];
+  for (let k = 0; k <= n; k++) refCps.push(u32(ref.fc + k * 4));
+  for (let k = 0; k < txt.lcb / 4; k++) txtCps.push(u32(txt.fc + k * 4));
+  const owners = (() => { const o = ww6Fc(wd, 36); return parsePascalGroup(wd, o.fc, o.lcb, encoding); })();
+  const authors: string[] = [];
+  for (let k = 0; k < n; k++) {
+    const at = ref.fc + (n + 1) * 4 + k * cb;
+    const ibst = wd[at + 10]! | (wd[at + 11]! << 8);
+    const initials = decode8(wd.subarray(at + 1, at + 1 + Math.min(9, wd[at]!)), encoding);
+    authors.push(owners[ibst] || initials || "Author");
+  }
+  return { refCps, txtCps, authors };
+}
+
+/** Word 6 revision authors (sttbfRMark, an 8-bit string table). */
+export function ww6RevisionAuthors(wd: Uint8Array, encoding: string): string[] {
+  const o = ww6Fc(wd, 51);
+  return parseSttb6(wd, o.fc, o.lcb, encoding);
+}
+
+// ---------------------------------------------------------------------------
+// Word 6 drawing objects: plcfdoaMom gives each drawing's anchor CP and an FDOA (fc of its DO in
+// WordDocument, count of its text boxes). A DO is a 10-byte header (dok, cb, bx/by, dhgt, flags)
+// and primitives, each a DPHEAD (dpk, cb, xa, ya, dxa, dya in twips) and its own fields.
+// ---------------------------------------------------------------------------
+
+/** One drawn primitive, placed in twips from the drawing's reference point. */
+interface Prim {
+  kind: "line" | "rect" | "roundRect" | "ellipse" | "arc" | "box";
+  x: number; y: number; w: number; h: number;
+  line?: string; lineW?: number; fill?: string;
+  flipH?: boolean; flipV?: boolean;
+  story?: number; // a text box: its story in the text box subdocument
+}
+
+/** The primitives of one DO; text boxes take the next stories. */
+export function readDo6(wd: Uint8Array, fc: number, nextStory: () => number): { prims: Prim[]; bx: number; by: number } | null {
+  const u16 = (o: number) => wd[o]! | (wd[o + 1]! << 8);
+  const s16 = (o: number) => (u16(o) << 16) >> 16;
+  if (fc + 10 > wd.length) return null;
+  const cb = u16(fc + 2), end = Math.min(wd.length, fc + cb);
+  if (cb < 22) return null;
+  const rgb = (o: number) => "#" + [wd[o]!, wd[o + 1]!, wd[o + 2]!].map((b) => b.toString(16).padStart(2, "0")).join("");
+  // LINE (lnpc, lnpw, lnps 5 = none) and FILL (dlpcFg, dlpcBg, flpp 0 = none)
+  const linePr = (o: number) => (u16(o + 6) === 5 ? {} : { line: rgb(o), lineW: Math.max(0.5, u16(o + 4) / 15) });
+  const fillPr = (o: number) => (u16(o + 8) === 0 ? {} : { fill: rgb(o) });
+  const prims: Prim[] = [];
+  const origin: [number, number][] = [[0, 0]];
+  for (let at = fc + 10; at + 12 <= end;) {
+    const dpk = wd[at]!, len = u16(at + 2);
+    if (len < 12 || at + len > end) break;
+    const [ox, oy] = origin[origin.length - 1]!;
+    const x = ox + s16(at + 4), y = oy + s16(at + 6), w = s16(at + 8), h = s16(at + 10);
+    const d = at + 12;
+    if (dpk === 0) { origin.push([x, y]); at += 14; continue; } // a group (its cb spans its children, which are placed from it)
+    if (dpk === 8) { if (origin.length > 1) origin.pop(); at += len; continue; }
+    const base = { x, y, w: Math.max(0, w), h: Math.max(0, h) };
+    if (dpk === 1 && len >= 38) { // xaStart, yaStart, xaEnd, yaEnd, then LINE
+      const x1 = s16(d), y1 = s16(d + 2), x2 = s16(d + 4), y2 = s16(d + 6);
+      prims.push({ kind: "line", x: x + Math.min(x1, x2), y: y + Math.min(y1, y2), w: Math.abs(x2 - x1), h: Math.abs(y2 - y1), flipH: x2 < x1, flipV: y2 < y1, ...linePr(d + 8) });
+    } else if (dpk === 2 && len >= 40) prims.push({ kind: "box", ...base, ...linePr(d), ...fillPr(d + 8), story: nextStory() });
+    else if (dpk === 3 && len >= 38) prims.push({ kind: (u16(d + 24) & 1) ? "roundRect" : "rect", ...base, ...linePr(d), ...fillPr(d + 8) });
+    else if (dpk === 4 && len >= 38) prims.push({ kind: "arc", ...base, ...linePr(d), flipH: !!wd[d + 24], flipV: !wd[d + 25] });
+    else if (dpk === 5 && len >= 36) prims.push({ kind: "ellipse", ...base, ...linePr(d), ...fillPr(d + 8) });
+    else if (dpk === 6 && len >= 50) polyline(d, x, y);
+    else if (dpk === 7 && len >= 12 + 8 + 40) { // a callout: its text box, then its leader polyline
+      const tb = d + 8;
+      prims.push({ kind: "box", x: ox + s16(tb + 4), y: oy + s16(tb + 6), w: Math.max(0, s16(tb + 8)), h: Math.max(0, s16(tb + 10)), ...linePr(tb + 12), ...fillPr(tb + 20), story: nextStory() });
+      const pl = tb + 40;
+      if (pl + 12 + 38 <= at + len) polyline(pl + 12, ox + s16(pl + 4), oy + s16(pl + 6));
+    }
+    at += len;
+  }
+  return { prims, bx: wd[fc + 4]! & 3, by: wd[fc + 5]! & 3 };
+
+  // LINE, FILL, eppsStart/End, SHADOW, xa/yaFirst, xa/yaEnd, then fPolygon + cpt and the points:
+  // drawn as its segments.
+  function polyline(d: number, x: number, y: number): void {
+    const lp = linePr(d);
+    const n = u16(d + 36) & 0x7fff, closed = (u16(d + 36) & 0x8000) !== 0;
+    const pts: [number, number][] = [];
+    for (let k = 0; k < n && d + 38 + k * 4 + 4 <= wd.length; k++) pts.push([s16(d + 38 + k * 4), s16(d + 40 + k * 4)]);
+    if (closed && pts.length > 2) pts.push(pts[0]!);
+    for (let k = 1; k < pts.length; k++) {
+      const [x1, y1] = pts[k - 1]!, [x2, y2] = pts[k]!;
+      prims.push({ kind: "line", x: x + Math.min(x1, x2), y: y + Math.min(y1, y2), w: Math.abs(x2 - x1), h: Math.abs(y2 - y1), flipH: x2 < x1, flipV: y2 < y1, ...lp });
+    }
+  }
+}
+
+/** A primitive as the editor's shape markup (a new shape to the writer), floating in front of the text. */
+function primHtml(p: Prim, z: number, relh: string, relv: string, text?: string): string {
+  const r2 = (n: number) => Math.round(n * 100) / 100;
+  const w = r2(p.w / 15), h = r2(p.h / 15), x = r2(p.x / 15), y = r2(p.y / 15);
+  const prst = p.kind === "box" ? undefined : p.kind;
+  const look: Look = { fill: p.kind === "line" || p.kind === "arc" ? undefined : p.fill?.slice(1), line: p.line?.slice(1), lineW: p.line ? r2(p.lineW ?? 1) : undefined };
+  const flip = (p.flipH ? "h" : "") + (p.flipV ? "v" : "");
+  const geom = prst ? geomSvg(presetSpPr(prst, "", "", !!p.flipH, !!p.flipV) as unknown as Element, w, h, look) : undefined;
+  if (!geom && prst === "ellipse") look.radius = "50%";
+  else if (!geom && prst === "roundRect") look.radius = "16.7%";
+  const css = [`width:${w}px`, `height:${h}px`];
+  if (look.fill) css.push(`background-color:#${look.fill}`);
+  if (look.line) css.push(`border:${look.lineW}px solid #${look.line}`);
+  if (look.radius) css.push(`border-radius:${look.radius}`);
+  const body = p.kind === "line" || p.kind === "arc" ? ""
+    : `<span class="docx-shape-body" contenteditable="true" style="padding:3px 6px 3px 6px">${inlineBlocks(text ?? "") || `<span class="docx-tb-p"${prst ? ' style="text-align:center"' : ""}><br></span>`}</span>`;
+  const attrs = [...(prst ? [`data-shape-prst="${prst}"`] : []), ...(flip ? [`data-shape-flip="${flip}"`] : []),
+    'data-shape-wrap="front"', 'data-shape-align="left"', `data-shape-z="${z}"`, `data-shape-relh="${relh}"`, `data-shape-relv="${relv}"`,
+    `data-shape-x="${x}"`, `data-shape-y="${y}"`, `style="left:${x}px;top:${y}px"`];
+  return `<span class="docx-shape" contenteditable="false" ${attrs.join(" ")}><span class="docx-shape-box"${geom ? " data-geom" : ""} style="${css.join(";")}">${geom ?? ""}${body}</span></span>`;
+}
+
+/** Word 6 drawings of the main text as shape markup by anchor CP. `story(k)` renders text box
+ *  story k (block HTML). */
+export function ww6Drawings(wd: Uint8Array, story: (k: number) => string | undefined): Map<number, string> {
+  const out = new Map<number, string>();
+  const doa = ww6Fc(wd, 38);
+  if (doa.lcb < 14 || (doa.lcb - 4) % 10 !== 0) return out;
+  const u32 = (o: number) => (wd[o]! | (wd[o + 1]! << 8) | (wd[o + 2]! << 16) | (wd[o + 3]! << 24)) >>> 0;
+  const n = (doa.lcb - 4) / 10;
+  let nextStory = 0, z = 0;
+  for (let k = 0; k < n; k++) {
+    const cp = u32(doa.fc + k * 4);
+    const fdoa = doa.fc + (n + 1) * 4 + k * 6;
+    let d: ReturnType<typeof readDo6> = null;
+    try { d = readDo6(wd, u32(fdoa), () => nextStory++); } catch { d = null; }
+    if (!d) continue;
+    // bx 0 margin, 1 page, 2 column; by 0 margin, 1 page, 2 paragraph
+    const relh = d.bx === 1 ? "page" : "margin", relv = d.by === 1 ? "page" : d.by === 0 ? "margin" : "para";
+    const html = d.prims.map((p) => primHtml(p, ++z, relh, relv, p.story !== undefined ? story(p.story) : undefined)).join("");
+    if (html) out.set(cp, (out.get(cp) ?? "") + html);
+  }
+  return out;
+}
+
+/** The Word 6 text box stories' CP ranges (relative to the subdocument): PlcftxbxTxt has no data
+ *  per entry, and its last entry is a closing one. */
+export function ww6BoxStories(wd: Uint8Array): [number, number][] {
+  const plc = ww6Fc(wd, 56);
+  const u32 = (o: number) => (wd[o]! | (wd[o + 1]! << 8) | (wd[o + 2]! << 16) | (wd[o + 3]! << 24)) >>> 0;
+  const cps: number[] = [];
+  for (let k = 0; k < plc.lcb / 4; k++) cps.push(u32(plc.fc + k * 4));
+  const out: [number, number][] = [];
+  for (let k = 0; k + 2 < cps.length; k++) out.push([cps[k]!, cps[k + 1]!]);
+  return out;
 }

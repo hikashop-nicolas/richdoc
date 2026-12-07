@@ -71,3 +71,20 @@ describe(".doc comment dates", () => {
     expect(parts.comments?.[0]?.date).toBe("2024-03-05T14:30:00Z");
   });
 });
+
+describe(".doc note number formats", () => {
+  it("reads the Dop's endnote format and keeps it on save", async () => {
+    const { readCfb, writeCfb } = await import("./cfb");
+    const { parseFib, FC } = await import("./fib");
+    const src = htmlToDoc('<p>See<sup class="docx-fnref" data-fn-id="e1" data-fn-kind="endnote"></sup></p>', undefined, [{ id: "e1", kind: "endnote", html: "<p>Note</p>" }]);
+    const cfb = readCfb(src);
+    const wd = cfb.get("WordDocument")!, fib = parseFib(wd), table = cfb.get(fib.tableStream)!.slice();
+    const { fc } = fib.fc(FC.dop);
+    table[fc + 0x36] = (table[fc + 0x36]! & 0x3f) | (2 << 6); // nfcEdnRef: lower roman
+    table[fc + 0x37] &= ~0x03;
+    const doc = writeCfb([...cfb].map(([name, data]) => ({ name, data: name === fib.tableStream ? table : data })));
+    const parts = docToParts(doc);
+    expect(parts.noteFormats).toEqual({ footnote: "decimal", endnote: "lowerRoman" });
+    expect(docToParts(htmlToDoc(parts.body, undefined, parts.notes, undefined, undefined, { source: doc })).noteFormats?.endnote).toBe("lowerRoman");
+  });
+});

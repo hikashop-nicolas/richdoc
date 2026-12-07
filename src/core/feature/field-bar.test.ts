@@ -207,3 +207,21 @@ describe("field formats read from files", () => {
     ed.destroy();
   });
 });
+
+describe("table of figures", () => {
+  it("lists the caption paragraphs of its label and keeps its switches on save", async () => {
+    const cap = (n: string) => `<span class="docx-field docx-field-seq" data-field="seq" data-seq="Figure" contenteditable="false">1</span>: ${n}`;
+    const body = `<h1>Intro</h1><div class="docx-field-toc" data-field-instr="TOC \\h \\z \\c &quot;Figure&quot;"></div><p>Figure ${cap("A chart")}</p><p>Figure ${cap("A map")}</p>`;
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    const ed = createDocEditor(host, htmlToDoc(body), {});
+    for (let i = 0; i < 50 && !host.querySelector(".docx-field-toc-row"); i++) await new Promise((r) => setTimeout(r, 20));
+    const rows = Array.from(host.querySelectorAll(".docx-field-toc-text")).map((r) => r.textContent);
+    expect(rows).toEqual(["Figure 1: A chart", "Figure 2: A map"]);
+    expect(host.querySelector(".docx-field-toc-title")).toBeNull();
+    const text = new TextDecoder("utf-16le").decode(await ed.getBytes());
+    expect(text).toContain(' TOC \\h \\z \\c "Figure" ');
+    ed.destroy();
+    host.remove();
+  });
+});

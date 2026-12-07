@@ -402,5 +402,11 @@ function renderTmpl(o: MtefTmpl): string[] {
     const head = lo && up ? `<${t2}>${op}${slotOf(ls[1])}${slotOf(ls[2])}</${t2}>` : up ? `<${t1u}>${op}${slotOf(ls[2])}</${t1u}>` : lo ? `<${t1l}>${op}${slotOf(ls[1])}</${t1l}>` : op;
     return [head, ...(ls[0] && ls[0].items.length ? renderList(ls[0].items) : [])];
   }
-  return bad(); // long division and anything unknown
+  if (sel === SEL.LDIV) {
+    // the dividend under the long division sign; variation 1 adds the quotient above it
+    if (o.vari !== 1 && hasItems(ls[1])) bad(); // a hidden quotient would be lost
+    const div = `<menclose notation="longdiv">${slotOf(ls[0])}</menclose>`;
+    return [o.vari === 1 && hasItems(ls[1]) ? `<mover>${div}${slotOf(ls[1])}</mover>` : div];
+  }
+  return bad(); // anything unknown
 }

@@ -241,7 +241,7 @@ describe("doc write -> read round trip", () => {
     wd[at] = 0x0c;
     const html = docToHtml(writeCfb([...s].map(([name, data]) => ({ name, data: name === "WordDocument" ? wd : data }))));
     // Word keeps the entries on the title's page: the break right before the field adds none.
-    expect(html).toMatch(/<p>MYTITLE<\/p><div class="docx-field-toc">/);
+    expect(html).toMatch(/<p>MYTITLE<\/p><div class="docx-field-toc"/);
   });
 
   it("ends a table of contents at its own field end, past its entries' nested fields", () => {
@@ -256,7 +256,7 @@ describe("doc write -> read round trip", () => {
     wd[text.indexOf("Z\r") * 2] = 0x15;
     const html = docToHtml(writeCfb([...s].map(([name, data]) => ({ name, data: name === "WordDocument" ? wd : data }))));
     expect(html).not.toContain("Stale");
-    expect(html).toMatch(/<div class="docx-field-toc"><\/div><p>After\.<\/p>/);
+    expect(html).toMatch(/<div class="docx-field-toc"[^>]*><\/div><p>After\.<\/p>/);
   });
 
   it("keeps a legacy dropdown form field and its chosen entry", () => {
@@ -304,6 +304,17 @@ describe("doc write -> read round trip", () => {
     const m = parts.header.match(/<img [^>]*data-rdoc-wrap[^>]*>/);
     expect(m?.[0]).toMatch(/data:image\/png.*width="90" height="20" data-rdoc-wrap="behind".*left:30px;top:10px/);
     expect(parts.body).not.toContain("data-rdoc-wrap");
+  });
+
+  it("reads a header text box back as a floating shape with its text", () => {
+    const box = '<span class="docx-shape" contenteditable="false" data-shape-wrap="front" data-shape-align="left" data-shape-z="1" data-shape-relh="margin" data-shape-relv="para" data-shape-x="40" data-shape-y="5" style="left:40px;top:5px"><span class="docx-shape-box" style="width:100px;height:30px;border:1px solid #0000ff"><span class="docx-shape-body" contenteditable="true"><span class="docx-tb-p">Boxed</span></span></span></span>';
+    const once = docToParts(htmlToDoc("<p>body</p>", undefined, undefined, undefined, { header: `<p>Head${box}</p>` }));
+    const shapeOf = (h: string) => new DOMParser().parseFromString(h, "text/html").querySelector(".docx-shape");
+    expect(once.header).not.toContain("docx-textbox");
+    expect(shapeOf(once.header)?.textContent).toBe("Boxed");
+    expect(shapeOf(once.header)?.getAttribute("data-shape-wrap")).toBe("front");
+    const twice = docToParts(htmlToDoc("<p>body</p>", undefined, undefined, undefined, { header: once.header }));
+    expect(shapeOf(twice.header)?.textContent).toBe("Boxed");
   });
 
   it("carries a floating picture it cannot draw back on save, with its blip", () => {
@@ -722,7 +733,9 @@ describe("doc write -> read round trip", () => {
   it("reads a text box anchored in the header and keeps it on save", () => {
     const bytes = gunzipSync(Uint8Array.from(atob(HEADER_TEXTBOX_DOC_GZ_B64), (c) => c.charCodeAt(0)));
     const parts = docToParts(bytes);
-    expect(parts.header).toMatch(/Header line\.<\/p><div class="docx-textbox"[^>]*><p>Header box GAMMA\.<\/p><\/div>/);
+    // a floating shape in its anchor paragraph, its text editable inside
+    expect(parts.header).toMatch(/<span class="docx-shape"[^>]*data-doc-shape="[^"]+"[^>]*>.*Header box GAMMA\./);
+    expect(parts.header).not.toContain("docx-textbox");
     const out = htmlToDoc(parts.body, parts.page, undefined, undefined, { header: parts.header, footer: parts.footer });
     const again = docToParts(out);
     expect(again.header).toContain("Header box GAMMA.");
@@ -793,9 +806,20 @@ describe("doc write -> read round trip", () => {
     const html = docToParts(htmlToDoc(body)).body;
     // The TOC becomes an empty div the engine repopulates from the headings; entries/para marks
     // of the cached field result are dropped, and the surrounding content is preserved in order.
-    expect(html).toContain('<div class="docx-field-toc"></div>');
+    expect(html).toContain('<div class="docx-field-toc" data-field-instr="TOC \\o &quot;1-3&quot; \\h \\z \\u"></div>');
     expect(html).not.toContain("docx-field-toc-row");
-    expect(html).toMatch(/<h1>Alpha<\/h1>.*<h2>Beta<\/h2>.*<div class="docx-field-toc"><\/div><p>After\.<\/p>/);
+    expect(html).toMatch(/<h1>Alpha<\/h1>.*<h2>Beta<\/h2>.*<div class="docx-field-toc"[^>]*><\/div><p>After\.<\/p>/);
+  });
+
+  it("keeps a table of figures' switches and its caption numbers", () => {
+    const body =
+      '<p>Figure <span class="docx-field docx-field-seq" data-field="seq" data-seq="Figure" contenteditable="false">1</span>: A chart</p>' +
+      '<div class="docx-field-toc" data-field-instr="TOC \\h \\z \\c &quot;Figure&quot;"></div><p>After.</p>';
+    const html = docToParts(htmlToDoc(body)).body;
+    expect(html).toContain('data-field="seq" data-seq="Figure" contenteditable="false">1</span>: A chart');
+    expect(html).toContain('data-field-instr="TOC \\h \\z \\c &quot;Figure&quot;"');
+    const text = new TextDecoder("utf-16le").decode(readCfb(htmlToDoc(body)).get("WordDocument")!);
+    expect(text).toContain("\x13 SEQ Figure \\* ARABIC \x141\x15");
   });
 
   it("reads an MS Equation object as a MathML equation span", () => {
@@ -845,6 +869,13 @@ describe("table bar properties", () => {
     expect(html).not.toContain("vertical-align:middle");
     const mid = docToHtml(htmlToDoc('<table><tr><td style="vertical-align:middle">M</td></tr></table>'));
     expect(mid).toMatch(/vertical-align:middle">M</);
+  });
+
+  it("gives every column its width from the cell boundaries", () => {
+    const html = docToHtml(htmlToDoc('<table><colgroup><col style="width:60px"><col style="width:400px"></colgroup><tr><td>a</td><td>long text</td></tr><tr><td colspan="2">wide</td></tr></table><p>z</p>'));
+    expect(html).toMatch(/<table style="[^"]*width:460px"/);
+    expect(html).toMatch(/width:60px[^>]*>a</);
+    expect(html).toMatch(/colspan="2" style="[^"]*width:460px/);
   });
 
   it("round-trips merged cells and the source's column edges", () => {

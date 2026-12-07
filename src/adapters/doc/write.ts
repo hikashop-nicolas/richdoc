@@ -588,6 +588,14 @@ function collectRuns(node: Node, f: Fmt, runs: Run[]): void {
         // are recomputed; DATE/TIME/AUTHOR/FILENAME keep their cached snapshot. fldFlt is the
         // Word field-type id so Word/LibreOffice recognise the field type without the instruction.
         const field = (el.getAttribute("data-field") || "").toUpperCase();
+        if (field === "SEQ") { // a caption number (flt 12), cached number as the result
+          runs.push({ ...mkRun("\x13", f), special: true, fldFlt: 12 });
+          runs.push(mkRun(` SEQ ${el.getAttribute("data-seq") || "Figure"} \\* ARABIC `, f));
+          runs.push({ ...mkRun("\x14", f), special: true });
+          runs.push(mkRun(el.textContent || "1", f));
+          runs.push({ ...mkRun("\x15", f), special: true });
+          continue;
+        }
         const flt = FIELD_TYPE[field];
         if (flt !== undefined) {
           const fallback = field === "PAGE" || field === "NUMPAGES" ? "1" : "";
@@ -651,7 +659,7 @@ function emitToc(el: HTMLElement, paras: Para[]): void {
   const rows = Array.from(el.querySelectorAll<HTMLElement>(".docx-field-toc-row"));
   const begin: Run[] = [
     { ...mkRun("\x13", F), special: true, fldFlt: 13 }, // sprmCFSpec field-begin, flt = TOC (0x0D)
-    mkRun(' TOC \\o "1-3" \\h \\z \\u ', F),
+    mkRun(` ${el.getAttribute("data-field-instr") || 'TOC \\o "1-3" \\h \\z \\u'} `, F),
     { ...mkRun("\x14", F), special: true },
   ];
   if (!rows.length) {
@@ -948,7 +956,8 @@ function parseHtml(bodyHtml: string, txbx = false): Para[] {
         // A paragraph read from a .doc list keeps that list and level (data-doc-ilfo / -ilvl).
         const srcIlfo = Number(child.getAttribute("data-doc-ilfo")) || 0;
         const srcIlvl = Math.min(8, Math.max(0, Number(child.getAttribute("data-doc-ilvl")) || 0));
-        const listInfo = srcIlfo > 0 ? { ordered: list?.ordered ?? true, ilvl: srcIlvl, ilfo: srcIlfo, ...styleOf(child) }
+        // def: the tree's own list, used when the source has no list table (a Word 6 file).
+        const listInfo = srcIlfo > 0 ? { ordered: list?.ordered ?? true, ilvl: srcIlvl, ilfo: srcIlfo, def: list?.def, ...styleOf(child) }
           : tag === "li" && list ? { ordered: list.ordered, ilvl: Math.min(8, list.depth), def: list.def } : undefined;
         const indent = tag === "li" && !srcIlfo ? 360 * ((list?.depth ?? 0) + 1) : 0;
         // A section-boundary paragraph: its mark is a section break (0x0C) and it carries the

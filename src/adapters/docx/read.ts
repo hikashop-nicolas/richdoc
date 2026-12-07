@@ -293,11 +293,14 @@ function imageHtml(run: Element, ctx: RenderCtx): string {
     const place = shape ? `${imageLayoutAttrs(vlay)} data-rdoc-vmllay="${escapeAttr(vmlLayoutKey(vlay))}"` : ' data-rdoc-inline-only="ole"';
     return `<img src="${escapeAttr(src ?? placeholderPictureUrl(prog || t("embeddedObject"), w, h))}" alt="" data-rdoc-ole="${escapeAttr(prog)}"${place} data-rdoc-size="${w},${h}" width="${w}" height="${h}" contenteditable="false"${pass}>`;
   }
-  const lay = imageLayoutAttrs(readLayout(run));
+  // A VML picture keeps its markup, sized and placed again when changed: its v:shape floats it
+  // (position:absolute, z-index, w10:wrap), the key telling the writer whether that changed.
+  const vShape = !extent && vdata ? run.getElementsByTagName("v:shape")[0] : undefined;
+  const vlay = vShape ? readVmlLayout(vShape) : null;
+  const lay = vShape ? `${imageLayoutAttrs(vlay)} data-rdoc-vmllay="${escapeAttr(vmlLayoutKey(vlay))}"` : imageLayoutAttrs(readLayout(run));
   const altText = run.getElementsByTagName("wp:docPr")[0]?.getAttribute("descr") ?? "";
   const linkAttr = link ? ` data-rdoc-link="${escapeAttr(link)}"` : "";
-  // A VML picture keeps its markup: sized again when resized, but it cannot be floated.
-  const vml = !extent && wpx && cy ? ` data-rdoc-size="${wpx},${cy}" data-rdoc-inline-only="vml"` : "";
+  const vml = !extent && wpx && cy ? ` data-rdoc-size="${wpx},${cy}"${vShape ? "" : ' data-rdoc-inline-only="vml"'}` : "";
   if (link && (!bytes || !mime) && wpx && cy) {
     const name = link.split(/[\\/]/).pop() || link;
     return `<img src="${escapeAttr(placeholderPictureUrl(name, wpx, cy))}" alt="${escapeAttr(altText)}" contenteditable="false"${pass}${linkAttr} data-rdoc-nodata="1" width="${wpx}" height="${cy}"${lay}${vml}>`;

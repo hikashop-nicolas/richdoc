@@ -1,6 +1,6 @@
 import { isCfb, readCfb, readCfbStorage, type CfbInput } from "./cfb";
 import { isWord2, parseFib, parsePieceTable, readPieceText, ww6Pieces, FC, type Piece } from "./fib";
-import { bteePages6, fontCharsets6, grpprl6to8, parseFontTable6, parseSttb6, ww6HddSlots, ww6TextEncoding, type Ww6Info } from "./ww6";
+import { bteePages6, fontCharsets6, grpprl6to8, parseFontTable6, parseSttb6, ww6BoxStories, ww6Comments, ww6Drawings, ww6HddSlots, ww6ListTables, ww6RevisionAuthors, ww6TextEncoding, type Ww6Info } from "./ww6";
 import { ListNumberer, parseDocLists, type DocLists, type ListLabel } from "./lists";
 import { ffState, parseFormField, textType, type FormField } from "./formfield";
 import { EMPTY_TEXT, fieldHtml } from "../../core/feature/form-fields";
@@ -55,6 +55,8 @@ export interface DocParts {
   paragraphStyles?: { id: string; name: string }[];
   styleCss?: string;
   styleDefs?: { id: string; kind: "paragraph" | "character"; css: Record<string, string> }[];
+  /** Footnote / endnote number formats, when not decimal. */
+  noteFormats?: { footnote?: string; endnote?: string };
   /** Even-page and first-page stories, kept read-only for the writer to carry over. */
   hfExtra?: { evenHeader?: string; evenFooter?: string; firstHeader?: string; firstFooter?: string; titlePage?: boolean };
 }
@@ -285,7 +287,7 @@ interface ParaProps {
 /** Where each cell of a table sits on the grid of all its rows' boundaries: its column span,
     the rows a vertical merge spans, the cells a merge covers, and its vertical alignment. Null
     when a row's boundaries are unknown. */
-export function tableLayout(counts: number[], defs: (TDef | undefined)[]): { grid: number[]; cells: { colspan: number; rowspan: number; covered?: boolean; va: number }[][] } | null {
+export function tableLayout(counts: number[], defs: (TDef | undefined)[]): { grid: number[]; cells: { col: number; colspan: number; rowspan: number; covered?: boolean; va: number }[][] } | null {
   if (!counts.length || counts.some((n, r) => defs[r]?.bounds.length !== n + 1)) return null;
   const all = [...new Set(defs.flatMap((d) => d!.bounds))].sort((a, b) => a - b);
   const grid: number[] = [];
@@ -295,7 +297,7 @@ export function tableLayout(counts: number[], defs: (TDef | undefined)[]): { gri
   const cells = counts.map((n, r) => Array.from({ length: n }, (_, i) => {
     const d = defs[r]!;
     const c0 = col(d.bounds[i]!), c1 = Math.max(c0 + 1, col(d.bounds[i + 1]!));
-    const cell = { colspan: c1 - c0, rowspan: 1, covered: false, va: d.va[i] ?? 0 };
+    const cell = { col: c0, colspan: c1 - c0, rowspan: 1, covered: false, va: d.va[i] ?? 0 };
     const top = open.get(c0);
     if (d.vm[i] === 1 && top && top.colspan === cell.colspan) { top.rowspan++; cell.covered = true; return cell; }
     if (d.vm[i] === 3) open.set(c0, cell); else open.delete(c0);
@@ -613,7 +615,7 @@ function readFkpSpans<T>(
         else if (ww6) {
           // cw words: istd, then Word 6 sprms
           const start = bOff * 2 + 1, end = Math.min(511, start + fkp[bOff * 2] * 2);
-          const g8 = grpprl6to8(fkp.subarray(start + 2, end));
+          const g8 = grpprl6to8(fkp.subarray(start + 2, end), ww6.num);
           const g = new Uint8Array(2 + g8.length);
           g.set(fkp.subarray(start, start + 2));
           g.set(g8, 2);
@@ -1182,8 +1184,9 @@ function parseComments(
   if (fib.ccpAtn <= 0) return [];
   const ref = fib.fc(FC.plcfandRef);
   const txt = fib.fc(FC.plcfandTxt);
-  const refCps = readPlcfCps(table, ref.fc, ref.lcb, 30);
-  const txtCps = readPlcfCps(table, txt.fc, txt.lcb, 0);
+  const w6 = fib.ww6 ? ww6Comments(table, ref, txt, fib.ww6.encoding) : null; // Word 6: 8-bit ATRDs
+  const refCps = w6?.refCps ?? readPlcfCps(table, ref.fc, ref.lcb, 30);
+  const txtCps = w6?.txtCps ?? readPlcfCps(table, txt.fc, txt.lcb, 0);
   const owners = parseAtnOwners(table, fib.fc(FC.grpXstAtnOwners).fc, fib.fc(FC.grpXstAtnOwners).lcb);
   const cAtn = Math.max(0, Math.min(refCps.length - 1, txtCps.length - 2));
   const atrdBase = ref.fc + refCps.length * 4;
@@ -1193,11 +1196,11 @@ function parseComments(
   for (let i = 0; i < cAtn; i++) {
     const id = `dc${i + 1}`;
     idsOut.push(id);
-    const ibst = dv.getUint16(atrdBase + i * 30 + 20, true);
+    const ibst = w6 ? -1 : dv.getUint16(atrdBase + i * 30 + 20, true);
     refMap.set(refCps[i], id);
     const raw = renderNoteBody(full, subStart + txtCps[i], subStart + txtCps[i + 1], cpToFc, charSpans);
     const text = raw.replace(/<[^>]+>/g, "").trim(); // comment bodies are stored as plain text
-    out.push({ id, author: owners[ibst] ?? "Author", date: extra.lcb >= (i + 1) * 18 ? dttmIso(table, extra.fc + i * 18) : "", text, reactions: [], paraId: id, replies: [], resolved: false });
+    out.push({ id, author: w6?.authors[i] ?? owners[ibst] ?? "Author", date: extra.lcb >= (i + 1) * 18 ? dttmIso(table, extra.fc + i * 18) : "", text, reactions: [], paraId: id, replies: [], resolved: false });
   }
   return out;
 }
@@ -1233,11 +1236,18 @@ function parseHeaderFooter(
   // Drawings of the header part, keyed by CP within it: plain shapes ride as markers, text
   // boxes keep their shape so they save in place.
   const hShapes = parseShapes(table, fib, 1, wd);
+  const usedH = new Set<number>(); // header boxes already placed as shapes
   const anchorsBefore = (end: number) => { let k = 0; for (let c = base; c < end; c++) if (full.charCodeAt(c) === 0x08) k++; return k; };
   const plainAt = (c: number) => {
     // a floating picture of the header part, as in the body
     const pics = hFloats.filter((f) => f.cp === c - base).map(floatImg).join("");
     const sh = hShapes.get(c - base);
+    // a single text box: a shape with its text, floating where it was
+    const n = sh?.txid ? (sh.txid >>> 16) - 1 : -1;
+    if (sh?.raw && !pics && !sh.pics && sh.txids.length === 1 && hBoxes[n] != null && !usedH.has(n)) {
+      const box = docShapeHtml(sh.raw, { z: sh.z ?? 1, colW: 624, text: hBoxes[n] });
+      if (box) { usedH.add(n); return box; }
+    }
     if (!sh?.raw || sh.txids.length || pics) return pics;
     // a single shape is edited as in the body; others ride as markers
     return (!sh.pics && docShapeHtml(sh.raw, { z: sh.z ?? 1, colW: 624 })) || `<span class="doc-shape" data-doc-shape="${bytesToBase64(sh.raw)}" contenteditable="false"></span>`;
@@ -1246,6 +1256,7 @@ function parseHeaderFooter(
     const [ra, rb] = range(i);
     if (rb <= ra) return "";
     const a = base + ra, b = base + rb;
+    usedH.clear(); // a story may be rendered more than once
     let h = renderNoteBody(full, a, b, cpToFc, charSpans, imageAt, styleChpAt, paraAt, undefined, plainAt);
     if (hBoxes.length) {
       let k = anchorsBefore(a);
@@ -1253,7 +1264,7 @@ function parseHeaderFooter(
         if (full.charCodeAt(c) !== 0x08) continue;
         const sh = hShapes.get(c - base);
         if (!sh) { if (hBoxes[k]) h += `<div class="docx-textbox">${hBoxes[k]}</div>`; }
-        else {
+        else if (!sh.txids.some((t) => usedH.has((t >>> 16) - 1))) {
           const own = sh.txids.map((t) => (t >>> 16) - 1).filter((n) => hBoxes[n] != null);
           const whole = !!sh.raw && own.length === sh.txids.length;
           own.forEach((n, i) => {
@@ -1699,7 +1710,7 @@ function floatImg(f: DocFloat): string {
 // boxes (txid set: the box's story is 1-based txid >> 16). part 1 = the header drawing.
 // Every anchored drawing gets an entry: raw only when carried; txids lists the stories of the
 // text boxes it holds (one for a box, several for a group), so anchors never take a wrong story.
-interface CarriedShape { raw?: Uint8Array; txid?: number; txids: number[]; pics?: boolean; /** Its place in the drawing (later on top). */ z?: number }
+interface CarriedShape { raw?: Uint8Array; txid?: number; txids: number[]; pics?: boolean; /** Its place in the drawing (later on top). */ z?: number; /** A Word 6 drawing, as shape markup. */ html?: string }
 function parseShapes(table: Uint8Array, fib: ReturnType<typeof parseFib>, part: 0 | 1 = 0, wd?: Uint8Array): Map<number, CarriedShape> {
   const out = new Map<number, CarriedShape>();
   const spa = fib.fc(part ? FC.plcfspaHdr : FC.plcfspaMom);
@@ -1868,6 +1879,24 @@ export function docDop(bytes: Uint8Array): Uint8Array | undefined {
   }
 }
 
+// nfc as the engine's number format tokens (9 and up, symbols and others, show as 1, 2, 3).
+const NFC_FMT = ["decimal", "upperRoman", "lowerRoman", "upperLetter", "lowerLetter"];
+/** Footnote / endnote number formats: the first section's sprmSNfcFtnRef / sprmSNfcEdnRef, else
+ *  the Dop's nfcFtnRef / nfcEdnRef (bits 2-5 and 6-9 of the word at 0x36). */
+export function docNoteFormats(bytes: Uint8Array): { footnote?: string; endnote?: string } | undefined {
+  const dop = docDop(bytes);
+  const w = dop && dop.length >= 0x38 ? dop[0x36]! | (dop[0x37]! << 8) : 0;
+  const out = { footnote: NFC_FMT[(w >> 2) & 15], endnote: NFC_FMT[(w >> 6) & 15] };
+  const g = docNoteSprms(bytes);
+  for (let i = 0; g && i + 4 <= g.length; i += 4) {
+    const op = g[i]! | (g[i + 1]! << 8), v = g[i + 2]! | (g[i + 3]! << 8);
+    if (op === 0x5040) out.footnote = NFC_FMT[v];
+    else if (op === 0x5043) out.endnote = NFC_FMT[v];
+    else if ((op >> 13) === 1) i--; // a one-byte operand
+  }
+  return out.footnote !== "decimal" || out.endnote !== "decimal" ? out : undefined;
+}
+
 export function docListSource(bytes: Uint8Array): ListSource | undefined {
   try {
     const cfb = readCfb(bytes);
@@ -1994,7 +2023,7 @@ function readParts(bytes: Uint8Array): DocParts {
   // A damaged optional structure costs only what it describes, never the whole open.
   const sttb = fib.fc(FC.sttbfffn);
   const fonts = soft(() => parseFontTable(table, sttb.fc, sttb.lcb, ww6), []);
-  const docLists = soft(() => parseDocLists(table, fib.fc(FC.plfLst), fib.fc(FC.plfLfo)), null);
+  let docLists = soft(() => parseDocLists(table, fib.fc(FC.plfLst), fib.fc(FC.plfLfo)), null);
   const bookmarks = parseBookmarks(table, fib.fc(FC.sttbfBkmk), fib.fc(FC.plcfBkf), fib.fc(FC.plcfBkl), ww6);
   const chpxPlc = fib.fc(FC.plcfBteChpx);
   const papxPlc = fib.fc(FC.plcfBtePapx);
@@ -2058,6 +2087,7 @@ function readParts(bytes: Uint8Array): DocParts {
   // Widow control is shown only where it differs from the Normal style's.
   for (const sp of paraSpans) if (sp.props.widow === normalWidow || (sp.props.widow && normalWidow == null)) sp.props.widow = undefined;
   const cpToFc = makeCpToFc(pieces);
+  if (ww6?.num) docLists = soft(() => ww6ListTables(ww6.num!, full, (cp) => lookup(paraSpans, cpToFc(cp)), ww6.encoding), null) ?? docLists;
   const imageAt = (offset: number) => extractImageHtml(dataStream, offset);
   // An embedded object's own equation (MTEF in its ObjectPool storage), as MathML.
   const oleMath = (id: number): string | null => {
@@ -2150,13 +2180,19 @@ function readParts(bytes: Uint8Array): DocParts {
   const eqNative = cfb.get("Equation Native");
   const equationMathml = eqNative ? soft(() => mtefToMathml(eqNative), null) : null;
   const rmFc = fib.fc(FC.sttbfRMark);
-  const rmAuthors = soft(() => parseSttbStrings(table, rmFc.fc, rmFc.lcb), []);
+  const rmAuthors = soft(() => (ww6 ? ww6RevisionAuthors(wd, ww6.encoding) : parseSttbStrings(table, rmFc.fc, rmFc.lcb)), []);
   const floats = soft(() => parseFloats(wd, table, fib, 0, page ? page.widthPx - page.margin.left - page.margin.right : 624, oleProg), []);
   for (const f of floats) {
     const st = f.ole !== undefined && f.spid ? soft(() => objectStory(f.spid!), null) : null;
     if (st) Object.assign(f, { ole: st.id, instr: st.instr, story: st.k, prog: st.instr.trim().split(/\s+/)[1] || oleProg(st.id) });
   }
   const shapes = soft(() => parseShapes(table, fib, 0, wd), new Map<number, CarriedShape>());
+  if (ww6 && !ww6.textOnly) {
+    // Word 6 drawing objects, their text boxes rendered from the text box subdocument
+    const boxes = ww6BoxStories(wd), txbxStart = fib.ccpText + fib.ccpFtn + fib.ccpHdd + fib.ccpAtn + fib.ccpEdn;
+    const story = (k: number) => (boxes[k] ? renderNoteBody(full, txbxStart + boxes[k]![0], txbxStart + boxes[k]![1], cpToFc, charSpans, imageAt, undefined, paraAtCp, subLabel) : undefined);
+    for (const [cp, html] of soft(() => ww6Drawings(wd, story), new Map<number, string>())) shapes.set(cp, { txids: [], html });
+  }
   // Shapes are placed from their anchor paragraph; page-relative offsets go through its section's margins.
   const geomAt = (cp: number) => (sections.find((sec) => cp < sec.endCp) ?? sections[sections.length - 1])?.geom ?? page;
   const drawShape = (raw: Uint8Array, cp: number): string | null => {
@@ -2219,6 +2255,7 @@ function readParts(bytes: Uint8Array): DocParts {
     body: buildHtml(text, cpToFc, charSpans, paraSpans, refMap, cmtRefMap, imageAt, rmAuthors, sectionBreaks, textboxes, { mathml: equationMathml, present: !!eqNative }, floats, docLists, bookmarks, cmtRanges, dataStream, shapes, oleMath, drawShape, editShape, placeFrame, secAttrs),
     page,
     notes: notes.length ? notes : undefined,
+    noteFormats: notes.length ? soft(() => docNoteFormats(bytes), undefined) : undefined,
     comments: comments.length ? comments : undefined,
     header: header || undefined,
     footer: footer || undefined,
@@ -2415,6 +2452,7 @@ function buildHtml(
   let fieldClose = ""; // HTML to append at the field end (e.g. "</a>" or "</span>")
   let suppressResult = false; // skip the field result text (a live field span replaces it)
   let tocLead = "";
+  let tocInstr = ""; // the TOC instruction, kept so \c / \t switches survive a save
   let instrPicCp = -1;
   // A legacy form field: shown and filled as a form field, with its data kept for the writer. A
   // text field's result is read as its typed text (ffText marks where it starts).
@@ -2479,12 +2517,16 @@ function buildHtml(
   const flushTable = (): void => {
     if (!tableRows.length) return;
     const lay = tableLayout(tableRows.map((c) => c.length), tableRowDef);
+    // Column widths from the rows' cell boundaries, never below a few px, so no column collapses.
+    const colPx = lay && lay.grid.length > 1 ? lay.grid.slice(1).map((e, k) => Math.max(4, Math.round((e - lay.grid[k]!) / 15))) : null;
+    const tableW = colPx ? `;width:${colPx.reduce((a, b) => a + b, 0)}px` : ";width:100%";
     const row = (cells: string[], r: number): string => `<tr>${cells.map((c, i) => {
       const L = lay?.cells[r]![i];
       if (L?.covered) return "";
       const bg = tableRowShd[r]?.[i];
       const va = L?.va === 1 ? ";vertical-align:middle" : L?.va === 2 ? ";vertical-align:bottom" : "";
-      const style = `border:1px solid #999;padding:2px 6px${bg ? `;background-color:${bg}` : ""}${va}`;
+      const w = colPx && L ? colPx.slice(L.col, L.col + L.colspan).reduce((a, b) => a + b, 0) : 0;
+      const style = `border:1px solid #999;padding:2px 6px${w ? `;width:${w}px` : ""}${bg ? `;background-color:${bg}` : ""}${va}`;
       const span = (L && L.colspan > 1 ? ` colspan="${L.colspan}"` : "") + (L && L.rowspan > 1 ? ` rowspan="${L.rowspan}"` : "");
       return `<td${span} style="${style}">${c || "<br>"}</td>`;
     }).join("")}</tr>`;
@@ -2496,7 +2538,7 @@ function buildHtml(
     const bodyRows = tableRows.slice(head).map((c, i) => row(c, i + head)).join("");
     blocks.push({
       tag: "table",
-      attr: ' style="border-collapse:collapse"' + (lay ? ` data-doc-grid="${lay.grid.join(",")}"` : "") + (tableFrame ? ` data-doc-frame="${bytesToBase64(Uint8Array.from(tableFrame))}"` : "") + (tablePos ? ` data-doc-tpos="${bytesToBase64(Uint8Array.from(tablePos))}"` : ""),
+      attr: ` style="border-collapse:collapse${tableW}"` + (lay ? ` data-doc-grid="${lay.grid.join(",")}"` : "") + (tableFrame ? ` data-doc-frame="${bytesToBase64(Uint8Array.from(tableFrame))}"` : "") + (tablePos ? ` data-doc-tpos="${bytesToBase64(Uint8Array.from(tablePos))}"` : ""),
       inner: headRows ? `<thead>${headRows}</thead><tbody>${bodyRows}</tbody>` : bodyRows,
     });
     tableRows = [];
@@ -2655,6 +2697,8 @@ function buildHtml(
     if (cmtClose) { flushRun(); runHtml += "</span>"; }
     const cmtOpen = cmtRanges.open.get(cp);
     if (cmtOpen) { flushRun(); runHtml += `<span class="docx-comment" data-comment-id="${esc(cmtOpen)}">`; }
+    const w6 = shapes.get(cp)?.html; // a Word 6 drawing, placed in the paragraph of its anchor
+    if (w6) { flushRun(); runHtml += w6; paraHasFloat = true; }
     const c = text.charCodeAt(cp);
     if (pendingToc && !inInstr && (c === FIELD_BEGIN || tocNest)) {
       if (c === FIELD_BEGIN) tocNest++;
@@ -2696,11 +2740,17 @@ function buildHtml(
         // An information field: keep the cached snapshot inside the span (not recomputed).
         runHtml += `<span class="docx-field" data-field="${kind}"${fmtAttr(instr)} contenteditable="false">`;
         fieldClose = "</span>";
+      } else if (/^\s*SEQ\s+\S/i.test(instr)) {
+        // A caption number: the engine renumbers each sequence; the cached number stays inside.
+        const id = /^\s*SEQ\s+(\S+)/i.exec(instr)![1]!;
+        runHtml += `<span class="docx-field docx-field-seq" data-field="seq" data-seq="${esc(id).replace(/"/g, "&quot;")}" contenteditable="false">`;
+        fieldClose = "</span>";
       } else if (kind === "TOC") {
         // The engine's decorateFields rebuilds a TOC's rows live from the document's headings,
         // so we emit an empty toc div and drop the cached entries (and their para marks).
         suppressResult = true;
         pendingToc = true;
+        tocInstr = instr.trim();
         flushRun();
         tocLead = runHtml; // text before the field in its paragraph (e.g. a "Contents" title)
       } else if (equation.present && /^\s*EMBED\b/i.test(instr)) {
@@ -2739,7 +2789,8 @@ function buildHtml(
         const title = tocLead.split(brk).join("");
         if (title.replace(/<[^>]+>/g, "").trim()) blocks.push({ tag: "p", attr: "", inner: title });
         tocLead = "";
-        blocks.push({ tag: "div", attr: ' class="docx-field-toc"', inner: "" });
+        const ia = tocInstr ? ` data-field-instr="${esc(tocInstr).replace(/"/g, "&quot;")}"` : "";
+        blocks.push({ tag: "div", attr: ` class="docx-field-toc"${ia}`, inner: "" });
         pendingToc = false;
         suppressResult = false;
         inInstr = false;

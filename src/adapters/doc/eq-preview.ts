@@ -15,17 +15,17 @@ const empty = (em: number): Box => ({ w: 0, a: em * 0.7, d: em * 0.22, ops: [] }
 const shift = (ops: Op[], dx: number, dy: number): Op[] =>
   ops.map((o) => (o.k === "text" ? { ...o, x: o.x + dx, y: o.y + dy } : { k: "path", pts: o.pts.map(([x, y]) => [x + dx, y + dy] as [number, number]) }));
 
+// Times New Roman advance widths in thousandths of an em (regular, then italic), for ASC250, 333, 420, 500, 500, 833, 778, 214, 333, 333, 500, 675, 250, 333, 250, 278, 500, 500, 500, 500, 500, 500, 500, 500, 500, 500, 333, 333, 675, 675, 675, 500, 920, 611, 611, 667, 722, 611, 611, 722, 722, 333, 444, 667, 556, 833, 667, 722, 611, 722, 611, 500, 556, 722, 611, 833, 611, 556, 556, 389, 278, 389, 422, 500, 333, 500, 500, 444, 500, 444, 278, 500, 500, 278, 278, 444, 278, 722, 500, 500, 500, 500, 389, 389, 278, 500, 444, 667, 444, 444, 389, 400, 275, 400, 541, 525, 498, 394, 465, 394, 405, 496, 491, 278, 480, 433, 502, 444, 428, 500, 501, 480, 493, 358, 459, 553, 440, 621, 706, 569, 587, 722, 604, 639, 722, 594, 761, 703, 723 and Greek.
+const ADV_CHARS = " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~αβγδεζηθικλμνξοπρστυφχψωΓΔΘΛΞΠΣΦΨΩ";
+const ADV_R = [250, 333, 408, 500, 500, 833, 778, 180, 333, 333, 500, 564, 250, 333, 250, 278, 500, 500, 500, 500, 500, 500, 500, 500, 500, 500, 278, 278, 564, 564, 564, 444, 921, 722, 667, 667, 722, 611, 556, 722, 722, 333, 389, 722, 611, 889, 722, 722, 556, 722, 667, 556, 611, 722, 722, 944, 722, 722, 611, 333, 278, 333, 469, 500, 333, 444, 500, 444, 500, 444, 333, 500, 500, 278, 278, 500, 278, 778, 500, 500, 500, 500, 333, 389, 278, 500, 500, 722, 500, 500, 444, 480, 200, 480, 541, 524, 509, 442, 471, 420, 414, 523, 479, 269, 504, 485, 536, 452, 446, 500, 505, 499, 539, 402, 495, 577, 444, 626, 658, 578, 643, 722, 725, 643, 722, 582, 731, 738, 743];
+const ADV_I = [250, 333, 420, 500, 500, 833, 778, 214, 333, 333, 500, 675, 250, 333, 250, 278, 500, 500, 500, 500, 500, 500, 500, 500, 500, 500, 333, 333, 675, 675, 675, 500, 920, 611, 611, 667, 722, 611, 611, 722, 722, 333, 444, 667, 556, 833, 667, 722, 611, 722, 611, 500, 556, 722, 611, 833, 611, 556, 556, 389, 278, 389, 422, 500, 333, 500, 500, 444, 500, 444, 278, 500, 500, 278, 278, 444, 278, 722, 500, 500, 500, 500, 389, 389, 278, 500, 444, 667, 444, 444, 389, 400, 275, 400, 541, 525, 498, 394, 465, 394, 405, 496, 491, 278, 480, 433, 502, 444, 428, 500, 501, 480, 493, 358, 459, 553, 440, 621, 706, 569, 587, 722, 604, 639, 722, 594, 761, 703, 723];
 // Advance of a character, as a fraction of the em.
-function adv(c: string): number {
-  if (/[ijl|!'.,:;′]/.test(c)) return 0.28;
-  if (/[ftrIJ()[\]{}]/.test(c)) return 0.34;
-  if (/[sczev]/.test(c)) return 0.44;
-  if (/[mwMW…]/.test(c)) return 0.82;
-  if (/[A-Z]/.test(c)) return 0.68;
-  if (/[a-z0-9]/.test(c)) return 0.5;
-  if (/[α-ω]/.test(c)) return 0.54;
-  if (/[Α-Ω]/.test(c)) return 0.66;
-  if (c === " " || c === " ") return 0.25;
+function adv(c: string, italic = false): number {
+  const k = ADV_CHARS.indexOf(c);
+  if (k >= 0) return (italic ? ADV_I : ADV_R)[k]! / 1000;
+  if (/[…∞]/.test(c)) return 1;
+  if (/[−±∓×÷=≠≤≥≈≡∼≅∝→←↔⇒⇔∈∉⊂⊆∪∩]/.test(c)) return 0.564;
+  if (c === "\u2009" || c === "\u00a0") return 0.25;
   return 0.6;
 }
 // Operators that get space on both sides.
@@ -39,7 +39,7 @@ class Layout {
     const s = String.fromCharCode(c.code);
     const italic = c.tf === TF.VARIABLE || (c.tf !== TF.TEXT && c.tf !== TF.FUNCTION && c.tf !== TF.NUMBER && c.tf !== TF.SYMBOL && /[a-zA-Z]/.test(s));
     const pad = c.tf === TF.SYMBOL && SPACED.test(s) ? em * 0.18 : 0;
-    const w = adv(s) * em;
+    const w = adv(s, italic) * em;
     const box: Box = { w: w + pad * 2, a: em * 0.7, d: em * 0.22, ops: [{ k: "text", x: pad, y: 0, s, size: em, italic, bold: c.tf === TF.VECTOR }] };
     for (const e of c.emb) this.embellish(box, e, em, pad, w);
     return box;
@@ -274,6 +274,18 @@ class Layout {
       return this.stack([t.vari !== 1 ? this.slot(ls[2], l + 1) : null, name, t.vari !== 0 ? this.slot(ls[1], l + 1) : null], 1, em * 0.04);
     }
     if (sel === SEL.LSCRIPT) return this.scripts(t, l, empty(em));
+    if (sel === SEL.LDIV) {
+      // a ")" curve then a bar over the dividend; the quotient (variation 1) above the bar
+      const b = this.slot(ls[0], l) ?? empty(em), gap = em * 0.1, cw = em * 0.3;
+      const top = -b.a - gap, bottom = b.d + em * 0.04;
+      const sign: Box = { w: cw + b.w + em * 0.08, a: -top + em * 0.04, d: bottom, ops: [...shift(b.ops, cw + em * 0.04, 0)] };
+      sign.ops.push({ k: "path", pts: [...Array.from({ length: 7 }, (_, i) => [cw * 0.2 + cw * 0.5 * Math.sin((Math.PI * i) / 6), top + ((bottom - top) * i) / 6] as [number, number])] });
+      sign.ops.push({ k: "path", pts: [[cw * 0.2, top], [sign.w, top]] });
+      const q = t.vari === 1 ? this.slot(ls[1], l) : null;
+      if (!q) return sign;
+      const y = top - em * 0.08 - q.d;
+      return { ...sign, a: Math.max(sign.a, q.a - y), ops: [...sign.ops, ...shift(q.ops, sign.w - q.w - em * 0.04, y)] };
+    }
     if (sel === SEL.DIRAC) {
       const cs = (s: string): Box => this.char({ t: "char", tf: TF.SYMBOL, code: s.charCodeAt(0), emb: [] }, l);
       const parts: Box[] = [cs("⟨")];

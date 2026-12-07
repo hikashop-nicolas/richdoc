@@ -168,6 +168,24 @@ describe("embedded object bar", { timeout: 30000 }, () => {
     f.done();
   });
 
+  it("floats a plain VML picture as read, behind or tight, and wraps it again from the bar", async () => {
+    const W10 = 'xmlns:w10="urn:schemas-microsoft-com:office:word"';
+    const pict = (style: string, inner: string, attrs = "") => docx(`<w:r><w:pict ${W10}><v:shape id="_x0000_s1026" type="#_x0000_t75" style="${style}"${attrs}><v:imagedata r:id="rId5" o:title=""/>${inner}</v:shape></w:pict></w:r>`, `<Relationship Id="rId5" Type="${REL}/image" Target="media/image1.png"/>`, { "word/media/image1.png": bin(PNG8) });
+    const behind = mount(createDocxEditor, pict("position:absolute;margin-left:20pt;margin-top:10pt;width:60pt;height:30pt;z-index:-251;mso-position-horizontal-relative:text;mso-position-vertical-relative:text", '<w10:wrap type="none"/>'));
+    expect(behind.img.getAttribute("data-rdoc-wrap")).toBe("behind");
+    expect(behind.img.hasAttribute("data-rdoc-inline-only")).toBe(false);
+    expect(docXml(await behind.ed.getBytes())).toContain("z-index:-251");
+    behind.btn("In front of text").click();
+    expect(docXml(await behind.ed.getBytes())).toMatch(/<v:shape [^>]*style="position:absolute;[^"]*z-index:\d+;width:60pt;height:30pt"/);
+    behind.done();
+    const tight = mount(createDocxEditor, pict("position:absolute;margin-left:20pt;margin-top:10pt;width:60pt;height:30pt;mso-position-horizontal-relative:text;mso-position-vertical-relative:text", '<w10:wrap type="tight"/>', ' wrapcoords="0 0 21600 0 21600 21600 0 21600 0 0"'));
+    expect(tight.img.getAttribute("data-rdoc-wrap")).toBe("tight");
+    const kept = docXml(await tight.ed.getBytes());
+    expect(kept).toMatch(/<w10:wrap [^>]*type="tight"/);
+    expect(kept).toContain('wrapcoords="0 0 21600 0 21600 21600 0 21600 0 0"');
+    tight.done();
+  });
+
   it("resizes a .docx object with the corner, keeping its proportions and its data", async () => {
     const m = mount(createDocxEditor, DOCX_OLE);
     m.drag(48, 5);

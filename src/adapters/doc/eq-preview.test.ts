@@ -34,4 +34,16 @@ describe("equation preview", () => {
     const y = (s: string) => items.find((i) => i.k === "text" && i.t.text === s)!;
     expect(y("a").k === "text" && y("b").k === "text" && y("a").t.origin[1] < y("b").t.origin[1]).toBe(true);
   });
+  it("sizes text with Times New Roman's advance widths", () => {
+    // 12pt: "m" is 0.778 em, "i" 0.278 em (italic "m" 0.722, "i" 0.278); plus the 0.06 em padding each side
+    expect(preview("\\text{m}").wTw - preview("\\text{i}").wTw).toBeCloseTo((0.778 - 0.278) * 240, -1);
+    expect(preview("m").wTw - preview("i").wTw).toBeCloseTo((0.722 - 0.278) * 240, -1);
+  });
+  it("draws a long division sign over its dividend, the quotient above it", () => {
+    const plain = preview("\\longdiv{144}"), withQ = preview("\\overset{12}{\\longdiv{144}}");
+    expect(texts(plain.emf)).toEqual(["1", "4", "4"]);
+    expect(paths(plain.emf)).toBe(2);
+    expect(texts(withQ.emf)).toEqual(["1", "4", "4", "1", "2"]);
+    expect(withQ.hTw).toBeGreaterThan(plain.hTw * 1.6);
+  });
 });

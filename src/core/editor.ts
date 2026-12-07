@@ -25,7 +25,7 @@ import { setupTableEdit } from "./feature/table-edit";
 import { setupOutline } from "./feature/outline";
 import { setupFindReplace } from "./feature/find-replace";
 import { setupAssist } from "./feature/assist";
-import { setupFields } from "./feature/fields";
+import { setupFields, tocEntries } from "./feature/fields";
 import { setupHFBar } from "./feature/hf-bar";
 import { setupHistory } from "./feature/history";
 import { setupPaste } from "./feature/paste";
@@ -800,17 +800,19 @@ export function createRichEditor(container: HTMLElement, adapter: Adapter, optio
   scroll.appendChild(noteslayer);
   let footnotesPerPage = false; // the single-section path renders footnotes at each page bottom
   // Number every reference in document order (footnotes and endnotes as separate sequences).
-  const numberRefs = (): { ref: HTMLElement; kind: "footnote" | "endnote"; num: number; id: string }[] => {
+  // Each sequence in the document's number format (Word's endnotes default to i, ii, iii).
+  const noteLabel = (kind: "footnote" | "endnote", num: number) => formatPageNumber(num, parts.noteFormats?.[kind]);
+  const numberRefs = (): { ref: HTMLElement; kind: "footnote" | "endnote"; num: string; id: string }[] => {
     let fn = 0, en = 0;
     return Array.from(doc.querySelectorAll<HTMLElement>(".docx-fnref")).map((ref) => {
       const kind = ref.getAttribute("data-fn-kind") === "endnote" ? "endnote" : "footnote";
-      const num = kind === "endnote" ? ++en : ++fn;
-      ref.textContent = String(num);
+      const num = noteLabel(kind, kind === "endnote" ? ++en : ++fn);
+      ref.textContent = num;
       return { ref, kind, num, id: noteKey(kind, ref.getAttribute("data-fn-id") ?? "") };
     });
   };
   // A "N. <editable note body>" row for the notes area / a page's footnote area.
-  const noteRow = (num: number, id: string): HTMLElement | null => {
+  const noteRow = (num: string, id: string): HTMLElement | null => {
     const nb = noteBands.get(id);
     if (!nb) return null;
     const row = document.createElement("div");
@@ -2321,8 +2323,8 @@ export function createRichEditor(container: HTMLElement, adapter: Adapter, optio
     const row = (e.target as HTMLElement).closest?.(".docx-field-toc-row") as HTMLElement | null;
     if (!row || !row.parentElement) return;
     const i = Array.from(row.parentElement.querySelectorAll(".docx-field-toc-row")).indexOf(row);
-    const headings = Array.from(doc.querySelectorAll<HTMLElement>("h1,h2,h3")).filter((h) => !h.closest(".docx-field-toc"));
-    headings[i]?.scrollIntoView({ block: "center", behavior: "smooth" });
+    const toc = row.closest(".docx-field-toc");
+    if (toc) tocEntries(doc, toc)[i]?.el.scrollIntoView({ block: "center", behavior: "smooth" });
   });
 
   // Remove a footnote/endnote by deleting its reference mark: the mark is an atomic,
