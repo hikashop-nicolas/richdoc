@@ -847,6 +847,13 @@ describe("table bar properties", () => {
     expect(mid).toMatch(/vertical-align:middle">M</);
   });
 
+  it("gives every column its width from the cell boundaries", () => {
+    const html = docToHtml(htmlToDoc('<table><colgroup><col style="width:60px"><col style="width:400px"></colgroup><tr><td>a</td><td>long text</td></tr><tr><td colspan="2">wide</td></tr></table><p>z</p>'));
+    expect(html).toMatch(/<table style="[^"]*width:460px"/);
+    expect(html).toMatch(/width:60px[^>]*>a</);
+    expect(html).toMatch(/colspan="2" style="[^"]*width:460px/);
+  });
+
   it("round-trips merged cells and the source's column edges", () => {
     const src = '<table data-doc-grid="0,2000,5000"><tr><td colspan="2">A</td></tr><tr><td rowspan="2">B</td><td>C</td></tr><tr><td>D</td></tr></table><p>z</p>';
     const html = docToHtml(htmlToDoc(src));

@@ -285,7 +285,7 @@ interface ParaProps {
 /** Where each cell of a table sits on the grid of all its rows' boundaries: its column span,
     the rows a vertical merge spans, the cells a merge covers, and its vertical alignment. Null
     when a row's boundaries are unknown. */
-export function tableLayout(counts: number[], defs: (TDef | undefined)[]): { grid: number[]; cells: { colspan: number; rowspan: number; covered?: boolean; va: number }[][] } | null {
+export function tableLayout(counts: number[], defs: (TDef | undefined)[]): { grid: number[]; cells: { col: number; colspan: number; rowspan: number; covered?: boolean; va: number }[][] } | null {
   if (!counts.length || counts.some((n, r) => defs[r]?.bounds.length !== n + 1)) return null;
   const all = [...new Set(defs.flatMap((d) => d!.bounds))].sort((a, b) => a - b);
   const grid: number[] = [];
@@ -295,7 +295,7 @@ export function tableLayout(counts: number[], defs: (TDef | undefined)[]): { gri
   const cells = counts.map((n, r) => Array.from({ length: n }, (_, i) => {
     const d = defs[r]!;
     const c0 = col(d.bounds[i]!), c1 = Math.max(c0 + 1, col(d.bounds[i + 1]!));
-    const cell = { colspan: c1 - c0, rowspan: 1, covered: false, va: d.va[i] ?? 0 };
+    const cell = { col: c0, colspan: c1 - c0, rowspan: 1, covered: false, va: d.va[i] ?? 0 };
     const top = open.get(c0);
     if (d.vm[i] === 1 && top && top.colspan === cell.colspan) { top.rowspan++; cell.covered = true; return cell; }
     if (d.vm[i] === 3) open.set(c0, cell); else open.delete(c0);
@@ -2479,12 +2479,16 @@ function buildHtml(
   const flushTable = (): void => {
     if (!tableRows.length) return;
     const lay = tableLayout(tableRows.map((c) => c.length), tableRowDef);
+    // Column widths from the rows' cell boundaries, never below a few px, so no column collapses.
+    const colPx = lay && lay.grid.length > 1 ? lay.grid.slice(1).map((e, k) => Math.max(4, Math.round((e - lay.grid[k]!) / 15))) : null;
+    const tableW = colPx ? `;width:${colPx.reduce((a, b) => a + b, 0)}px` : ";width:100%";
     const row = (cells: string[], r: number): string => `<tr>${cells.map((c, i) => {
       const L = lay?.cells[r]![i];
       if (L?.covered) return "";
       const bg = tableRowShd[r]?.[i];
       const va = L?.va === 1 ? ";vertical-align:middle" : L?.va === 2 ? ";vertical-align:bottom" : "";
-      const style = `border:1px solid #999;padding:2px 6px${bg ? `;background-color:${bg}` : ""}${va}`;
+      const w = colPx && L ? colPx.slice(L.col, L.col + L.colspan).reduce((a, b) => a + b, 0) : 0;
+      const style = `border:1px solid #999;padding:2px 6px${w ? `;width:${w}px` : ""}${bg ? `;background-color:${bg}` : ""}${va}`;
       const span = (L && L.colspan > 1 ? ` colspan="${L.colspan}"` : "") + (L && L.rowspan > 1 ? ` rowspan="${L.rowspan}"` : "");
       return `<td${span} style="${style}">${c || "<br>"}</td>`;
     }).join("")}</tr>`;
@@ -2496,7 +2500,7 @@ function buildHtml(
     const bodyRows = tableRows.slice(head).map((c, i) => row(c, i + head)).join("");
     blocks.push({
       tag: "table",
-      attr: ' style="border-collapse:collapse"' + (lay ? ` data-doc-grid="${lay.grid.join(",")}"` : "") + (tableFrame ? ` data-doc-frame="${bytesToBase64(Uint8Array.from(tableFrame))}"` : "") + (tablePos ? ` data-doc-tpos="${bytesToBase64(Uint8Array.from(tablePos))}"` : ""),
+      attr: ` style="border-collapse:collapse${tableW}"` + (lay ? ` data-doc-grid="${lay.grid.join(",")}"` : "") + (tableFrame ? ` data-doc-frame="${bytesToBase64(Uint8Array.from(tableFrame))}"` : "") + (tablePos ? ` data-doc-tpos="${bytesToBase64(Uint8Array.from(tablePos))}"` : ""),
       inner: headRows ? `<thead>${headRows}</thead><tbody>${bodyRows}</tbody>` : bodyRows,
     });
     tableRows = [];
