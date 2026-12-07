@@ -1,5 +1,6 @@
 // docx READ: parse a .docx archive into editable HTML, header/footer, comments, fonts and
 // page geometry. Pure XML -> HTML; the write half lives in ./write.
+import { pictureLookAttrs, withStyle } from "../../core/picture-look";
 import { strFromU8, unzipSync } from "fflate";
 import { t } from "../../core/i18n";
 import { bytesToBase64, imageLayoutAttrs, placeholderPictureUrl } from "../../core/util";
@@ -206,6 +207,22 @@ const emuToPx = (v: string | null): number | undefined => {
 };
 
 /** Render an image-bearing run (w:drawing / w:pict) to an <img>, preserving the run. */
+/** A DrawingML picture's rotation, flip and plain line (pic:spPr), as the editor's attributes. */
+function picLook(run: Element): { attrs: string; css: string } {
+  const spPr = run.getElementsByTagName("pic:spPr")[0];
+  const xfrm = kid(spPr, "a:xfrm");
+  const on = (v: string | null | undefined) => v === "1" || v === "true";
+  const rot = (Number(xfrm?.getAttribute("rot")) || 0) / 60000;
+  const flip = (on(xfrm?.getAttribute("flipH")) ? "h" : "") + (on(xfrm?.getAttribute("flipV")) ? "v" : "");
+  // Only a plain solid line in an RGB colour is offered for editing; any other stays as read.
+  const ln = kid(spPr, "a:ln");
+  const srgb = kid(kid(ln, "a:solidFill"), "a:srgbClr");
+  const clr = srgb?.getAttribute("val");
+  const pt = Math.round(((Number(ln?.getAttribute("w")) || 9525) / 12700) * 100) / 100;
+  const plain = !!ln && !!clr && /^[0-9a-f]{6}$/i.test(clr) && !kid(ln, "a:prstDash") && !kid(srgb, "a:alpha");
+  return pictureLookAttrs(rot, flip, plain ? { pt, color: `#${clr!.toLowerCase()}` } : null);
+}
+
 function imageHtml(run: Element, ctx: RenderCtx): string {
   // SmartArt: the drawing Word saved beside the diagram, shown as a picture (run kept verbatim).
   const gd = run.getElementsByTagName("a:graphicData")[0];
@@ -295,8 +312,9 @@ function imageHtml(run: Element, ctx: RenderCtx): string {
     return `<span class="docx-img-ph" contenteditable="false"${pass}>[image]</span>`;
   }
   const dims = wpx ? ` width="${wpx}"${cy ? ` height="${cy}"` : ""}` : "";
+  const look = picLook(run);
   // A floating (anchored) image: its wrap mode + position (lay) render it out of line for the bar.
-  return `<img src="data:${mime};base64,${bytesToBase64(bytes)}" alt="${escapeAttr(altText)}" contenteditable="false"${pass}${dims}${lay}${linkAttr}${vml}>`;
+  return `<img src="data:${mime};base64,${bytesToBase64(bytes)}" alt="${escapeAttr(altText)}" contenteditable="false"${pass}${dims}${withStyle(lay, look.css)}${look.attrs}${linkAttr}${vml}>`;
 }
 
 const hasDrawing = (run: Element): boolean =>

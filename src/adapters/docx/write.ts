@@ -1,6 +1,7 @@
 // docx WRITE: rebuild a .docx archive from edited HTML, preserving every untouched part.
 // Pure HTML -> XML (body, header/footer, comments, reactions, replies, page margins); the
 // read half lives in ./read.
+import { parsePictureBorder } from "../../core/picture-look";
 import { tocEdited, tocInstr, tocOptions } from "../../core/toc";
 import { galleryPreset, setAvLst, shapeAdjust } from "./shape-hooks";
 import { strFromU8, strToU8, unzipSync, zipSync } from "fflate";
@@ -280,13 +281,52 @@ function buildImageRun(ctx: DocxCtx, img: HTMLElement): Element | null {
       const container = drawing.firstElementChild; // wp:inline or wp:anchor
       drawing.replaceChild(makeContainer(ctx.doc, graphic, docPr, cx, cy, layout), container!);
       relinkBlip(ctx, graphic, img);
+      applyPicLook(ctx, graphic, img);
       return run;
     }
     if (run) { resizeVml(run, img); layoutVml(run, img); relinkVml(ctx, run, img); }
     return run; // non-DrawingML (VML, an embedded object): as read, sized, placed and relinked again
   }
   const src = img.getAttribute("src") ?? "";
-  return src.startsWith("data:") ? buildImageDrawing(ctx, src, w, h, layout, alt) : null;
+  const run = src.startsWith("data:") ? buildImageDrawing(ctx, src, w, h, layout, alt) : null;
+  if (run) applyPicLook(ctx, run, img);
+  return run;
+}
+
+/** The rotation, flip and line set in the editor, on the picture's pic:spPr; values the editor
+    never set (no attribute) stay as the file had them. */
+function applyPicLook(ctx: DocxCtx, root: Element, img: HTMLElement): void {
+  const spPr = root.getElementsByTagName("pic:spPr")[0];
+  if (!spPr) return;
+  const rot = img.getAttribute("data-rdoc-rot"), flip = img.getAttribute("data-rdoc-flip"), border = img.getAttribute("data-rdoc-border");
+  if (rot !== null || flip !== null) {
+    let xfrm = Array.from(spPr.children).find((c) => c.localName === "xfrm");
+    if (!xfrm) { xfrm = ctx.doc.createElementNS(A_NS, "a:xfrm"); spPr.insertBefore(xfrm, spPr.firstChild); }
+    if (rot !== null) {
+      const r = Math.round((((Number(rot) || 0) % 360) + 360) % 360 * 60000);
+      if (r) xfrm.setAttribute("rot", String(r)); else xfrm.removeAttribute("rot");
+    }
+    if (flip !== null) {
+      if (flip.includes("h")) xfrm.setAttribute("flipH", "1"); else xfrm.removeAttribute("flipH");
+      if (flip.includes("v")) xfrm.setAttribute("flipV", "1"); else xfrm.removeAttribute("flipV");
+    }
+  }
+  if (border !== null) {
+    for (const c of Array.from(spPr.children)) if (c.localName === "ln") spPr.removeChild(c);
+    const b = parsePictureBorder(border);
+    if (b) {
+      const ln = ctx.doc.createElementNS(A_NS, "a:ln");
+      ln.setAttribute("w", String(Math.round(b.pt * 12700)));
+      const fill = ctx.doc.createElementNS(A_NS, "a:solidFill");
+      const clr = ctx.doc.createElementNS(A_NS, "a:srgbClr");
+      clr.setAttribute("val", b.color.slice(1).toUpperCase());
+      fill.appendChild(clr);
+      ln.appendChild(fill);
+      // a:ln comes after the geometry and fill, before effects and extensions.
+      const next = Array.from(spPr.children).find((c) => ["effectLst", "effectDag", "scene3d", "sp3d", "extLst"].includes(c.localName));
+      spPr.insertBefore(ln, next ?? null);
+    }
+  }
 }
 
 /** A caps setting from an element's own style: on, explicitly off, else inherited. */

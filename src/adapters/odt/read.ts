@@ -1,5 +1,6 @@
 // odt READ: parse an .odt archive into editable HTML, header/footer and comments. Pure
 // XML -> HTML; the write half lives in ./write.
+import { pictureLookAttrs, withStyle } from "../../core/picture-look";
 import { strFromU8, unzipSync } from "fflate";
 import { bytesToBase64, imageLayoutAttrs, placeholderPictureUrl } from "../../core/util";
 import { metafileToSvgUrl } from "../docx/metafile";
@@ -402,9 +403,16 @@ function imageHtml(frame: Element, ctx: RCtx): string {
   const ext = (href.split(".").pop() ?? "png").toLowerCase();
   const mime = IMG_MIME[ext] ?? "image/png";
   // A cropped picture shows only its kept part, stretched to the frame as LibreOffice does.
-  const crop = clipCss(ctx.graphicStyles.get(frame.getAttribute("draw:style-name") ?? "")?.clip, bytes, lenToPx);
+  const gstyle = ctx.graphicStyles.get(frame.getAttribute("draw:style-name") ?? "");
+  const crop = clipCss(gstyle?.clip, bytes, lenToPx);
   const look = crop ? (lay.includes(' style="') ? lay.replace(' style="', ` style="${crop};`) : `${lay} style="${crop}"`) : lay;
-  return `<img src="data:${mime};base64,${bytesToBase64(bytes)}" alt="${escapeAttr(alt)}" contenteditable="false"${passthroughAttr(frame)}${dims}${look}>`;
+  // Mirroring and a plain solid border, as the picture bar edits them.
+  const mir = (gstyle?.mirror ?? "").split(/\s+/);
+  const flip = (mir.includes("horizontal") ? "h" : "") + (mir.includes("vertical") ? "v" : "");
+  const bm = /^([\d.]+)(pt|cm|mm|in|px)\s+solid\s+(#[0-9a-f]{6})$/i.exec((gstyle?.border ?? "").trim());
+  const bpx = bm ? lenToPx(`${bm[1]}${bm[2]}`) : undefined;
+  const pl = pictureLookAttrs(0, flip, bm && bpx ? { pt: Math.round(bpx * 75) / 100, color: bm[3]!.toLowerCase() } : null);
+  return `<img src="data:${mime};base64,${bytesToBase64(bytes)}" alt="${escapeAttr(alt)}" contenteditable="false"${passthroughAttr(frame)}${dims}${withStyle(look, pl.css)}${pl.attrs}>`;
 }
 
 /** An object's replacement picture as a URL the browser can show, or null (e.g. a StarView metafile). */

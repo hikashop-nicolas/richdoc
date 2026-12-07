@@ -102,6 +102,7 @@ export function createDocxAdapter(bytes: Uint8Array, preunzipped?: Record<string
       commentReactions: true,
       trackChanges: true,
       images: true,
+      pictureLook: "full",
       shapes: true,
       formFields: ["checkbox", "dropdown", "combo", "text", "date"],
       tables: true,

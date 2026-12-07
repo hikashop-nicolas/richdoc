@@ -179,6 +179,8 @@ export interface Capabilities {
   commentReactions: boolean;
   trackChanges: boolean;
   images: boolean;
+  /** What is saved of a picture's look: "full" rotation, flip and border, "flip" flip and border. */
+  pictureLook?: "full" | "flip";
   /** Inserting and editing shapes and text boxes; "edit" edits existing shapes only. */
   shapes?: boolean | "edit";
   /** The form fields / content controls Insert > Forms can add (filling read ones needs none). */

@@ -21,10 +21,11 @@ export interface GraphicStyleInfo {
   padding?: string; // fo:padding
   pads?: [string?, string?, string?, string?]; // fo:padding-top/-right/-bottom/-left, as written
   clip?: string; // fo:clip, the picture's crop
+  mirror?: string; // style:mirror
 }
 
 // A picture's own adjustments on its graphic style, which have nothing to do with wrapping.
-const PICTURE_PROPS = ["fo:clip", "style:mirror", "draw:luminance", "draw:contrast", "draw:gamma", "draw:red", "draw:green", "draw:blue", "draw:color-mode", "draw:color-inversion", "draw:image-opacity"];
+const PICTURE_PROPS = ["fo:clip", "style:mirror", "fo:border", "draw:luminance", "draw:contrast", "draw:gamma", "draw:red", "draw:green", "draw:blue", "draw:color-mode", "draw:color-inversion", "draw:image-opacity"];
 
 /** Index every graphic-family style in a document by name -> its wrap properties. */
 export function collectGraphicStyles(doc: Document, lenToPx: (v: string | null) => number | undefined): Map<string, GraphicStyleInfo> {
@@ -52,6 +53,7 @@ export function collectGraphicStyles(doc: Document, lenToPx: (v: string | null) 
         ? (["top", "right", "bottom", "left"].map((k) => gp.getAttribute(`fo:padding-${k}`) ?? undefined) as [string?, string?, string?, string?])
         : undefined,
       clip: gp?.getAttribute("fo:clip") ?? undefined,
+      mirror: gp?.getAttribute("style:mirror") ?? undefined,
     });
   }
   return map;

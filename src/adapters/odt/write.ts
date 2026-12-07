@@ -1,6 +1,7 @@
 // odt WRITE: rebuild an .odt archive from edited HTML, preserving every untouched part.
 // Pure HTML -> XML (body, styles, header/footer, comments, tracked changes, page margins);
 // the read half lives in ./read.
+import { parsePictureBorder } from "../../core/picture-look";
 import { tocEdited, tocOptions } from "../../core/toc";
 import { fieldOf, textOf, type FieldInfo } from "../../core/feature/form-fields";
 import { ARROW_MARKER, applyGeometry, editOf, editedGraphicStyle, editedTextStyle, hasLook, type OdtShapeEdit } from "./shape-edit";
@@ -542,6 +543,7 @@ function buildImageFrame(img: HTMLElement, ctx: OdfCtx): Element | null {
       applyFrameLayout(ctx.doc, frame, layout, ctx.auto, ctx.created);
       if (img.hasAttribute("data-chart-dirty") && writeEditedChart(frame, img, ctx)) return frame;
       if (image) relinkImage(image, img, ctx);
+      if (image) applyPictureLookOdt(frame, img, ctx);
       return frame;
     }
     return frame; // not a resolvable image frame: re-emit verbatim
@@ -571,7 +573,35 @@ function buildImageFrame(img: HTMLElement, ctx: OdfCtx): Element | null {
   frame.appendChild(image);
   setFrameAlt(ctx.doc, frame, alt);
   applyFrameLayout(ctx.doc, frame, layout, ctx.auto, ctx.created); // sets as-char when inline
+  applyPictureLookOdt(frame, img, ctx);
   return frame;
+}
+
+/** The mirror and border set in the editor, on the frame's graphic style (left alone when the
+    editor never set them). */
+function applyPictureLookOdt(frame: Element, img: HTMLElement, ctx: OdfCtx): void {
+  const flip = img.getAttribute("data-rdoc-flip"), border = img.getAttribute("data-rdoc-border");
+  const patch: Record<string, string | null> = {};
+  if (flip !== null) patch["style:mirror"] = flip === "hv" ? "horizontal vertical" : flip === "h" ? "horizontal" : flip === "v" ? "vertical" : null;
+  if (border !== null) {
+    const b = parsePictureBorder(border);
+    patch["fo:border"] = b ? `${b.pt}pt solid ${b.color}` : null;
+  }
+  if (!Object.keys(patch).length) return;
+  const name = frame.getAttribute("draw:style-name");
+  if (name) { frame.setAttributeNS(NS.draw, "draw:style-name", derivedGraphicStyle(name, patch, false, ctx)); return; }
+  // A picture with no style of its own: a fresh automatic one (not on the bordered Frame style).
+  if (Object.values(patch).every((v) => v === null)) return;
+  const st = ctx.doc.createElementNS(NS.style, "style:style");
+  st.setAttributeNS(NS.style, "style:family", "graphic");
+  const gp = st.appendChild(ctx.doc.createElementNS(NS.style, "style:graphic-properties"));
+  for (const [k, v] of Object.entries(patch)) if (v !== null) gp.setAttributeNS(NS[k.split(":")[0] as keyof typeof NS], k, v);
+  const taken = new Set(Array.from(ctx.auto.children).map((c) => c.getAttribute("style:name")));
+  let fresh = `OT_pic${++derivedSeq}`;
+  while (taken.has(fresh)) fresh = `OT_pic${++derivedSeq}`;
+  st.setAttributeNS(NS.style, "style:name", fresh);
+  ctx.auto.appendChild(st);
+  frame.setAttributeNS(NS.draw, "draw:style-name", fresh);
 }
 
 /** An edited chart: its object's content.xml rewritten, its stale replacement picture let go
