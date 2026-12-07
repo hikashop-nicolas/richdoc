@@ -273,6 +273,8 @@ export function createRichEditor(container: HTMLElement, adapter: Adapter, optio
     page.classList.toggle("is-columns", cols > 1);
     page.style.setProperty("--rdoc-columns", String(cols));
     page.style.setProperty("--rdoc-column-gap", `${geometry.columnGapPx ?? 36}px`);
+    page.classList.toggle("has-line-grid", !!geometry.linePitchPx);
+    if (geometry.linePitchPx) page.style.setProperty("--rdoc-line-pitch", `${geometry.linePitchPx}px`);
     // Writing direction (re-applied here so it can be toggled live): vertical Japanese tategaki
     // (fixed-height page, columns advancing right-to-left) or horizontal RTL.
     page.classList.toggle("is-vertical", isVertical());

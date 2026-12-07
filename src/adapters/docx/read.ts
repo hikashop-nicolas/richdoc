@@ -1655,7 +1655,12 @@ function parsePageGeometry(sectPr: Element | undefined, evenOdd = false): PageGe
   const va = sectPr.getElementsByTagName("w:vAlign")[0];
   const vaVal = va?.getAttributeNS(W, "val") ?? va?.getAttribute("w:val") ?? "";
   const pageVAlign = /^(center|both|bottom)$/.test(vaVal) ? (vaVal as "center" | "both" | "bottom") : undefined;
-  return { widthPx: Math.round(w), heightPx: Math.round(h), margin: { top: m("top"), right: m("right"), bottom: m("bottom"), left: m("left") }, vertical, rtl, columns, columnGapPx: columns ? Math.round(colGap ?? 36) : undefined, titlePage: titlePage || undefined, evenOdd: evenOdd || undefined, pageBorder, pageNumStart, pageNumFormat, lineNumbers, lineNumberInterval, lineNumberRestart, lineNumberStart, pageVAlign };
+  // Document grid (East Asian layout): with a line grid, lines advance by w:linePitch.
+  const dg = sectPr.getElementsByTagName("w:docGrid")[0];
+  const dgType = dg?.getAttributeNS(W, "type") ?? dg?.getAttribute("w:type") ?? "";
+  const pitch = /^(lines|linesAndChars|snapToChars)$/.test(dgType) ? twipToPx(dg?.getAttributeNS(W, "linePitch") ?? dg?.getAttribute("w:linePitch")) : undefined;
+  const linePitchPx = pitch && pitch > 4 && pitch < 200 ? Math.round(pitch * 100) / 100 : undefined;
+  return { widthPx: Math.round(w), heightPx: Math.round(h), margin: { top: m("top"), right: m("right"), bottom: m("bottom"), left: m("left") }, vertical, rtl, columns, columnGapPx: columns ? Math.round(colGap ?? 36) : undefined, titlePage: titlePage || undefined, evenOdd: evenOdd || undefined, pageBorder, pageNumStart, pageNumFormat, lineNumbers, lineNumberInterval, lineNumberRestart, lineNumberStart, pageVAlign, linePitchPx };
 }
 
 /** The archive key for a relationship target relative to word/ (e.g. "header1.xml"). */

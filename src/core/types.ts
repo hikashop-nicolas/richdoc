@@ -79,6 +79,9 @@ export interface PageGeometry {
   lineNumberRestart?: "continuous" | "newPage" | "newSection";
   /** Starting line number (docx w:lnNumType@w:start); round-tripped, no dedicated control. */
   lineNumberStart?: number;
+  /** Line grid pitch (docx w:docGrid of type lines): paragraphs without their own line spacing
+      advance by this many px per line. View-only, never written back. */
+  linePitchPx?: number;
   /** Vertical alignment of page content (docx w:vAlign; docx only). "top" = default. */
   pageVAlign?: "top" | "center" | "both" | "bottom";
   /** Top-to-bottom, right-to-left text (Japanese tategaki) when true. */
