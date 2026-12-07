@@ -191,3 +191,15 @@ describe("docx page-level looks", () => {
     expect(saved(d)).not.toContain("<w:br w:type=\"page\"/>");
   });
 });
+
+describe("docx edited styles keep the new paragraph properties", () => {
+  it("writes first-line, right, exact / at-least line and direction into a style, in schema order", () => {
+    const st = `<w:style w:type="paragraph" w:styleId="Body"><w:name w:val="Body"/><w:pPr><w:keepNext/><w:spacing w:line="300" w:lineRule="atLeast"/><w:ind w:right="300" w:firstLine="567"/></w:pPr></w:style>`;
+    const d = docx(para('<w:pStyle w:val="Body"/>'), st);
+    const parts = docxToParts(d);
+    const css = parts.styleDefs!.find((s) => s.id === "Body")!.css;
+    expect(css).toMatchObject({ "text-indent": "38px", "margin-right": "20px", "line-height": "20px", "--rdoc-linerule": "atLeast" });
+    const out = unzipSync(htmlToDocx(parts.body, d, undefined, { newStyles: [{ id: "Body", name: "Body", kind: "paragraph", css: { ...css, direction: "rtl" } }] }));
+    expect(strFromU8(out["word/styles.xml"]!)).toContain('<w:pPr><w:keepNext/><w:bidi/><w:spacing w:line="300" w:lineRule="atLeast"/><w:ind w:right="300" w:firstLine="570"/></w:pPr>');
+  });
+});

@@ -2762,7 +2762,7 @@ function addNewStyles(files: Record<string, Uint8Array>, styles: NewStyle[]): vo
   }
   // The style properties the dialog owns; on edit only these are re-derived, so the long tail
   // (tabs, keepNext, outline level, small caps, ...) the dialog does not model is preserved.
-  const PPR_MODELED = new Set(["w:spacing", "w:ind", "w:jc", "w:shd", "w:pBdr", "w:tabs"]);
+  const PPR_MODELED = new Set(["w:spacing", "w:ind", "w:jc", "w:shd", "w:pBdr", "w:tabs", "w:bidi"]);
   const SIDES = ["top", "right", "bottom", "left"] as const;
   const RPR_MODELED = new Set(["w:rFonts", "w:b", "w:i", "w:u", "w:strike", "w:color", "w:sz", "w:shd"]);
   const directChild = (parent: Element, tag: string): Element | undefined => Array.from(parent.children).find((c) => c.tagName === tag);
@@ -2778,24 +2778,34 @@ function addNewStyles(files: Record<string, Uint8Array>, styles: NewStyle[]): vo
     if (s.kind === "paragraph") {
       const hasBorder = SIDES.some((s) => parseCssBorder(c[`border-${s}`]));
       const styleTabs = wTabsEl(doc, c["--rdoc-tabstops"] ?? null);
-      const hasPara = !!(c["margin-top"] || c["margin-bottom"] || c["line-height"] || c["margin-left"] || JC_BY_ALIGN[c["text-align"] ?? ""] || /^[0-9a-f]{6}$/i.test((c["background-color"] ?? "").replace(/^#/, "")) || hasBorder || styleTabs);
+      const hasPara = !!(c["margin-top"] || c["margin-bottom"] || c["line-height"] || c["margin-left"] || c["margin-right"] || c["text-indent"] || c["direction"] || JC_BY_ALIGN[c["text-align"] ?? ""] || /^[0-9a-f]{6}$/i.test((c["background-color"] ?? "").replace(/^#/, "")) || hasBorder || styleTabs);
       let pPr = directChild(st, "w:pPr");
       if (pPr || hasPara) {
         if (!pPr) { pPr = el("w:pPr"); st.insertBefore(pPr, st.firstChild); }
         for (const ch of Array.from(pPr.children)) if (PPR_MODELED.has(ch.tagName)) pPr.removeChild(ch); // re-derive only the modeled props
-        if (c["margin-top"] || c["margin-bottom"] || c["line-height"]) {
+        if (c["direction"] === "rtl") pPr.appendChild(el("w:bidi"));
+        const lh = (c["line-height"] ?? "").trim();
+        if (c["margin-top"] || c["margin-bottom"] || lh) {
           const sp = el("w:spacing");
           if (c["margin-top"]) sp.setAttributeNS(W, "w:before", String(Math.round(parseFloat(c["margin-top"]) * 15)));
           if (c["margin-bottom"]) sp.setAttributeNS(W, "w:after", String(Math.round(parseFloat(c["margin-bottom"]) * 15)));
-          if (c["line-height"]) {
-            sp.setAttributeNS(W, "w:line", String(Math.round(parseFloat(c["line-height"]) * 240)));
+          if (/^[\d.]+px$/.test(lh)) {
+            // An exact or at-least line height (--rdoc-linerule) in px.
+            sp.setAttributeNS(W, "w:line", String(Math.round(parseFloat(lh) * 15)));
+            sp.setAttributeNS(W, "w:lineRule", c["--rdoc-linerule"] === "atLeast" ? "atLeast" : "exact");
+          } else if (parseFloat(lh) > 0) {
+            sp.setAttributeNS(W, "w:line", String(Math.round(parseFloat(lh) * 240)));
             sp.setAttributeNS(W, "w:lineRule", "auto");
           }
           pPr.appendChild(sp);
         }
-        if (c["margin-left"]) {
+        const ti = parseFloat(c["text-indent"] ?? "") || 0;
+        if (c["margin-left"] || c["margin-right"] || ti) {
           const ind = el("w:ind");
-          ind.setAttributeNS(W, "w:left", String(Math.round(parseFloat(c["margin-left"]) * 15)));
+          if (c["margin-left"]) ind.setAttributeNS(W, "w:left", String(Math.round(parseFloat(c["margin-left"]) * 15)));
+          if (c["margin-right"]) ind.setAttributeNS(W, "w:right", String(Math.round(parseFloat(c["margin-right"]) * 15)));
+          if (ti > 0) ind.setAttributeNS(W, "w:firstLine", String(Math.round(ti * 15)));
+          else if (ti < 0) ind.setAttributeNS(W, "w:hanging", String(Math.round(-ti * 15)));
           pPr.appendChild(ind);
         }
         const jc = JC_BY_ALIGN[c["text-align"] ?? ""];
@@ -2816,6 +2826,9 @@ function addNewStyles(files: Record<string, Uint8Array>, styles: NewStyle[]): vo
         const pbg = (c["background-color"] ?? "").replace(/^#/, "");
         if (/^[0-9a-f]{6}$/i.test(pbg)) shd(pPr, pbg); // paragraph shading
         if (styleTabs) pPr.appendChild(styleTabs); // tab stops as part of the style
+        // Schema order (Word refuses a pPr out of order); unknown children keep their place at the end.
+        const rank = (e: Element) => { const i = PPR_ORDER.indexOf(e.tagName); return i < 0 ? PPR_ORDER.length : i; };
+        for (const ch of Array.from(pPr.children).sort((x, y) => rank(x) - rank(y))) pPr.appendChild(ch);
         if (!pPr.childNodes.length) st.removeChild(pPr); // edited down to nothing
       }
     }
