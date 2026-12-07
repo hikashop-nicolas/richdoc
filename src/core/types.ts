@@ -347,6 +347,33 @@ export interface ShapeHooks {
   retypable?(shape: HTMLElement): boolean;
 }
 
+/** One of the formats richdoc reads and writes. */
+export type EditorFormat = "docx" | "odt" | "doc";
+
+/** Why a file could not be opened: password-protected, another format, or damaged. */
+export interface ReadProblem {
+  kind: "encrypted" | "unsupported" | "damaged";
+  /** For "unsupported": what the file is instead, in words (e.g. "WordPerfect"). */
+  format?: string;
+}
+
+/** What a file is, from inspectDocument. `format` is null when it is none of richdoc's. */
+export interface DocumentInfo {
+  format: EditorFormat | null;
+  /** A flat (single XML) OpenDocument file (.fodt), read and saved back as one. */
+  flat?: boolean;
+  problem?: ReadProblem;
+}
+
+/** Something the source file has that saving cannot keep, for a host to warn with. */
+export interface SaveLoss {
+  code: "macros" | "signature" | "customData" | "storage";
+  /** One localised sentence for the user. */
+  message: string;
+  /** Raw names of what goes (stream or part names), for logs. */
+  detail?: string[];
+}
+
 /** The irreducible per-format layer: parse, serialize, comment markers, feature flags. */
 export interface Adapter {
   original: Uint8Array;
@@ -360,6 +387,10 @@ export interface Adapter {
   /** Chart editing, when the format supports it. */
   charts?: ChartHooks;
   shapes?: ShapeHooks;
+  /** The format, for read-failure messages. */
+  format?: EditorFormat;
+  /** What the source holds that write() drops or invalidates (codes only; the engine words them). */
+  saveLosses?(): { code: SaveLoss["code"]; detail?: string[] }[];
 }
 
 /** One block's identity and current markup. */
@@ -436,8 +467,12 @@ export interface EditorOptions {
   author?: string;
   /** ISO date string for added comments (injected so the build stays deterministic). */
   now?: string;
-  /** Document file name, shown by an inserted "file name" field. */
+  /** Document file name (e.g. "report.docx"), shown by an inserted "file name" field.
+      Hosts should pass it so that field shows the real name. */
   fileName?: string;
+  /** Open read-only: the document can be read, selected and printed but not changed.
+      Same as calling setReadOnly(true) right after mounting. */
+  readOnly?: boolean;
   /** Page size used only when the document carries no geometry of its own. Default "a4". */
   defaultPageSize?: PageSizeName;
   /** Paginated view (page cards + reflow) vs a single continuous page. Default true. */
@@ -542,5 +577,28 @@ export interface RichEditor {
    * handles and affordances that only mean something while editing.
    */
   printClone(): HTMLElement;
+  /**
+   * Read-only on or off. Local typing, pasting, dropping and the editing toolbars stop;
+   * reading, selecting, copying and printing still work, and so does applyRemoteBlocks
+   * (a view-only collaboration peer still receives the others' edits).
+   */
+  setReadOnly(on: boolean): void;
+  isReadOnly(): boolean;
+  /**
+   * Close the topmost dialog, popover, menu or the find bar, as Escape would.
+   * True when one was closed; false when none was open (a host's Back can then go on).
+   */
+  closeTopmost(): boolean;
+  /** Why the document could not be read, or null when it was. */
+  readProblem(): ReadProblem | null;
+  /** The body text as plain text (paragraphs on their own lines). */
+  getText(): string;
+  /** Put the caret in the document. */
+  focus(): void;
+  /**
+   * What saving will drop from the source file (macros, signatures, data parts the writer
+   * cannot carry), one localised sentence each. Empty when nothing is lost.
+   */
+  saveLosses(): SaveLoss[];
   destroy(): void;
 }

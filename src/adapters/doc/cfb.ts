@@ -412,3 +412,21 @@ export function writeCfb(streams: CfbInput[], storages: CfbStorage[] = []): Uint
   }
   return out;
 }
+
+/** The entries directly under the root storage: name and whether it is a storage. */
+export function cfbRootEntries(bytes: Uint8Array): { name: string; storage: boolean }[] {
+  const { slot, root } = openCfb(bytes);
+  const out: { name: string; storage: boolean }[] = [];
+  const seen = new Set<number>();
+  const go = (i: number): void => {
+    if (i >= FATSECT || seen.has(i) || out.length > 4096) return;
+    seen.add(i);
+    const e = slot(i);
+    if (!e) return;
+    go(e.left);
+    if (e.type === 1 || e.type === 2) out.push({ name: e.name, storage: e.type === 1 });
+    go(e.right);
+  };
+  if (root) go(root.child);
+  return out;
+}
