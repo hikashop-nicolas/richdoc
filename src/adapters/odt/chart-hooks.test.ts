@@ -67,6 +67,43 @@ describe("odt charts in the package", () => {
     expect(strFromU8(out["content.xml"]!)).toContain('xlink:href="./Object 1"');
   });
 
+  it("editing one of two frames sharing a chart object copies it for that frame", () => {
+    const f = unzipSync(makeOdt());
+    f["content.xml"] = strToU8(BODY(FRAME + FRAME.replace('"Object1"', '"Object2"')));
+    const src = zipSync(f);
+    const d = host(odtToHtml(src));
+    const [a, b] = Array.from(d.querySelectorAll<HTMLElement>("img.docx-chart"));
+    expect(b).toBeTruthy();
+    const hooks = odtChartHooks(() => f);
+    const m = hooks.read(a!)!;
+    m.series[0]!.values[0] = 77;
+    hooks.update(a!, m);
+    const out = unzipSync(htmlToOdt(d.innerHTML, src));
+    const body = strFromU8(out["content.xml"]!);
+    expect(body).toContain('xlink:href="./Chart_rdoc1"');
+    expect(body).toContain('xlink:href="./Object 1"');
+    expect(readOdtChart(strFromU8(out["Chart_rdoc1/content.xml"]!))!.model.series[0]!.values[0]).toBe(77);
+    expect(out["Object 1/content.xml"]).toEqual(f["Object 1/content.xml"]);
+    expect(out["Chart_rdoc1/styles.xml"]).toEqual(f["Object 1/styles.xml"]);
+    // The other frame still shows its replacement picture.
+    expect(out["ObjectReplacements/Object 1"]).toEqual(f["ObjectReplacements/Object 1"]);
+    const mf = strFromU8(out["META-INF/manifest.xml"]!);
+    for (const e of ["Chart_rdoc1/", "Chart_rdoc1/content.xml", "Chart_rdoc1/styles.xml"]) expect(mf).toContain(`manifest:full-path="${e}"`);
+  });
+
+  it("an edited chart that is not shared stays in its object", () => {
+    const src = makeOdt();
+    const files = unzipSync(src);
+    const d = host(odtToHtml(src));
+    const img = d.querySelector<HTMLElement>("img.docx-chart")!;
+    const hooks = odtChartHooks(() => files);
+    const m = hooks.read(img)!;
+    m.title = "New";
+    hooks.update(img, m);
+    const out = unzipSync(htmlToOdt(d.innerHTML, src));
+    expect(Object.keys(out).some((k) => k.startsWith("Chart_rdoc"))).toBe(false);
+  });
+
   it("an inserted chart becomes a new chart object in the manifest", () => {
     const src = makeOdt();
     const hooks = odtChartHooks(() => unzipSync(src));

@@ -183,16 +183,54 @@ describe("chartToSvg", () => {
     expect(render(space(plot, '<c:title/><c:autoTitleDeleted val="1"/>')).texts).not.toContain("A");
   });
 
-  it("unsupported chart types draw a placeholder", () => {
+  it("surface and unknown chart types draw a placeholder", () => {
     const s1 = '<c:ser><c:val><c:numLit><c:ptCount val="1"/><c:pt idx="0"><c:v>1</c:v></c:pt></c:numLit></c:val></c:ser>';
     const title = "<c:title><c:tx><c:rich><a:p><a:r><a:t>Skills</a:t></a:r></a:p></c:rich></c:tx></c:title>";
-    const bubble = render(space(`<c:bubbleChart>${s1}</c:bubbleChart>`, title));
-    expect(bubble.texts).toEqual(["Skills", "Bubble chart (not supported yet)"]);
-    expect(Array.from(bubble.root.getElementsByTagName("rect")).some((r) => r.getAttribute("stroke") === "#bfbfbf" && r.getAttribute("width") === "300")).toBe(true);
-    expect(render(space(`<c:stockChart>${s1}${s1}${s1}</c:stockChart>`)).texts).toEqual(["Stock chart (not supported yet)"]);
+    const surface = render(space(`<c:surfaceChart>${s1}</c:surfaceChart>`, title));
+    expect(surface.texts).toEqual(["Skills", "Surface chart (not supported yet)"]);
+    expect(Array.from(surface.root.getElementsByTagName("rect")).some((r) => r.getAttribute("stroke") === "#bfbfbf" && r.getAttribute("width") === "300")).toBe(true);
+    expect(render(space(`<c:surface3DChart>${s1}${s1}${s1}</c:surface3DChart>`)).texts).toEqual(["Surface chart (not supported yet)"]);
     expect(render(space(`<c:fancyChart>${s1}</c:fancyChart>`)).texts).toEqual(["Chart (not supported yet)"]);
-    const combo = render(space(`<c:stockChart>${s1}</c:stockChart><c:lineChart>${s1}</c:lineChart>`));
+    const combo = render(space(`<c:surfaceChart>${s1}</c:surfaceChart><c:lineChart>${s1}</c:lineChart>`));
     expect(combo.texts.some((t) => t.includes("not supported"))).toBe(false);
+  });
+
+  it("3-D and pie of pie charts draw as their 2-D look", () => {
+    const flat = (tag: string) => render(space(`<c:${tag}><c:barDir val="col"/><c:grouping val="clustered"/>${ser(0, "North", "FF0000", ["Q1", "Q2", "Q3"], ["4", "8", "2"])}${AXES}</c:${tag}>${CART_AXES}`));
+    const bars = (r: Svg) => r.fills.filter((f) => f.fill === "#ff0000");
+    expect(bars(flat("bar3DChart")).map((b) => b.hi - b.lo)).toEqual(bars(flat("barChart")).map((b) => b.hi - b.lo));
+    expect(bars(flat("bar3DChart")).length).toBe(3);
+    expect(flat("line3DChart").strokes.some((p) => p.getAttribute("stroke") === "#ff0000")).toBe(true);
+    expect(bars(flat("area3DChart")).length).toBe(1);
+    for (const tag of ["pie3DChart", "ofPieChart"]) {
+      const pie = render(space(`<c:${tag}><c:varyColors val="1"/>${ser(0, "Share", undefined, ["A", "B", "C"], ["1", "2", "3"])}</c:${tag}>`));
+      expect(pie.fills.filter((f) => f.fill !== "#ffffff").map((f) => f.fill)).toEqual([ACCENT(0), ACCENT(1), ACCENT(2)]);
+    }
+  });
+
+  it("bubble charts draw circles sized by area", () => {
+    const pts = (vs: string[]) => vs.map((v, k) => `<c:pt idx="${k}"><c:v>${v}</c:v></c:pt>`).join("");
+    const num = (tag: string, vs: string[]) => `<c:${tag}><c:numRef><c:numCache><c:ptCount val="${vs.length}"/>${pts(vs)}</c:numCache></c:numRef></c:${tag}>`;
+    const bser = `<c:ser><c:idx val="0"/><c:order val="0"/>${num("xVal", ["1", "2", "3"])}${num("yVal", ["3", "1", "2"])}${num("bubbleSize", ["4", "1", "0"])}</c:ser>`;
+    const r = render(space(`<c:bubbleChart>${bser}<c:axId val="1"/><c:axId val="2"/></c:bubbleChart><c:valAx><c:axId val="1"/><c:axPos val="b"/></c:valAx><c:valAx><c:axId val="2"/><c:axPos val="l"/></c:valAx>`));
+    const d = r.ellipses.map((e) => 2 * Number(e.getAttribute("rx")));
+    expect(d.length).toBe(2);
+    expect(d[0]! / d[1]!).toBeCloseTo(2, 3);
+    expect(r.ellipses[0]!.getAttribute("fill")).toBe(ACCENT(0));
+    expect(r.strokes.some((p) => p.getAttribute("stroke") === ACCENT(0))).toBe(false);
+  });
+
+  it("stock charts draw high-low lines, up-down bars and markers, not lines", () => {
+    const noLine = '<c:spPr><a:ln><a:noFill/></a:ln></c:spPr>';
+    const sser = (i: number, vals: string[]) => ser(i, `S${i}`, undefined, ["D1", "D2"], vals).replace("</c:tx>", `</c:tx>${noLine}`);
+    const plot = `<c:stockChart>${sser(0, ["10", "20"])}${sser(1, ["15", "25"])}${sser(2, ["5", "12"])}${sser(3, ["12", "14"])}<c:hiLowLines/><c:upDownBars><c:gapWidth val="150"/><c:upBars/><c:downBars/></c:upDownBars>${AXES}</c:stockChart>${CART_AXES}`;
+    const r = render(space(plot));
+    const hiLow = r.strokes.filter((p) => p.getAttribute("stroke") === "#000000" && segCount(p) === 2);
+    expect(hiLow.length).toBe(2);
+    const bars = r.fills.filter((f) => f.fill === "#ffffff" || f.fill === "#000000").filter((f) => f.d.endsWith("Z") && f.hi - f.lo < 150);
+    expect(bars.map((b) => b.fill)).toEqual(["#ffffff", "#000000"]);
+    expect(r.ellipses.length).toBe(8);
+    expect(r.strokes.some((p) => [0, 1, 2, 3].some((k) => p.getAttribute("stroke") === ACCENT(k)))).toBe(false);
   });
 
   const columns = (names: string[]) => `<c:barChart><c:barDir val="col"/><c:grouping val="clustered"/>${names.map((n, i) => ser(i, n, "FF0000", ["Q1"], ["1"])).join("")}${AXES}</c:barChart>${CART_AXES}`;
