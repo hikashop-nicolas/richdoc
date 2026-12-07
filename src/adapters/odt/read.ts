@@ -1,7 +1,8 @@
 // odt READ: parse an .odt archive into editable HTML, header/footer and comments. Pure
 // XML -> HTML; the write half lives in ./write.
 import { strFromU8, unzipSync } from "fflate";
-import { bytesToBase64, imageLayoutAttrs } from "../../core/util";
+import { bytesToBase64, imageLayoutAttrs, placeholderPictureUrl } from "../../core/util";
+import { metafileToSvgUrl } from "../docx/metafile";
 import { t } from "../../core/i18n";
 import type { CommentThread, PageBorder, PageGeometry } from "../../core/types";
 import { defaultLevel, type LevelSpec, type LvlFmt } from "../../core/liststyle";
@@ -306,17 +307,41 @@ function infoFieldHtml(kind: string, cached: string, display?: string | null, fm
  *  wrap/anchor surfaces as data-rdoc-* so the image toolbar can edit it. */
 function imageHtml(frame: Element, ctx: RCtx): string {
   const imgEl = frame.getElementsByTagName("draw:image")[0];
-  const href = (imgEl?.getAttribute("xlink:href") ?? "").replace(/^\.\//, "");
+  const rawHref = imgEl?.getAttribute("xlink:href") ?? "";
+  const href = rawHref.replace(/^\.\//, "");
   const bytes = href ? ctx.files[href] : undefined;
-  if (!bytes) return inlinePass(frame); // can't resolve (linked/object/unknown): keep verbatim
-  const ext = (href.split(".").pop() ?? "png").toLowerCase();
-  const mime = IMG_MIME[ext] ?? "image/png";
+  const obj = frame.getElementsByTagName("draw:object")[0] ?? frame.getElementsByTagName("draw:object-ole")[0];
   const w = lenToPx(frame.getAttribute("svg:width"));
   const h = lenToPx(frame.getAttribute("svg:height"));
   const dims = (w ? ` width="${Math.round(w)}"` : "") + (h ? ` height="${Math.round(h)}"` : "");
   const lay = imageLayoutAttrs(readOdtLayout(frame, ctx.graphicStyles, lenToPx));
   const alt = frame.getElementsByTagName("svg:desc")[0]?.textContent ?? frame.getElementsByTagName("svg:title")[0]?.textContent ?? "";
+  // An embedded object: its replacement picture (or a labelled box) for the bar to size and wrap.
+  if (obj && w && h) {
+    const src = (bytes && previewUrl(bytes)) || placeholderPictureUrl(t("embeddedObject"), w, h);
+    return `<img src="${escapeAttr(src)}" alt="${escapeAttr(alt)}" data-rdoc-ole="" contenteditable="false"${passthroughAttr(frame)}${dims}${lay}>`;
+  }
+  // A linked picture: a labelled box standing for the file, which only the link names.
+  if (!bytes && imgEl && w && h && /^(?:[a-z][\w+.-]*:|\.\.\/|\/)/i.test(rawHref) && !imgEl.getElementsByTagName("office:binary-data").length) {
+    const last = rawHref.split(/[\\/]/).pop() || rawHref;
+    let name = last;
+    try { name = decodeURIComponent(last); } catch { /* shown as written */ }
+    return `<img src="${escapeAttr(placeholderPictureUrl(name, w, h))}" alt="${escapeAttr(alt)}" contenteditable="false"${passthroughAttr(frame)} data-rdoc-link="${escapeAttr(rawHref)}" data-rdoc-nodata="1"${dims}${lay}>`;
+  }
+  if (!bytes) return inlinePass(frame); // can't resolve (object without a size, unknown): keep verbatim
+  const ext = (href.split(".").pop() ?? "png").toLowerCase();
+  const mime = IMG_MIME[ext] ?? "image/png";
   return `<img src="data:${mime};base64,${bytesToBase64(bytes)}" alt="${escapeAttr(alt)}" contenteditable="false"${passthroughAttr(frame)}${dims}${lay}>`;
+}
+
+/** An object's replacement picture as a URL the browser can show, or null (e.g. a StarView metafile). */
+function previewUrl(b: Uint8Array): string | null {
+  const at = (o: number, ...v: number[]) => v.every((x, i) => b[o + i] === x);
+  const mime = at(0, 0x89, 0x50, 0x4e, 0x47) ? "image/png" : at(0, 0xff, 0xd8) ? "image/jpeg" : at(0, 0x47, 0x49, 0x46) ? "image/gif" : at(0, 0x42, 0x4d) ? "image/bmp" : "";
+  if (mime) return `data:${mime};base64,${bytesToBase64(b)}`;
+  const wmf = at(0, 0xd7, 0xcd, 0xc6, 0x9a) || at(0, 0x01, 0x00, 0x09, 0x00) || at(0, 0x02, 0x00, 0x09, 0x00);
+  const emf = at(0, 0x01, 0, 0, 0) && at(40, 0x20, 0x45, 0x4d, 0x46);
+  return wmf || emf ? metafileToSvgUrl(b) ?? null : null;
 }
 
 /** A draw:frame holding only a draw:text-box of paragraphs -> an editable text box, as a

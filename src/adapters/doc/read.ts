@@ -5,7 +5,9 @@ import { ffState, parseFormField, textType, type FormField } from "./formfield";
 import { EMPTY_TEXT, fieldHtml } from "../../core/feature/form-fields";
 import { mtefToMathml } from "./mtef";
 import { docShapeSvg } from "./shapes";
-import { bytesToBase64 } from "../../core/util";
+import { bytesToBase64, placeholderPictureUrl } from "../../core/util";
+import { t } from "../../core/i18n";
+import { picfLink } from "./picf";
 import { metafileBlipUrl } from "./metafile";
 import { docArtHtml, docShapeHtml } from "./shape-html";
 import { boxedFrame, frameHtml } from "./frames";
@@ -1097,10 +1099,9 @@ interface PicInfo {
   h: number;
   blip?: { type: number; inst: number; data: Uint8Array };
   hr?: { color: string; shade: boolean }; // a horizontal-rule picture (fHorizRule)
-  link?: string; // a linked picture's file name (pibName), when no image is stored
 }
 
-// The shape container of a PICF: horizontal-rule flags and a linked file name, from its property tables.
+// The shape container of a PICF: horizontal-rule flags, from its property tables.
 function picShapeProps(data: Uint8Array, q: number, end: number, info: PicInfo): void {
   const dv = new DataView(data.buffer, data.byteOffset, data.byteLength);
   if (q + 8 > end || dv.getUint16(q + 2, true) !== 0xf004) return;
@@ -1115,11 +1116,6 @@ function picShapeProps(data: Uint8Array, q: number, end: number, info: PicInfo):
         const opid = dv.getUint16(o + 8 + k * 6, true), v = dv.getUint32(o + 10 + k * 6, true);
         const id = opid & 0x3fff;
         if (opid & 0x8000) {
-          if (id === 0x0105 && cx + v <= cEnd) {
-            let name = "";
-            for (let i = cx; i + 1 < cx + v; i += 2) { const ch = dv.getUint16(i, true); if (!ch) break; name += String.fromCharCode(ch); }
-            info.link = name;
-          }
           cx += v;
           continue;
         }
@@ -1196,18 +1192,13 @@ export function extractImageHtml(data: Uint8Array | undefined, offset: number): 
   const info = readPicf(data, offset);
   if (!info) return legacyImageHtml(data, offset);
   const raw = bytesToBase64(info.raw);
-  const t = info.blip?.type;
-  let url: string | null = null;
-  if (t === 0xf01d || t === 0xf01e || t === undefined) {
-    const region = t === undefined ? info.raw : info.blip!.data;
-    for (const { mime, sig } of IMAGE_SIGS) {
-      if (mime === "image/bmp") continue;
-      const at = indexOfSig(region, sig);
-      if (at >= 0) { url = `data:${mime};base64,${bytesToBase64(region.subarray(at))}`; break; }
-    }
-  } else if (t === 0xf01f) {
-    // DIB: one or two 16-byte uids (odd inst = two), a tag byte, then the bitmap.
-    url = dibToBmpUrl(info.blip!.data.subarray(info.blip!.inst & 1 ? 33 : 17));
+  const url = picUrl(info);
+  // A linked picture: shown from the copy stored with it, else as a box naming the file.
+  const link = picfLink(info.raw);
+  if (link !== null) {
+    const shown = url ?? metafileUrl(info.blip);
+    const src = shown ?? placeholderPictureUrl(link.split(/[\\/]/).pop() || link, info.w, info.h);
+    return `<img src="${src}" data-doc-pic="${raw}" data-doc-size="${info.w},${info.h}" data-rdoc-link="${esc(link).replace(/"/g, "&quot;")}"${shown ? "" : ' data-rdoc-nodata="1"'} data-rdoc-inline-only="link" width="${info.w}" height="${info.h}">`;
   }
   // shown at the PICF's display size; data-doc-size tells the writer whether it was resized
   if (url) return `<img src="${url}" data-doc-pic="${raw}" data-doc-size="${info.w},${info.h}" width="${info.w}" height="${info.h}">`;
@@ -1217,17 +1208,33 @@ export function extractImageHtml(data: Uint8Array | undefined, offset: number): 
     const style = `display:inline-block;box-sizing:border-box;width:${info.w}px;height:${Math.max(2, info.h)}px;${line};vertical-align:middle`;
     return `<span class="doc-pic" data-doc-pic="${raw}" data-doc-hr="1" contenteditable="false" style="${style}"></span>`;
   }
-  if (!info.blip && info.link) {
-    const name = info.link.split(/[\\/]/).pop() || info.link;
-    const style = `display:inline-flex;align-items:center;justify-content:center;overflow:hidden;box-sizing:border-box;width:${info.w}px;height:${info.h}px;border:1px dashed #9aa0a6;background:#f1f3f4;color:#5f6368;font:11px sans-serif;vertical-align:bottom`;
-    return `<span class="doc-pic" data-doc-pic="${raw}" data-doc-link="${esc(info.link)}" title="${esc(info.link)}" contenteditable="false" style="${style}">${esc(name)}</span>`;
-  }
   return picPlaceholder(raw, info.w, info.h, info.blip);
 }
 
+// A raster picture's data URL (PNG, JPEG, or a DIB as a .bmp), or null.
+function picUrl(info: PicInfo): string | null {
+  const t = info.blip?.type;
+  if (t === 0xf01d || t === 0xf01e || t === undefined) {
+    const region = t === undefined ? info.raw : info.blip!.data;
+    for (const { mime, sig } of IMAGE_SIGS) {
+      if (mime === "image/bmp") continue;
+      const at = indexOfSig(region, sig);
+      if (at >= 0) return `data:${mime};base64,${bytesToBase64(region.subarray(at))}`;
+    }
+  } else if (t === 0xf01f) {
+    // DIB: one or two 16-byte uids (odd inst = two), a tag byte, then the bitmap.
+    return dibToBmpUrl(info.blip!.data.subarray(info.blip!.inst & 1 ? 33 : 17));
+  }
+  return null;
+}
+
+// A metafile blip drawn as an SVG data URL, or null.
+const metafileUrl = (blip: PicInfo["blip"]): string | null =>
+  blip && (blip.type === 0xf01a || blip.type === 0xf01b) ? metafileBlipUrl(blip.type, blip.inst, blip.data) : null;
+
 // A metafile blip drawn as SVG, as an <img> filling its box, or "" when it cannot be drawn.
 function metafileImg(blip: PicInfo["blip"]): string {
-  const url = blip && (blip.type === 0xf01a || blip.type === 0xf01b) ? metafileBlipUrl(blip.type, blip.inst, blip.data) : null;
+  const url = metafileUrl(blip);
   return url ? `<img src="${url}" alt="" draggable="false" style="display:block;width:100%;height:100%">` : "";
 }
 
@@ -1598,9 +1605,10 @@ function oleHtml(o: PendingOle, oleMath: (id: number) => string | null): string 
   const attrs = `class="doc-ole" data-doc-ole="${o.id}" data-doc-ole-instr="${esc(o.instr).replace(/"/g, "&quot;")}"${pic ? ` data-doc-pic="${bytesToBase64(pic.raw)}"` : ""} contenteditable="false"`;
   const math = oleMath(o.id);
   if (math) return `<span ${attrs} data-doc-ole-eq="1" title="${esc(prog)}"><span class="docx-eq" data-rdoc-eq contenteditable="false">${math}</span></span>`;
+  // Anything else: its preview as a picture the bar sizes, the object kept as read.
   const w = pic?.w ?? 96, h = pic?.h ?? 32;
-  const img = metafileImg(pic?.blip);
-  return `<span ${attrs} data-label="${esc(prog)}"${img ? ' data-doc-ole-drawn="1"' : ""} title="${esc(prog)}" style="width:${w}px;height:${h}px">${img}</span>`;
+  const src = (pic && (picUrl(pic) ?? metafileUrl(pic.blip))) || placeholderPictureUrl(prog || t("embeddedObject"), w, h);
+  return `<img ${attrs} src="${src}" alt="" title="${esc(prog)}" data-rdoc-ole="${esc(prog)}" data-rdoc-inline-only="ole" data-doc-size="${w},${h}" width="${w}" height="${h}">`;
 }
 
 // The file being read, for the stories (notes, headers, text boxes) that meet an embedded object.

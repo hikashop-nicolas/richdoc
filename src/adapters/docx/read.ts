@@ -2,7 +2,7 @@
 // page geometry. Pure XML -> HTML; the write half lives in ./write.
 import { strFromU8, unzipSync } from "fflate";
 import { t } from "../../core/i18n";
-import { bytesToBase64, imageLayoutAttrs } from "../../core/util";
+import { bytesToBase64, imageLayoutAttrs, placeholderPictureUrl } from "../../core/util";
 import type { CommentEntry, CommentThread, PageBorder, PageGeometry } from "../../core/types";
 import { W, R, XMLNS, NS_DECLS, IMG_MIME, escapeHtml, escapeAttr, HL_CSS, JC_TO_ALIGN } from "./shared";
 import { ommlToMathml } from "./omml";
@@ -240,7 +240,10 @@ function imageHtml(run: Element, ctx: RenderCtx): string {
     if (sh) return sh;
   }
   const blip = run.getElementsByTagName("a:blip")[0] ?? run.getElementsByTagName("pic:blipFill")[0]?.getElementsByTagName("a:blip")[0];
-  let rid = blip?.getAttribute("r:embed") ?? blip?.getAttribute("r:link") ?? undefined;
+  // A linked picture: its target, shown from the copy stored beside it when there is one.
+  const linkId = blip?.getAttribute("r:link");
+  const link = linkId ? ctx.rels.get(linkId) : undefined;
+  let rid = blip?.getAttribute("r:embed") ?? linkId ?? undefined;
   if (!rid) rid = run.getElementsByTagName("v:imagedata")[0]?.getAttribute("r:id") ?? undefined;
   const target = rid ? ctx.rels.get(rid) : undefined;
   const bytes = target ? resolveMedia(target, ctx.files) : undefined;
@@ -257,6 +260,20 @@ function imageHtml(run: Element, ctx: RenderCtx): string {
     wpx = dim("width");
     cy = dim("height");
   }
+  // An embedded object: its preview as a picture the bar sizes, the run (the object) kept as read.
+  if (run.getElementsByTagName("w:object").length) {
+    const prog = run.getElementsByTagName("o:OLEObject")[0]?.getAttribute("ProgID") ?? "";
+    const w = wpx || 96, h = cy || 32;
+    const src = !bytes ? undefined : ext === "emf" || ext === "wmf" ? metafileToSvgUrl(bytes) : mime ? `data:${mime};base64,${bytesToBase64(bytes)}` : undefined;
+    return `<img src="${escapeAttr(src ?? placeholderPictureUrl(prog || t("embeddedObject"), w, h))}" alt="" data-rdoc-ole="${escapeAttr(prog)}" data-rdoc-inline-only="ole" data-rdoc-size="${w},${h}" width="${w}" height="${h}" contenteditable="false"${pass}>`;
+  }
+  const lay = imageLayoutAttrs(readLayout(run));
+  const altText = run.getElementsByTagName("wp:docPr")[0]?.getAttribute("descr") ?? "";
+  const linkAttr = link ? ` data-rdoc-link="${escapeAttr(link)}"` : "";
+  if (link && (!bytes || !mime) && wpx && cy) {
+    const name = link.split(/[\\/]/).pop() || link;
+    return `<img src="${escapeAttr(placeholderPictureUrl(name, wpx, cy))}" alt="${escapeAttr(altText)}" contenteditable="false"${pass}${linkAttr} data-rdoc-nodata="1" width="${wpx}" height="${cy}"${lay}>`;
+  }
   if (bytes && (ext === "emf" || ext === "wmf")) {
     // A metafile: drawn as SVG inside the preserved placeholder (which the writer re-emits
     // verbatim, so the picture is saved as it was); else a box of the picture's size.
@@ -269,11 +286,10 @@ function imageHtml(run: Element, ctx: RenderCtx): string {
     return `<span class="docx-img-ph" contenteditable="false"${pass}>[image]</span>`;
   }
   const dims = wpx ? ` width="${wpx}"${cy ? ` height="${cy}"` : ""}` : "";
-  // A floating (anchored) image: surface its wrap mode + position so it renders out of line
-  // and the image toolbar can edit it. Inline images carry no layout attributes.
-  const lay = imageLayoutAttrs(readLayout(run));
-  const altText = run.getElementsByTagName("wp:docPr")[0]?.getAttribute("descr") ?? "";
-  return `<img src="data:${mime};base64,${bytesToBase64(bytes)}" alt="${escapeAttr(altText)}" contenteditable="false"${pass}${dims}${lay}>`;
+  // A VML picture keeps its markup: sized again when resized, but it cannot be floated.
+  const vml = !extent && wpx && cy ? ` data-rdoc-size="${wpx},${cy}" data-rdoc-inline-only="vml"` : "";
+  // A floating (anchored) image: its wrap mode + position (lay) render it out of line for the bar.
+  return `<img src="data:${mime};base64,${bytesToBase64(bytes)}" alt="${escapeAttr(altText)}" contenteditable="false"${pass}${dims}${lay}${linkAttr}${vml}>`;
 }
 
 const hasDrawing = (run: Element): boolean =>

@@ -151,3 +151,11 @@ export function imageSizePx(bytes: Uint8Array): [number, number] {
   }
   return [0, 0];
 }
+
+/** A labelled box as an SVG data URL: what an object or a linked picture shows without its picture. */
+export function placeholderPictureUrl(label: string, w: number, h: number): string {
+  const W = Math.max(16, Math.round(w)), H = Math.max(12, Math.round(h));
+  const esc = label.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}"><rect x=".5" y=".5" width="${W - 1}" height="${H - 1}" fill="#f1f3f4" stroke="#9aa0a6" stroke-dasharray="3 2"/><text x="4" y="13" font-family="sans-serif" font-size="11" fill="#5f6368">${esc}</text></svg>`;
+  return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
+}

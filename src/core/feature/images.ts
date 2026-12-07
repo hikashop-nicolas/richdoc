@@ -64,6 +64,7 @@ export function setupImages(deps: ImagesDeps) {
     if (selImg) selImg.classList.remove("sel");
     selImg = img;
     if (selImg) selImg.classList.add("sel");
+    imgDel.title = t(selImg?.hasAttribute("data-rdoc-ole") ? "deleteObject" : "deleteImage");
     placeHandle();
     onSelect?.(selImg);
   };
@@ -79,8 +80,9 @@ export function setupImages(deps: ImagesDeps) {
     e.stopPropagation();
     deleteSelImg();
   });
+  let afterResize = false; // the click that ends a pull on the handle keeps the picture selected
   wrap.addEventListener("click", (e) => {
-    if ((e.target as HTMLElement) === imgDel) return;
+    if (afterResize || (e.target as HTMLElement) === imgDel || (e.target as HTMLElement).closest?.(".rdoc-pop")) return; // a pull's end, the delete button, a bar panel
     let img = (e.target as HTMLElement).closest?.("img") as HTMLImageElement | null;
     // A picture behind the text is picked by a click on it between the letters.
     if (!img) { const b = behindAt(e.clientX, e.clientY, regions); if (b?.tagName === "IMG") img = b as HTMLImageElement; }
@@ -115,28 +117,35 @@ export function setupImages(deps: ImagesDeps) {
       /* leave as-is */
     }
   };
-  imgHandle.addEventListener("mousedown", (e) => {
+  // The corner keeps the proportions; Shift frees an object's. Pointer events, so a finger can pull it too.
+  imgHandle.addEventListener("pointerdown", (e) => {
     e.preventDefault();
     const img = selImg;
     if (!img) return;
-    const startX = e.clientX;
+    const startX = e.clientX, startY = e.clientY;
     const rect = img.getBoundingClientRect();
-    const startW = rect.width;
-    const ratio = rect.height / startW || 1;
-    const onMove = (ev: MouseEvent) => {
+    const startW = rect.width || Number(img.getAttribute("width")) || 0;
+    const startH = rect.height || Number(img.getAttribute("height")) || 0;
+    const ratio = startH / startW || 1;
+    const onMove = (ev: PointerEvent) => {
       const w = Math.max(16, Math.round(startW + (ev.clientX - startX)));
+      const h = ev.shiftKey && img.hasAttribute("data-rdoc-ole") ? Math.max(16, Math.round(startH + (ev.clientY - startY))) : Math.round(w * ratio);
       img.setAttribute("width", String(w));
-      img.setAttribute("height", String(Math.round(w * ratio)));
+      img.setAttribute("height", String(h));
       placeHandle();
     };
     const onUp = () => {
-      document.removeEventListener("mousemove", onMove);
-      document.removeEventListener("mouseup", onUp);
+      document.removeEventListener("pointermove", onMove);
+      document.removeEventListener("pointerup", onUp);
+      document.removeEventListener("pointercancel", onUp);
       persistImgSize(img);
       mark();
+      afterResize = true;
+      setTimeout(() => { afterResize = false; }, 0);
     };
-    document.addEventListener("mousemove", onMove);
-    document.addEventListener("mouseup", onUp);
+    document.addEventListener("pointermove", onMove);
+    document.addEventListener("pointerup", onUp);
+    document.addEventListener("pointercancel", onUp);
   });
 
   // Dropping an image file onto the document inserts it at the drop point
@@ -270,7 +279,7 @@ export function setupImages(deps: ImagesDeps) {
     if (!url) return;
     const w = Number(img.getAttribute("width")) || img.getBoundingClientRect().width || 0;
     img.src = url;
-    for (const a of ["data-docx-xml", "data-odt-xml", "data-doc-pic", "data-doc-size"]) img.removeAttribute(a);
+    for (const a of ["data-docx-xml", "data-odt-xml", "data-doc-pic", "data-doc-size", "data-rdoc-link", "data-rdoc-nodata", "data-rdoc-inline-only", "data-rdoc-size"]) img.removeAttribute(a);
     const [nw, nh] = naturalSize(img);
     if (nw && nh) setSize(img, w || nw, ((w || nw) * nh) / nw);
     else { placeHandle(); mark(); }
@@ -286,5 +295,5 @@ export function setupImages(deps: ImagesDeps) {
     fileInput.click();
   };
 
-  return { insertImage, repositionHandles: placeHandle, resetSize, replacePicture, pickReplacement };
+  return { insertImage, repositionHandles: placeHandle, resetSize, replacePicture, pickReplacement, setSize };
 }

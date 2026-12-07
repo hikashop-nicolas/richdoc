@@ -10,6 +10,7 @@ import { frameBytes } from "./frames";
 import { buildFFData, newFFData, parseFFData } from "./formfield";
 import { EMPTY_TEXT, fieldOf, textOf } from "../../core/feature/form-fields";
 import { splitRaw } from "./shape-html";
+import { picfLink, setPicfLink } from "./picf";
 import { readShape } from "./shapes";
 import { defaultLevel, isStyledTree, nfcOf, treeLevels, type LevelSpec } from "../../core/liststyle";
 
@@ -263,6 +264,16 @@ function imgDims(el: HTMLElement): [number, number] {
 
 /** A source picture's PICF scaled to a new display size in px (one side alone keeps the aspect):
  *  its blip is kept as stored. */
+/** A linked picture's PICF as the editor left it: linked elsewhere, or embedded (its stored copy kept). */
+function relinkPicf(raw: Uint8Array, el: Element): Uint8Array {
+  const had = el.tagName === "IMG" ? picfLink(raw) : null; // the editor shows a linked picture as an <img>
+  if (had === null) return raw;
+  const link = el.getAttribute("data-rdoc-link");
+  if (link === had) return raw;
+  if (link === null && el.hasAttribute("data-rdoc-nodata")) return raw; // nothing stored to keep
+  return setPicfLink(raw, link);
+}
+
 export function scalePicf(raw: Uint8Array, wPx: number, hPx: number): Uint8Array {
   if (raw.length < 68 || !(wPx > 0 || hPx > 0)) return raw;
   const out = raw.slice();
@@ -424,7 +435,10 @@ function collectRuns(node: Node, f: Fmt, runs: Run[]): void {
         // An embedded object: the EMBED field again around its preview, its storage copied over.
         const id = Number(el.getAttribute("data-doc-ole"));
         const instr = el.getAttribute("data-doc-ole-instr") || "";
-        const raw = rawAttr ? b64Bytes(rawAttr) : null;
+        let raw = rawAttr ? b64Bytes(rawAttr) : null;
+        // Resized: its preview's PICF scaled, the object data untouched.
+        const [ow, oh] = tag === "img" ? imgDims(el as HTMLElement) : [0, 0];
+        if (raw && ow && oh && `${Math.round(ow)},${Math.round(oh)}` !== el.getAttribute("data-doc-size")) raw = scalePicf(raw, ow, oh);
         if (el.hasAttribute("data-doc-ole-eq")) {
           // An equation re-edited in the editor (it now has LaTeX) or removed no longer matches its object.
           const eq = el.querySelector(".docx-eq");
@@ -451,12 +465,12 @@ function collectRuns(node: Node, f: Fmt, runs: Run[]): void {
       const [iw, ih] = tag === "img" ? imgDims(el as HTMLElement) : [0, 0];
       const asRead = tag === "img" && (!(iw || ih) || `${Math.round(iw)},${Math.round(ih)}` === el.getAttribute("data-doc-size"));
       if (rawAttr && (el.classList.contains("doc-pic") || asRead)) {
-        runs.push({ ...mkRun("\x01", f), special: true, rawPic: b64Bytes(rawAttr) });
+        runs.push({ ...mkRun("\x01", f), special: true, rawPic: relinkPicf(b64Bytes(rawAttr), el) });
         continue;
       }
       // A source picture resized: its PICF scaled, so any blip (a metafile too) keeps as stored.
       if (rawAttr && tag === "img") {
-        runs.push({ ...mkRun("\x01", f), special: true, rawPic: scalePicf(b64Bytes(rawAttr), iw, ih) });
+        runs.push({ ...mkRun("\x01", f), special: true, rawPic: scalePicf(relinkPicf(b64Bytes(rawAttr), el), iw, ih) });
         continue;
       }
       if (el.classList.contains("doc-pic")) continue;

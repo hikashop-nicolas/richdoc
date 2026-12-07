@@ -7,6 +7,8 @@ import { makeDialogAccessible } from "./dialog-a11y";
 import type { ImageWrap } from "../types";
 import { applyCaption, captionAfter, captionText, topBlock } from "./caption";
 import { behindAt, dropWrapped, ghostOf, placeImg, restack, setZ, stack, topZ } from "./stacking";
+import { askText, setupPopovers } from "./popover";
+import { placeholderPictureUrl } from "../util";
 
 /** Bring forward / send back: the same pictures as the shape bar's. */
 export const ORDER_ICONS = {
@@ -23,6 +25,7 @@ export interface ImageLayoutDeps {
   reposition: () => void; // re-place the resize handle after a layout change moves the image
   replace?: (img: HTMLImageElement) => void; // pick another picture for this one
   resetSize?: (img: HTMLImageElement) => void; // back to the picture's own size
+  setSize?: (img: HTMLImageElement, w: number, h: number) => void; // a size typed in the size panel
 }
 
 export const WRAP_ICONS: Record<"inline" | "square" | "tight" | "topbottom" | "behind" | "front", string> = {
@@ -54,6 +57,8 @@ export const BAR_ICONS = {
   alt: svg('<path d="M2.5 3.5h11v7h-6l-3 2.5v-2.5h-2z"/><path d="M5 6h6M5 8h4"/>', false),
   replace: svg('<rect x="1.5" y="3.5" width="9" height="8" rx="1"/><path d="m1.5 10 3-3 3 3"/><path d="M12 6.5a3 3 0 0 1 2.5 3M14.5 9.5l-1.5-.5M14.5 9.5l.5-1.5"/>', false),
   reset: svg('<rect x="4.5" y="4.5" width="7" height="7" rx="1"/><path d="M1.5 4.5v-3h3M14.5 4.5v-3h-3M1.5 11.5v3h3M14.5 11.5v3h-3"/>', false),
+  embed: svg('<rect x="1.5" y="5.5" width="13" height="9" rx="1"/><path d="M8 1v8M5.5 6.5 8 9l2.5-2.5"/>', false),
+  relink: svg('<path d="M6.5 9.5 9.5 6.5"/><path d="M7.5 4.5l1-1a2.5 2.5 0 0 1 3.5 3.5l-1 1M8.5 11.5l-1 1A2.5 2.5 0 0 1 4 9l1-1"/><path d="M12 12.5h3M13.5 11v3" />', false),
 };
 export const ALIGN_ICONS: Record<"left" | "center" | "right", string> = {
   left: '<svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><rect x="2" y="3" width="8" height="1.6" rx=".6"/><rect x="2" y="7" width="12" height="1.6" rx=".6"/><rect x="2" y="11" width="8" height="1.6" rx=".6"/></svg>',
@@ -62,7 +67,7 @@ export const ALIGN_ICONS: Record<"left" | "center" | "right", string> = {
 };
 
 export function setupImageLayout(deps: ImageLayoutDeps) {
-  const { wrap, doc, scroll, mark, getZoom, reposition, replace, resetSize } = deps;
+  const { wrap, doc, scroll, mark, getZoom, reposition, replace, resetSize, setSize } = deps;
   let img: HTMLImageElement | null = null;
 
   const bar = document.createElement("div");
@@ -230,14 +235,110 @@ export function setupImageLayout(deps: ImageLayoutDeps) {
     editAlt();
   });
   bar.append(wrapBtns.inline!, wrapBtns.square!, wrapBtns.tight!, wrapBtns.topbottom!, wrapBtns.behind!, wrapBtns.front!, sep, alignBtns.left!, alignBtns.center!, alignBtns.right!, sepZ, frontBtn, backBtn, sep2, altBtn);
-  if (replace) bar.append(mkBtn(BAR_ICONS.replace, t("replacePicture"), () => { if (img) replace(img); }));
-  if (resetSize) bar.append(mkBtn(BAR_ICONS.reset, t("resetPictureSize"), () => { if (img) { resetSize(img); reposition(); place(); } }));
+  const replaceBtn = replace ? mkBtn(BAR_ICONS.replace, t("replacePicture"), () => { if (img) replace(img); }) : null;
+  const resetBtn = resetSize ? mkBtn(BAR_ICONS.reset, t("resetPictureSize"), () => { if (img) { resetSize(img); reposition(); place(); } }) : null;
+  // A linked picture: stored in the file from the copy shown (when there is one), or linked elsewhere.
+  const embedBtn = mkBtn(BAR_ICONS.embed, t("embedPicture"), () => {
+    if (!img || img.hasAttribute("data-rdoc-nodata")) return;
+    img.removeAttribute("data-rdoc-link");
+    // A .doc can float a stored PNG or JPEG only.
+    if (img.getAttribute("data-rdoc-inline-only") === "link" && /^data:image\/(?:png|jpeg);/.test(img.getAttribute("src") ?? "")) img.removeAttribute("data-rdoc-inline-only");
+    mark();
+    sync();
+    place();
+  });
+  const relinkBtn = mkBtn(BAR_ICONS.relink, t("relinkPicture"), () => void relink());
+  const relink = async (): Promise<void> => {
+    const target = img;
+    if (!target) return;
+    const was = target.getAttribute("data-rdoc-link") ?? "";
+    const v = (await askText(wrap, { label: t("pictureLinkPrompt"), value: was, okLabel: t("apply"), cancelLabel: t("cancel"), anchor: relinkBtn.getBoundingClientRect() }))?.trim();
+    if (!v || v === was || !target.isConnected) return;
+    target.setAttribute("data-rdoc-link", v);
+    if (target.hasAttribute("data-rdoc-nodata")) {
+      const w = Number(target.getAttribute("width")) || target.getBoundingClientRect().width || 96;
+      const h = Number(target.getAttribute("height")) || target.getBoundingClientRect().height || 32;
+      target.src = placeholderPictureUrl(v.split(/[\\/]/).pop() || v, w, h);
+    }
+    target.title = v;
+    mark();
+  };
+  // An embedded object's size: width and height in centimetres, its proportions kept unless unlocked.
+  const sizeBtn = mkBtn(BAR_ICONS.size, t("objectSize"), () => {});
+  const PX_CM = 96 / 2.54;
+  const num = (label: string) => {
+    const i = document.createElement("input");
+    i.type = "number"; i.min = "0.2"; i.step = "0.1";
+    i.className = "docxedit-shapebar-num";
+    i.title = label;
+    i.setAttribute("aria-label", label);
+    return i;
+  };
+  const wIn = num(t("shapeWidthCm")), hIn = num(t("shapeHeightCm"));
+  const lock = mkBtn(BAR_ICONS.lock, t("shapeKeepRatio"), () => lock.setAttribute("aria-pressed", String(lock.getAttribute("aria-pressed") !== "true")));
+  lock.setAttribute("aria-pressed", "true");
+  const sizeRow = (icon: string, input: HTMLInputElement) => {
+    const r = document.createElement("div");
+    r.className = "rdoc-pop-row";
+    const ic = document.createElement("span");
+    ic.className = "rdoc-pop-icon";
+    ic.setAttribute("aria-hidden", "true");
+    ic.innerHTML = icon;
+    const u = document.createElement("span");
+    u.className = "rdoc-pop-unit";
+    u.textContent = "cm";
+    r.append(ic, input, u);
+    return r;
+  };
+  const lockRow = document.createElement("div");
+  lockRow.className = "rdoc-pop-row";
+  lockRow.appendChild(lock);
+  const sizePanel = document.createElement("div");
+  sizePanel.className = "rdoc-pop-body";
+  sizePanel.append(sizeRow(BAR_ICONS.width, wIn), sizeRow(BAR_ICONS.height, hIn), lockRow);
+  const curSize = (el: HTMLImageElement): [number, number] => [Number(el.getAttribute("width")) || el.getBoundingClientRect().width || 0, Number(el.getAttribute("height")) || el.getBoundingClientRect().height || 0];
+  const showSize = () => {
+    if (!img) return;
+    const [w, h] = curSize(img);
+    wIn.value = String(Math.round((w / PX_CM) * 100) / 100);
+    hIn.value = String(Math.round((h / PX_CM) * 100) / 100);
+  };
+  const typed = (which: "w" | "h") => {
+    const v = parseFloat((which === "w" ? wIn : hIn).value);
+    if (!img || !setSize || !(v > 0)) return;
+    const [w0, h0] = curSize(img);
+    let w = which === "w" ? v * PX_CM : w0, h = which === "h" ? v * PX_CM : h0;
+    if (lock.getAttribute("aria-pressed") === "true" && w0 > 0 && h0 > 0) { if (which === "w") h = (w * h0) / w0; else w = (h * w0) / h0; }
+    setSize(img, w, h);
+    reposition();
+    showSize();
+    place();
+  };
+  wIn.addEventListener("change", () => typed("w"));
+  hIn.addEventListener("change", () => typed("h"));
+  bar.append(embedBtn, relinkBtn, sizeBtn);
+  if (replaceBtn) bar.append(replaceBtn);
+  if (resetBtn) bar.append(resetBtn);
   wrap.appendChild(bar);
+  const pops = setupPopovers(wrap, bar);
+  pops.add(sizeBtn, t("objectSize"), sizePanel, showSize);
 
   // Reflect the image's current wrap/align on the buttons; hide alignment for behind/front.
   const sync = (): void => {
     const w = img?.getAttribute("data-rdoc-wrap") ?? "inline";
     for (const [k, b] of Object.entries(wrapBtns)) b.classList.toggle("is-on", k === w);
+    // What this picture offers: an object or a linked picture has its own set.
+    const ole = !!img?.hasAttribute("data-rdoc-ole"), linked = !!img?.hasAttribute("data-rdoc-link"), noData = !!img?.hasAttribute("data-rdoc-nodata");
+    const fixed = !!img?.hasAttribute("data-rdoc-inline-only");
+    for (const b of Object.values(wrapBtns)) b.hidden = fixed;
+    sep2.hidden = fixed;
+    altBtn.hidden = ole;
+    if (replaceBtn) replaceBtn.hidden = ole;
+    if (resetBtn) resetBtn.hidden = ole || noData;
+    sizeBtn.hidden = !ole || !setSize;
+    embedBtn.hidden = !linked || noData;
+    relinkBtn.hidden = !linked;
+    relinkBtn.title = linked ? `${t("relinkPicture")}: ${img!.getAttribute("data-rdoc-link")}` : t("relinkPicture");
     const aligned = w === "square" || w === "topbottom" || w === "tight";
     sepZ.hidden = frontBtn.hidden = backBtn.hidden = !(w === "behind" || w === "front");
     sep.hidden = !aligned;
@@ -265,6 +366,7 @@ export function setupImageLayout(deps: ImageLayoutDeps) {
     if (top < 8) top = ir.bottom + 6;
     bar.style.left = `${left}px`;
     bar.style.top = `${top}px`;
+    pops.place();
   };
 
   // Drag a behind/front image to reposition it (offsets are in the doc's own px, so divide the
@@ -330,6 +432,7 @@ export function setupImageLayout(deps: ImageLayoutDeps) {
   });
 
   const onSelect = (next: HTMLImageElement | null): void => {
+    if (next !== img) pops.close();
     img = next;
     if (!img) {
       bar.hidden = true;
@@ -346,6 +449,7 @@ export function setupImageLayout(deps: ImageLayoutDeps) {
     scroll.removeEventListener("scroll", place);
     drag?.flow?.remove();
     drag = null;
+    pops.teardown();
     bar.remove();
     overlay.remove();
   };
