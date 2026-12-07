@@ -29,10 +29,14 @@ const elemChildren = (el: Element): Element[] => Array.from(el.children);
 // --- MathML -> OMML (authored equations) -------------------------------------------------------
 
 export function mathmlToOmml(math: Element): string {
-  return `<m:oMath xmlns:m="${M}">${mmlSeq(Array.from(math.childNodes))}</m:oMath>`;
+  return `<m:oMath xmlns:m="${M}" xmlns:w="${W_NS}">${mmlSeq(Array.from(math.childNodes))}</m:oMath>`;
 }
 
-const mRun = (text: string): string => { const t = text.replace(INVISIBLE, ""); return t ? `<m:r><m:t xml:space="preserve">${escXml(t)}</m:t></m:r>` : ""; };
+// Each run names the math font, as Word writes it: Word for the web sizes a run without it in the
+// text font, so the equation overlapped the text after it.
+const W_NS = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+const MATH_FONT = '<w:rPr><w:rFonts w:ascii="Cambria Math" w:hAnsi="Cambria Math"/></w:rPr>';
+const mRun = (text: string): string => { const t = text.replace(INVISIBLE, ""); return t ? `<m:r>${MATH_FONT}<m:t xml:space="preserve">${escXml(t)}</m:t></m:r>` : ""; };
 // mathvariant (or the MathML default that a multi-letter mi is upright) -> OMML run style. A math run
 // is italic by default, so only a non-italic style needs an m:sty; this keeps functions (sin, log)
 // and \mathrm upright in Word instead of italicised.
@@ -43,7 +47,7 @@ const miRun = (el: Element): string => {
   const mv = el.getAttribute("mathvariant") ?? (t.length > 1 ? "normal" : "");
   const sty = STY[mv];
   const pr = sty && sty !== "i" ? `<m:rPr><m:sty m:val="${sty}"/></m:rPr>` : "";
-  return `<m:r>${pr}<m:t xml:space="preserve">${escXml(t)}</m:t></m:r>`;
+  return `<m:r>${pr}${MATH_FONT}<m:t xml:space="preserve">${escXml(t)}</m:t></m:r>`;
 };
 // A slot (numerator, base, sub, ...) holding one MathML node -> its OMML, flattening a wrapping mrow.
 const mmlSlot = (node: Element | null): string => {
