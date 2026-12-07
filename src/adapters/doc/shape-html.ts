@@ -4,6 +4,7 @@
 import { bytesToBase64 } from "../../core/util";
 import { geomSvg, type Look } from "../docx/shapes";
 import { HEADS, HEAD_SIZE, SPT, bool, color, readShape } from "./shapes";
+import { docAdjust } from "./shape-adjust";
 
 /** MSOSPT of a text box with no outline of its own: drawn as a plain box. */
 export const SPT_TEXTBOX = 202;
@@ -28,11 +29,12 @@ const el = (tagName: string, attrs: Record<string, string> = {}, children: El[] 
 const headAttr = (t: number | undefined, w: number | undefined, l: number | undefined): string =>
   t && HEADS[t] ? `${HEADS[t]} ${HEAD_SIZE[w ?? 1] ?? "med"} ${HEAD_SIZE[l ?? 1] ?? "med"}` : "";
 
-/** An spPr for a preset with its line ends and flips, as the outline drawing reads it. */
-export function presetSpPr(prst: string, head: string, tail: string, flipH: boolean, flipV: boolean): El {
+/** An spPr for a preset with its line ends, flips and adjust values, as the outline drawing reads it. */
+export function presetSpPr(prst: string, head: string, tail: string, flipH: boolean, flipV: boolean, adj: Record<string, string> = {}): El {
   const end = (tag: string, v: string) => { const [type, w, len] = v.split(" "); return el(tag, { type: type!, w: w ?? "med", len: len ?? "med" }); };
   const ln = el("a:ln", {}, [...(head ? [end("a:headEnd", head)] : []), ...(tail ? [end("a:tailEnd", tail)] : [])]);
-  const kids = [el("a:prstGeom", { prst }, [el("a:avLst")]), ln];
+  const gds = Object.entries(adj).map(([name, fmla]) => el("a:gd", { name, fmla }));
+  const kids = [el("a:prstGeom", { prst }, [el("a:avLst", {}, gds)]), ln];
   if (flipH || flipV) kids.unshift(el("a:xfrm", { ...(flipH ? { flipH: "1" } : {}), ...(flipV ? { flipV: "1" } : {}) }));
   return el("wps:spPr", {}, kids);
 }
@@ -87,7 +89,9 @@ export function docShapeHtml(raw: Uint8Array, o: DocShapeOpts): string | null {
   }
   const head = headAttr(s.props.get(0x1d0), s.props.get(0x1d2), s.props.get(0x1d3));
   const tail = headAttr(s.props.get(0x1d1), s.props.get(0x1d4), s.props.get(0x1d5));
-  const geom = prst ? geomSvg(presetSpPr(prst, head, tail, s.flipH, s.flipV) as unknown as Element, w, h, look) : undefined;
+  // Its adjust values as the preset's guides, so it draws as Word draws it and gets its handles.
+  const adj = isBox ? undefined : docAdjust(s.spt, s.props, w, h);
+  const geom = prst ? geomSvg(presetSpPr(prst, head, tail, s.flipH, s.flipV, adj) as unknown as Element, w, h, look) : undefined;
   if (!geom && (prst === "ellipse" || prst === "flowChartConnector")) look.radius = "50%";
   else if (!geom && (prst === "roundRect" || prst === "flowChartAlternateProcess")) look.radius = "16.7%";
 
@@ -111,6 +115,7 @@ export function docShapeHtml(raw: Uint8Array, o: DocShapeOpts): string | null {
 
   const attrs: string[] = [`data-doc-shape="${bytesToBase64(raw)}"`];
   if (prst) attrs.push(`data-shape-prst="${prst}"`);
+  if (adj) attrs.push(`data-shape-adj="${JSON.stringify(adj).replace(/"/g, "&quot;")}"`);
   if (head) attrs.push(`data-shape-head="${head}"`);
   if (tail) attrs.push(`data-shape-tail="${tail}"`);
   if (s.flipH || s.flipV) attrs.push(`data-shape-flip="${s.flipH ? "h" : ""}${s.flipV ? "v" : ""}"`);
