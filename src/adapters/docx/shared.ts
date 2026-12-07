@@ -59,6 +59,8 @@ export const HL_BY_HEX = new Map<string, string>(Object.entries(HL_CSS).map(([n,
 /** Normalise a CSS colour (#rgb, #rrggbb, rgb()/rgba()) to 6 upper-hex, or undefined. */
 // w:jc value -> CSS text-align, and the reverse (CSS text-align -> w:jc) for round-trip.
 export const JC_TO_ALIGN: Record<string, string> = { both: "justify", distribute: "justify", center: "center", right: "right", end: "right", left: "left", start: "left" };
+// In a right-to-left paragraph Word's left / right mean start / end.
+export const JC_TO_ALIGN_RTL: Record<string, string> = { both: "justify", distribute: "justify", center: "center", right: "left", end: "left", left: "right", start: "right" };
 export const JC_BY_ALIGN: Record<string, string> = { justify: "both", center: "center", right: "right", left: "left" };
 
 // Tables nested deeper than this are kept verbatim as one read-only block (corpus: 5000 levels).

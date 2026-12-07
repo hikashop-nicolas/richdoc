@@ -32,3 +32,120 @@ describe("docx deeply nested tables", () => {
     expect(xml).toContain("<w:t>L39</w:t>");
   });
 });
+
+describe("docx paragraph indents and line rules", () => {
+  it("shows first-line, hanging and right indents and exact / at-least spacing", () => {
+    const d = docx(
+      para('<w:ind w:left="720" w:firstLine="360"/>', "a") +
+      para('<w:ind w:left="1440" w:right="720" w:hanging="720"/>', "b") +
+      para('<w:spacing w:line="360" w:lineRule="exact"/>', "c") +
+      para('<w:spacing w:line="480" w:lineRule="atLeast"/>', "d"),
+    );
+    const { body } = docxToParts(d);
+    expect(body).toContain('style="margin-left:48px;text-indent:24px"');
+    expect(body).toContain('style="margin-left:96px;margin-right:48px;text-indent:-48px"');
+    expect(body).toContain('style="line-height:24px"');
+    expect(body).toMatch(/style="line-height:32px" data-rdoc-linerule="atLeast"/);
+    expect(body).not.toContain("data-docx-ppr"); // all modeled now
+    const xml = saved(d);
+    expect(xml).toContain('<w:ind w:left="720" w:firstLine="360"/>');
+    expect(xml).toContain('<w:ind w:left="1440" w:right="720" w:hanging="720"/>');
+    expect(xml).toContain('<w:spacing w:line="360" w:lineRule="exact"/>');
+    expect(xml).toContain('<w:spacing w:line="480" w:lineRule="atLeast"/>');
+  });
+
+  it("drops an indent and a line rule removed in the editor", () => {
+    const d = docx(para('<w:keepNext/><w:spacing w:line="360" w:lineRule="exact"/><w:ind w:firstLine="360"/>'));
+    const html = docxToParts(d).body.replace(/ style="[^"]*"/, "");
+    const xml = saved(d, html);
+    expect(xml).not.toContain("w:firstLine");
+    expect(xml).not.toContain("w:lineRule");
+    expect(xml).toContain("<w:keepNext/>");
+  });
+
+  it("leaves a list item's hanging indent to its marker and keeps it on save", () => {
+    const num = `<?xml version="1.0"?><w:numbering ${NS}><w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/></w:lvl></w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num></w:numbering>`;
+    const d = docx(para('<w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr><w:ind w:left="720" w:hanging="360"/>'), undefined, { "word/numbering.xml": num });
+    expect(docxToParts(d).body).not.toContain("text-indent");
+    expect(saved(d)).toContain('w:hanging="360"');
+  });
+
+  it("reads the paragraph's own properties, not a tracked change's old ones", () => {
+    const d = docx(para('<w:pPrChange w:id="1" w:author="Ann"><w:pPr><w:jc w:val="center"/><w:ind w:left="2880"/><w:spacing w:line="600" w:lineRule="exact"/></w:pPr></w:pPrChange>'));
+    const { body } = docxToParts(d);
+    expect(body).not.toContain("text-align:center");
+    expect(body).not.toContain("margin-left");
+    expect(body).not.toContain("line-height");
+    expect(body).toContain('data-rev-ppr="Ann"');
+    expect(saved(d)).toContain('w:author="Ann"');
+  });
+
+  it("gives style CSS first-line, right and exact / at-least line values", () => {
+    const st = `<w:style w:type="paragraph" w:styleId="Body"><w:name w:val="Body"/><w:pPr><w:ind w:right="300" w:firstLine="567"/><w:spacing w:line="300" w:lineRule="atLeast"/></w:pPr></w:style>`;
+    const { styleCss } = docxToParts(docx(para('<w:pStyle w:val="Body"/>'), st));
+    expect(styleCss).toContain('[data-rdoc-style="Body"]{margin-right:20px;text-indent:38px;line-height:20px;--rdoc-linerule:atLeast}');
+    expect(styleCss).toContain('[data-rdoc-style="Body"]:not([style*="line-height"]) *{line-height:normal}');
+  });
+});
+
+describe("docx headings by style name and outline level", () => {
+  const styles = `<w:style w:type="paragraph" w:styleId="berschrift1"><w:name w:val="heading 1"/><w:rPr><w:sz w:val="40"/></w:rPr></w:style>` +
+    `<w:style w:type="paragraph" w:styleId="Heading8"><w:name w:val="heading 8"/></w:style>` +
+    `<w:style w:type="paragraph" w:styleId="Kapitel"><w:name w:val="Kapitel"/><w:basedOn w:val="Outline2"/></w:style>` +
+    `<w:style w:type="paragraph" w:styleId="Outline2"><w:name w:val="Outline2"/><w:pPr><w:outlineLvl w:val="1"/></w:pPr></w:style>`;
+  it("renders localised, outline-level and deep headings as headings and saves them as read", () => {
+    const d = docx(para('<w:pStyle w:val="berschrift1"/>', "A") + para('<w:pStyle w:val="Kapitel"/>', "B") + para('<w:outlineLvl w:val="2"/>', "C") + para('<w:pStyle w:val="Heading8"/>', "D"), styles);
+    const { body, styleCss } = docxToParts(d);
+    expect(body).toMatch(/<h1[^>]*data-docx-hstyle="berschrift1"[^>]*>A<\/h1>/);
+    expect(body).toMatch(/<h2[^>]*data-docx-hstyle="Kapitel"[^>]*>B<\/h2>/);
+    expect(body).toMatch(/<h3[^>]*data-docx-hstyle=""[^>]*>C<\/h3>/);
+    expect(body).toMatch(/<h6[^>]*data-rdoc-level="8"[^>]*>D<\/h6>/);
+    expect(styleCss).toContain('.docxedit-doc h1[data-docx-hstyle="berschrift1"]{font-size:20pt}');
+    const xml = saved(d);
+    expect(xml).toContain('<w:pStyle w:val="berschrift1"/>');
+    expect(xml).toContain('<w:pStyle w:val="Kapitel"/>');
+    expect(xml).toMatch(/<w:p><w:pPr><w:outlineLvl w:val="2"\/><\/w:pPr><w:r><w:t[^>]*>C/);
+    expect(xml).toContain('<w:pStyle w:val="Heading8"/>');
+  });
+  it("uses the localised style for a heading changed in the editor, and drops a stale outline level", () => {
+    const d = docx(para('<w:outlineLvl w:val="0"/>', "C"), styles);
+    const html = docxToParts(d).body.replace(/<h1/, "<h1 data-x").replace(/^<h1([^>]*)>C<\/h1>$/, "<p$1>C</p>");
+    expect(saved(d, html)).not.toContain("w:outlineLvl");
+    const xml = saved(d, "<h1>New</h1>");
+    expect(xml).toContain('<w:pStyle w:val="berschrift1"/>');
+  });
+});
+
+describe("docx paragraph direction", () => {
+  it("shows a w:bidi paragraph right to left with Word's start / end alignment and saves it", () => {
+    const d = docx(para("<w:bidi/>", "a") + para('<w:bidi/><w:jc w:val="right"/>', "b"));
+    const { body } = docxToParts(d);
+    expect(body).toMatch(/<p dir="rtl"[^>]*>a<\/p>/);
+    expect(body).toMatch(/<p style="text-align:left" dir="rtl"[^>]*>b<\/p>/);
+    const xml = saved(d);
+    expect(xml).toContain("<w:p><w:pPr><w:bidi/></w:pPr>");
+    expect(xml).toContain('<w:bidi/><w:jc w:val="right"/>');
+  });
+});
+
+describe("docx table display properties", () => {
+  const tc = (tcPr: string, t = "x") => `<w:tc><w:tcPr>${tcPr}</w:tcPr><w:p><w:r><w:t>${t}</w:t></w:r></w:p></w:tc>`;
+  it("floats a positioned table and shows alignment, row heights, cell margins, direction and no-wrap", () => {
+    const tbl = (tblPr: string, rows: string) => `<w:tbl><w:tblPr>${tblPr}</w:tblPr><w:tblGrid><w:gridCol w:w="1500"/></w:tblGrid>${rows}</w:tbl>`;
+    const d = docx(
+      tbl('<w:tblpPr w:leftFromText="180" w:rightFromText="180" w:vertAnchor="text" w:tblpY="1135"/>', `<w:tr><w:trPr><w:trHeight w:val="1812"/></w:trPr>${tc("")}</w:tr>`) +
+      tbl('<w:jc w:val="center"/><w:tblCellMar><w:left w:w="0" w:type="dxa"/><w:right w:w="0" w:type="dxa"/></w:tblCellMar>', `<w:tr><w:trPr><w:trHeight w:val="300" w:hRule="exact"/><w:ins w:id="1" w:author="Ann"/></w:trPr>${tc('<w:tcMar><w:top w:w="150" w:type="dxa"/></w:tcMar><w:textDirection w:val="btLr"/><w:noWrap/>')}</w:tr>`) +
+      "<w:p/>",
+    );
+    const { body } = docxToParts(d);
+    expect(body).toMatch(/<table class="docx-table" contenteditable="false" data-rdoc-float="left"[^>]*style="float:left;margin:76px 12px 0px 0px"/);
+    expect(body).toContain('<tr style="height:121px"');
+    expect(body).toMatch(/style="margin-left:auto;margin-right:auto"/);
+    expect(body).toContain('<tr style="height:20px" class="docx-row-ins"');
+    expect(body).toContain('style="width:100px;white-space:nowrap"');
+    expect(body).toContain('style="padding:10px 0px 0px 0px;writing-mode:vertical-rl;transform:rotate(180deg);max-height:20px;overflow:hidden"');
+    const xml = saved(d);
+    expect(xml).toContain('w:tblpY="1135"');
+    expect(xml).toContain('<w:trHeight w:val="300" w:hRule="exact"/>');
+  });
+});

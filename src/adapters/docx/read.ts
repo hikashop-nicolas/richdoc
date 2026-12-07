@@ -4,7 +4,7 @@ import { strFromU8, unzipSync } from "fflate";
 import { t } from "../../core/i18n";
 import { bytesToBase64, imageLayoutAttrs, placeholderPictureUrl } from "../../core/util";
 import type { CommentEntry, CommentThread, PageBorder, PageGeometry } from "../../core/types";
-import { W, R, XMLNS, NS_DECLS, IMG_MIME, escapeHtml, escapeAttr, HL_CSS, JC_TO_ALIGN, RAW_NS, MAX_TABLE_DEPTH, cutDeepTables } from "./shared";
+import { W, R, XMLNS, NS_DECLS, IMG_MIME, escapeHtml, escapeAttr, HL_CSS, JC_TO_ALIGN, JC_TO_ALIGN_RTL, RAW_NS, MAX_TABLE_DEPTH, cutDeepTables } from "./shared";
 import { ommlToMathml } from "./omml";
 import { ensureDingsFont } from "./materialdings";
 import { SYMBOL, WEBDINGS, WINGDINGS2, WINGDINGS3 } from "./dingbats";
@@ -391,6 +391,39 @@ function readStyleNumbering(stylesXml: Uint8Array | undefined): Map<string, { nu
   }
   return out;
 }
+// Paragraph styles that make headings: styleId -> level 1-9, from the style's id or name
+// ("heading 1" in any case, as localised Word files keep it) or its w:outlineLvl along basedOn.
+let STYLE_HEADING = new Map<string, number>();
+// Paragraph styles whose paragraphs start a new page (w:pageBreakBefore along basedOn).
+let STYLE_PBB = new Set<string>();
+function readStyleHeadings(stylesXml: Uint8Array | undefined, pbb?: Set<string>): Map<string, number> {
+  const out = new Map<string, number>();
+  if (!stylesXml) return out;
+  const doc = new DOMParser().parseFromString(strFromU8(stylesXml), "application/xml");
+  const byId = new Map<string, Element>();
+  for (const st of Array.from(doc.getElementsByTagName("w:style"))) {
+    if ((st.getAttribute("w:type") ?? "paragraph") === "paragraph" && st.getAttribute("w:styleId")) byId.set(st.getAttribute("w:styleId")!, st);
+  }
+  for (const [id, st] of byId) {
+    for (let s = st as Element | undefined, seen = new Set<Element>(); pbb && s && !seen.has(s); s = byId.get(kid(s, "w:basedOn")?.getAttribute("w:val") ?? "")) {
+      seen.add(s);
+      const f = kid(kid(s, "w:pPr"), "w:pageBreakBefore");
+      if (!f) continue;
+      if (!/^(0|false|off)$/i.test(f.getAttribute("w:val") ?? "1")) pbb.add(id);
+      break;
+    }
+    const named = /^heading\s*([1-9])$/i.exec(kid(st, "w:name")?.getAttribute("w:val") ?? "") ?? /^heading([1-9])$/i.exec(id.replace(/\s+/g, ""));
+    if (named) { out.set(id, Number(named[1])); continue; }
+    for (let s = st as Element | undefined, seen = new Set<Element>(); s && !seen.has(s); s = byId.get(kid(s, "w:basedOn")?.getAttribute("w:val") ?? "")) {
+      seen.add(s);
+      const ol = kid(kid(s, "w:pPr"), "w:outlineLvl")?.getAttribute("w:val");
+      if (ol == null) continue;
+      if (Number(ol) >= 0 && Number(ol) <= 8) out.set(id, Number(ol) + 1);
+      break; // level 9 is body text
+    }
+  }
+  return out;
+}
 const kids = (el: Element | undefined, tag: string): Element[] => (el ? Array.from(el.children).filter((c) => c.tagName === tag) : []);
 const kid = (el: Element | undefined, tag: string): Element | undefined => kids(el, tag)[0];
 const fillOf = (tcPr: Element | undefined): string | undefined => {
@@ -517,16 +550,53 @@ const isHeaderRow = (trPr: Element | undefined): boolean => {
   return !!h && !/^(0|false|off)$/.test(h.getAttribute("w:val") ?? "");
 };
 
+// Cell margins (w:tblCellMar / w:tcMar) in px per side, over the inherited ones.
+function cellMargins(mar: Element | undefined, base: { top?: number; right?: number; bottom?: number; left?: number }): { top?: number; right?: number; bottom?: number; left?: number } {
+  const out = { ...base };
+  for (const [side, alt] of [["top", ""], ["bottom", ""], ["left", "start"], ["right", "end"]] as const) {
+    const e = kid(mar, `w:${side}`) ?? (alt ? kid(mar, `w:${alt}`) : undefined);
+    if (!e || (e.getAttribute("w:type") ?? "dxa") !== "dxa") continue;
+    const v = twipToPx(e.getAttribute("w:w"));
+    if (v !== undefined && v >= 0) out[side] = Math.round(v);
+  }
+  return out;
+}
+
+// A floating table (w:tblpPr): floated to its side with its distance from the text, offset by its
+// position when that is relative to the text around it (page-relative offsets are not shown).
+function floatingTable(pp: Element | undefined): { side: "left" | "right" | "center"; css: string[] } | undefined {
+  if (!pp) return undefined;
+  const px = (a: string) => Math.max(0, Math.round(twipToPx(pp.getAttribute(a)) ?? 0));
+  const xs = pp.getAttribute("w:tblpXSpec") ?? "";
+  const side = /^(right|outside)$/.test(xs) ? "right" : xs === "center" ? "center" : "left";
+  const css: string[] = [];
+  const gapL = px("w:leftFromText"), gapR = px("w:rightFromText"), gapB = px("w:bottomFromText");
+  const vAnchor = pp.getAttribute("w:vertAnchor") ?? "margin";
+  const y = vAnchor === "text" && !pp.getAttribute("w:tblpYSpec") ? Math.round(twipToPx(pp.getAttribute("w:tblpY")) ?? 0) : 0;
+  const top = `${Math.max(0, y) + px("w:topFromText")}px`;
+  if (side === "center") css.push(`margin:${top} auto ${gapB}px`);
+  else if (side === "right") css.push("float:right", `margin:${top} 0 ${gapB}px ${gapL}px`);
+  else {
+    const hAnchor = pp.getAttribute("w:horzAnchor") ?? "text";
+    const x = !xs && hAnchor !== "page" ? px("w:tblpX") : 0;
+    css.push("float:left", `margin:${top} ${gapR}px ${gapB}px ${x}px`);
+  }
+  return { side, css };
+}
+
 function tableHtml(tbl: Element, ctxIn: RenderCtx): string {
   const depth = (ctxIn.tblDepth ?? 0) + 1;
   if (depth > MAX_TABLE_DEPTH) return `<div class="docx-pass-block" contenteditable="false"${passthroughAttr(tbl)}>${escapeHtml(visibleText(tbl))}</div>`;
   const ctx: RenderCtx = { ...ctxIn, tblDepth: depth };
-  const tblPr = tbl.getElementsByTagName("w:tblPr")[0];
-  const tblGrid = tbl.getElementsByTagName("w:tblGrid")[0];
+  // Own children only: a nested table's properties are its own.
+  const tblPr = kid(tbl, "w:tblPr");
+  const tblGrid = kid(tbl, "w:tblGrid");
   // The table style's borders under the table's own (w:tblBorders sides override per side).
   const ts = TBL_STYLES.get(kid(tblPr, "w:tblStyle")?.getAttribute("w:val") ?? "");
   const look = readTblLook(kid(tblPr, "w:tblLook"));
-  const tblB = mergedBorders(ts?.borders, tblPr?.getElementsByTagName("w:tblBorders")[0]);
+  const tblB = mergedBorders(ts?.borders, kid(tblPr, "w:tblBorders"));
+  // Default cell margins (w:tblCellMar), overridden per side by a cell's w:tcMar.
+  const defMar = cellMargins(kid(tblPr, "w:tblCellMar"), {});
   // Grid model: assign each cell its grid column (cumulative gridSpan); a vMerge=restart cell
   // spans down over the following rows' vMerge=continue cells in the same column.
   const trs = Array.from(tbl.children).filter((c) => c.tagName === "w:tr");
@@ -535,9 +605,9 @@ function tableHtml(tbl: Element, ctxIn: RenderCtx): string {
     let gc = 0;
     for (const tc of Array.from(tr.children)) {
       if (tc.tagName !== "w:tc") continue;
-      const tcPr = tc.getElementsByTagName("w:tcPr")[0];
-      const gridSpan = Number(tcPr?.getElementsByTagName("w:gridSpan")[0]?.getAttribute("w:val")) || 1;
-      const vm = tcPr?.getElementsByTagName("w:vMerge")[0];
+      const tcPr = kid(tc, "w:tcPr");
+      const gridSpan = Number(kid(tcPr, "w:gridSpan")?.getAttribute("w:val")) || 1;
+      const vm = kid(tcPr, "w:vMerge");
       const restart = !!vm && vm.getAttribute("w:val") === "restart";
       out.push({ tc, tcPr, gridCol: gc, gridSpan, restart, cont: !!vm && !restart });
       gc += gridSpan;
@@ -562,6 +632,10 @@ function tableHtml(tbl: Element, ctxIn: RenderCtx): string {
   let head = 0;
   for (let r = 0; r < grid.length; r++) {
     let cells = "";
+    const trPr = kid(trs[r], "w:trPr");
+    const hEl = kid(trPr, "w:trHeight");
+    const hPx = twipToPx(hEl?.getAttribute("w:val"));
+    const rowH = hPx && hPx > 0 ? { px: Math.round(hPx), exact: hEl?.getAttribute("w:hRule") === "exact" } : undefined;
     for (const ci of grid[r]) {
       if (ci.cont) continue; // a vMerge continuation cell: covered by the restart above
       // Cell content goes through the same block pipeline as the body, so in-cell
@@ -576,7 +650,7 @@ function tableHtml(tbl: Element, ctxIn: RenderCtx): string {
       const conds = ts ? cellConds(look, ts, r, ci.gridCol, ci.gridSpan, totalRows, totalCols).map((k) => ts.cond.get(k)).filter((c): c is TblCond => !!c) : [];
       const condB = new Map<string, Element>();
       for (const c of conds) for (const [k, v] of c.borders) condB.set(k, v);
-      bordersOf(ci.tcPr?.getElementsByTagName("w:tcBorders")[0], condB);
+      bordersOf(kid(ci.tcPr, "w:tcBorders"), condB);
       const tcB = condB.size ? mergedBorders(condB, undefined) : undefined;
       const bAttr = (k: string, spec: string | null): string => (spec ? ` data-rdoc-b${k}="${spec}"` : "");
       const borders =
@@ -599,21 +673,39 @@ function tableHtml(tbl: Element, ctxIn: RenderCtx): string {
       if (va === "center" || va === "bottom") cellCss["vertical-align"] = va === "center" ? "middle" : "bottom";
       const wPx = colPx.slice(ci.gridCol, ci.gridCol + ci.gridSpan).reduce((a, b) => a + b, 0);
       if (wPx > 0) cellCss["width"] = `${wPx}px`;
+      if (onOff(kid(ci.tcPr, "w:noWrap"))) cellCss["white-space"] = "nowrap";
       const cssBody = Object.entries(cellCss).map(([k, v]) => `${k}:${v}`).join(";");
       const bg = cssBody ? ` style="${cssBody}"` : "";
-      cells += `<td${cs}${rs}${bg}${propAttr("tcpr", ci.tcPr)}${borders}><div class="docx-cell" contenteditable="true">${inner || "<br>"}</div></td>`;
+      // The cell box: its margins, text direction and an exact row's clip (display only).
+      const box: string[] = [];
+      const mar = cellMargins(kid(ci.tcPr, "w:tcMar"), defMar);
+      if (Object.keys(mar).length) box.push(`padding:${mar.top ?? 0}px ${mar.right ?? 7}px ${mar.bottom ?? 0}px ${mar.left ?? 7}px`);
+      const dir = kid(ci.tcPr, "w:textDirection")?.getAttribute("w:val") ?? "";
+      if (/^(btLr|lrTbV)$/.test(dir) || dir === "lr") box.push("writing-mode:vertical-rl;transform:rotate(180deg)");
+      else if (/^(tbRl|tbRlV|tbLrV|rl)$/.test(dir)) box.push("writing-mode:vertical-rl");
+      if (rowH?.exact) box.push(`max-height:${rowH.px}px;overflow:hidden`);
+      const boxAttr = box.length ? ` style="${box.join(";")}"` : "";
+      const rev = kid(ci.tcPr, "w:cellIns") ? ' class="docx-cell-ins"' : kid(ci.tcPr, "w:cellDel") ? ' class="docx-cell-del"' : "";
+      cells += `<td${cs}${rs}${rev}${bg}${propAttr("tcpr", ci.tcPr)}${borders}><div class="docx-cell" contenteditable="true"${boxAttr}>${inner || "<br>"}</div></td>`;
     }
-    const trPr = kid(trs[r], "w:trPr");
-    const row = `<tr${propAttr("trpr", trPr)}>${cells}</tr>`;
+    // Row height (exact or at least) and a tracked row insertion / deletion, shown.
+    const rowRev = kid(trPr, "w:ins") ? "ins" : kid(trPr, "w:del") ? "del" : "";
+    const rowAttrs = (rowH ? ` style="height:${rowH.px}px"` : "") + (rowRev ? ` class="docx-row-${rowRev}" title="${escapeAttr(kid(trPr, `w:${rowRev}`)?.getAttribute("w:author") ?? "")}"` : "");
+    const row = `<tr${rowAttrs}${propAttr("trpr", trPr)}>${cells}</tr>`;
     // Leading rows that repeat on each page form the <thead>.
     if (r === head && isHeaderRow(trPr)) { head++; thead += row; } else rows += row;
   }
   if (thead) rows = `<thead>${thead}</thead><tbody>${rows}</tbody>`;
   // Table indent (w:tblInd) -> inline margin-left so it shows and round-trips.
-  const tblInd = tblPr?.getElementsByTagName("w:tblInd")[0];
+  const tblInd = kid(tblPr, "w:tblInd");
   const indPx = twipToPx(tblInd?.getAttributeNS(W, "w") ?? tblInd?.getAttribute("w:w"));
   const tStyle: string[] = [];
-  if (indPx && indPx > 0) tStyle.push(`margin-left:${Math.round(indPx)}px`);
+  const float = floatingTable(kid(tblPr, "w:tblpPr"));
+  const tJc = kid(tblPr, "w:jc")?.getAttribute("w:val") ?? "";
+  if (float) tStyle.push(...float.css);
+  else if (/^(center)$/.test(tJc)) tStyle.push("margin-left:auto;margin-right:auto");
+  else if (/^(right|end)$/.test(tJc)) tStyle.push("margin-left:auto");
+  else if (indPx && indPx > 0) tStyle.push(`margin-left:${Math.round(indPx)}px`);
   // Table width (dxa twips or pct fiftieths of a percent) and fixed layout, for display.
   const tblW = kid(tblPr, "w:tblW");
   const tw = tblW?.getAttribute("w:w") ?? "";
@@ -623,7 +715,8 @@ function tableHtml(tbl: Element, ctxIn: RenderCtx): string {
   if (kid(tblPr, "w:tblLayout")?.getAttribute("w:type") === "fixed" && colPx.length) tStyle.push("table-layout:fixed");
   const indStyle = tStyle.length ? ` style="${tStyle.join(";")}"` : "";
   const tsAttr = ts?.pCss ? ` data-rdoc-tstyle="${escapeAttr(kid(tblPr, "w:tblStyle")!.getAttribute("w:val")!)}"` : "";
-  return `<table class="docx-table" contenteditable="false"${passthroughAttr(tbl)}${indStyle}${tsAttr}${propAttr("tblpr", tblPr)}${propAttr("tblgrid", tblGrid)}>${rows}</table>`;
+  const floatAttr = float ? ` data-rdoc-float="${float.side}"` : "";
+  return `<table class="docx-table" contenteditable="false"${floatAttr}${passthroughAttr(tbl)}${indStyle}${tsAttr}${propAttr("tblpr", tblPr)}${propAttr("tblgrid", tblGrid)}>${rows}</table>`;
 }
 
 // ---------------------------------------------------------------------------
@@ -852,29 +945,34 @@ function rPrHasUnmodeled(rPr: Element): boolean {
   return false;
 }
 const MODELED_PPR = new Set(["w:pStyle", "w:numPr", "w:pBdr", "w:shd", "w:tabs", "w:jc", "w:rPr", "w:sectPr", "w:pageBreakBefore"]);
-function pPrHasUnmodeled(pPr: Element): boolean {
+function pPrHasUnmodeled(pPr: Element, isList = false): boolean {
   for (const c of Array.from(pPr.children)) {
     const tag = c.tagName;
     // The paragraph mark's run properties: only its revision mark is modeled.
     if (tag === "w:rPr" && Array.from(c.children).some((k) => k.tagName !== "w:ins" && k.tagName !== "w:del")) return true;
     if (tag === "w:jc" && /^(left|start)$/.test(c.getAttribute("w:val") ?? "")) return true; // explicit left over a style's alignment
+    // Stops the editor cannot show (a style stop cleared, a stop at 0) ride in the stash.
+    if (tag === "w:tabs" && Array.from(c.children).some((t) => t.getAttribute("w:val") === "clear" || !(Number(t.getAttribute("w:pos")) > 0))) return true;
     if (MODELED_PPR.has(tag)) continue;
+    // Twips that whole px cannot carry ride in the stash too, so an untouched value saves exactly.
+    if ((tag === "w:ind" || tag === "w:spacing") && Array.from(c.attributes).some((a) => /^w:(left|start|right|end|firstLine|hanging|before|after)$/.test(a.name) && Number(a.value) % 15 !== 0)) return true;
+    if (tag === "w:bidi" && !/^(0|false|off)$/i.test(c.getAttribute("w:val") ?? "1")) continue; // shown as dir="rtl"
     if (tag === "w:spacing") {
-      const auto = (c.getAttribute("w:lineRule") ?? "auto") === "auto";
+      const ruled = Number(c.getAttribute("w:line")) > 0 && /^(auto|exact|atLeast)$/.test(c.getAttribute("w:lineRule") ?? "auto");
       for (const a of Array.from(c.attributes)) {
         if (a.name === "w:before" || a.name === "w:after") continue;
-        if ((a.name === "w:line" || a.name === "w:lineRule") && auto) continue;
-        return true; // exact/atLeast line rule, beforeLines, afterAutospacing, ...
+        if ((a.name === "w:line" || a.name === "w:lineRule") && ruled) continue;
+        return true; // beforeLines, afterAutospacing, a zero line, ...
       }
       continue;
     }
     if (tag === "w:ind") {
-      for (const a of Array.from(c.attributes)) if ((a.name !== "w:left" && a.name !== "w:start") || Number(a.value) <= 0) return true;
+      // Left, right, first-line and hanging indents are shown; a list's first line hangs on its own.
+      const shown = isList ? /^w:(left|start|right|end)$/ : /^w:(left|start|right|end|firstLine|hanging)$/;
+      for (const a of Array.from(c.attributes)) if (!shown.test(a.name) || Number(a.value) <= 0) return true;
       continue;
     }
-    // Stops the editor cannot show (a style stop cleared, a stop at 0) ride in the stash.
-    if (tag === "w:tabs" && Array.from(c.children).some((t) => t.getAttribute("w:val") === "clear" || !(Number(t.getAttribute("w:pos")) > 0))) return true;
-    return true; // keepNext, keepLines, widowControl, outlineLvl, bidi, contextualSpacing, ...
+    return true; // keepNext, keepLines, widowControl, outlineLvl, contextualSpacing, ...
   }
   return false;
 }
@@ -1225,13 +1323,23 @@ interface PInfo {
   level: number; // list nesting level (w:ilvl), 0 = top
   align?: string; // CSS text-align
   indentPx?: number; // w:ind left indent, in px
+  rightPx?: number; // w:ind right indent, in px
+  textIndentPx?: number; // w:ind first-line (positive) or hanging (negative) indent, in px
+  rtl?: boolean; // w:bidi: a right-to-left paragraph
+  hLevel?: number; // the heading level as read (1-9)
+  ownOutline?: boolean; // the paragraph sets its own w:outlineLvl
+  hStyle?: string; // a heading's own style id when it is not HeadingN ("" = none, by outline level)
   lineHeight?: number; // w:spacing line (auto rule), as a multiple
+  lineExactPx?: number; // w:spacing line with an exact / at-least rule, in px
+  lineAtLeast?: boolean; // that rule is at-least
   spaceBeforePx?: number; // w:spacing @w:before, in px
   spaceAfterPx?: number; // w:spacing @w:after, in px
   border?: string; // CSS border declaration block
   shading?: string; // CSS background-color from w:shd (paragraph shading)
   styleId?: string; // a named paragraph style (w:pStyle val) that is not a heading
   pageBreakBefore: boolean;
+  stylePbb?: boolean; // the paragraph's style starts a new page (display only)
+  pprChange?: string; // a tracked paragraph-property change (w:pPrChange): its author
   keepNext?: boolean; // w:keepNext: paginate with the next paragraph
   styleNum?: string; // "numId:level" when the numbering comes from the paragraph style
   dropCap?: string; // w:framePr/@w:dropCap: "drop" (in the text) or "margin"
@@ -1265,26 +1373,36 @@ function parseWTabs(pPr: Element | undefined): { pos: number; val: string; leade
 }
 function paragraphInfo(p: Element, numbering: Map<string, boolean>, numLevels?: Map<string, LvlFmt[]>): PInfo {
   const pPr = kid(p, "w:pPr"); // not a text box paragraph's inside a run
-  let heading = 0;
-  // Own children only: a w:pPrChange inside holds the old style and numbering.
+  // Own children only: a w:pPrChange inside holds the old style, numbering and properties.
   const rawStyle = kid(pPr, "w:pStyle")?.getAttribute("w:val") ?? "";
   const styleVal = rawStyle.replace(/\s+/g, "");
-  const hm = /^heading([1-9])$/i.exec(styleVal);
-  if (hm) heading = Number(hm[1]);
+  // A heading by its style (id, name or outline level along basedOn) or the paragraph's own outline level.
+  let heading = STYLE_HEADING.get(rawStyle) ?? Number(/^heading([1-9])$/i.exec(styleVal)?.[1] ?? 0);
+  const ownOutline = kid(pPr, "w:outlineLvl")?.getAttribute("w:val");
+  if (ownOutline != null) heading = Number(ownOutline) >= 0 && Number(ownOutline) <= 8 ? Number(ownOutline) + 1 : 0;
   const directNumPr = kid(pPr, "w:numPr");
   // Numbering from the paragraph style (not for headings, which stay headings).
   const styleNum = !directNumPr && !heading ? STYLE_NUM.get(rawStyle) : undefined;
   const numPr = directNumPr ?? (styleNum ? pPr : undefined);
   // A direct w:numPr with only a level keeps the style's list (it overrides the level alone).
-  const numId = directNumPr?.getElementsByTagName("w:numId")[0]?.getAttribute("w:val") ?? styleNum?.numId ?? (directNumPr && !heading ? STYLE_NUM.get(rawStyle)?.numId : undefined) ?? "";
-  const level = styleNum ? styleNum.level : Math.max(0, Math.min(8, Number(numPr?.getElementsByTagName("w:ilvl")[0]?.getAttribute("w:val")) || 0));
-  const jc = pPr?.getElementsByTagName("w:jc")[0]?.getAttribute("w:val") ?? "";
-  const ind = pPr?.getElementsByTagName("w:ind")[0];
+  const numId = kid(directNumPr, "w:numId")?.getAttribute("w:val") ?? styleNum?.numId ?? (directNumPr && !heading ? STYLE_NUM.get(rawStyle)?.numId : undefined) ?? "";
+  const level = styleNum ? styleNum.level : Math.max(0, Math.min(8, Number(kid(numPr === pPr ? undefined : numPr, "w:ilvl")?.getAttribute("w:val")) || 0));
+  const isList = !!numPr;
+  const rtl = onOff(kid(pPr, "w:bidi"));
+  const jc = kid(pPr, "w:jc")?.getAttribute("w:val") ?? "";
+  const ind = kid(pPr, "w:ind");
   const indentPx = twipToPx(ind?.getAttribute("w:left") ?? ind?.getAttribute("w:start"));
-  const sp = pPr?.getElementsByTagName("w:spacing")[0];
-  const line = sp?.getAttribute("w:line");
+  const rightPx = twipToPx(ind?.getAttribute("w:right") ?? ind?.getAttribute("w:end"));
+  // First-line (positive) or hanging (negative) indent; a list's marker hangs on its own.
+  const hang = twipToPx(ind?.getAttribute("w:hanging"));
+  const first = twipToPx(ind?.getAttribute("w:firstLine"));
+  const textIndentPx = isList ? undefined : hang ? -hang : first || undefined;
+  const sp = kid(pPr, "w:spacing");
+  const line = Number(sp?.getAttribute("w:line"));
   const rule = sp?.getAttribute("w:lineRule") ?? "auto";
-  const lineHeight = line && rule === "auto" ? Math.round((Number(line) / 240) * 100) / 100 : undefined;
+  const lineHeight = line > 0 && rule === "auto" ? Math.round((line / 240) * 100) / 100 : undefined;
+  // Exact / at-least spacing in twentieths of a point -> px.
+  const lineExactPx = line > 0 && (rule === "exact" || rule === "atLeast") ? Math.round((line / 15) * 100) / 100 : undefined;
   const spaceBeforePx = twipToPx(sp?.getAttribute("w:before"));
   const spaceAfterPx = twipToPx(sp?.getAttribute("w:after"));
   // Paragraph-mark revision lives in pPr > rPr > w:ins / w:del.
@@ -1308,22 +1426,32 @@ function paragraphInfo(p: Element, numbering: Map<string, boolean>, numLevels?: 
     dropCap: dc === "drop" || dc === "margin" ? dc : undefined,
     keepNext,
     styleNum: styleNum ? `${styleNum.numId}:${styleNum.level}` : undefined,
-    heading,
-    isList: !!numPr,
+    heading: isList ? 0 : heading,
+    hLevel: heading && !isList ? heading : undefined,
+    ownOutline: ownOutline != null || undefined,
+    hStyle: heading && !isList && rawStyle !== `Heading${heading}` ? rawStyle : undefined,
+    isList,
     ordered: numLevels?.get(numId)?.[level]?.ordered ?? numbering.get(numId) ?? false,
     listStyle: numLevels?.get(numId)?.[level]?.listStyle,
     listCls: numLevels?.get(numId)?.[level]?.cls,
     numId: numId || undefined,
     level,
-    align: JC_TO_ALIGN[jc],
+    align: rtl ? JC_TO_ALIGN_RTL[jc] : JC_TO_ALIGN[jc],
+    rtl: rtl || undefined,
     indentPx: indentPx && indentPx > 0 ? Math.round(indentPx) : undefined,
+    rightPx: rightPx && rightPx > 0 ? Math.round(rightPx) : undefined,
+    textIndentPx: textIndentPx ? Math.round(textIndentPx) : undefined,
     lineHeight,
+    lineExactPx,
+    lineAtLeast: lineExactPx && rule === "atLeast" ? true : undefined,
     spaceBeforePx: spaceBeforePx === undefined ? undefined : Math.round(spaceBeforePx),
     spaceAfterPx: spaceAfterPx === undefined ? undefined : Math.round(spaceAfterPx),
-    styleId: (!hm || numPr) && rawStyle ? rawStyle : undefined, // a numbered heading is a list item: keep its style
+    styleId: (!heading || numPr) && rawStyle ? rawStyle : undefined, // a numbered heading is a list item: keep its style
     border: paragraphBorderStyle(pPr),
     shading: paragraphShading(pPr),
-    pageBreakBefore: onFlag(pPr, "w:pageBreakBefore"),
+    pageBreakBefore: onOff(kid(pPr, "w:pageBreakBefore")),
+    pprChange: kid(pPr, "w:pPrChange")?.getAttribute("w:author") ?? (kid(pPr, "w:pPrChange") ? "" : undefined),
+    stylePbb: !kid(pPr, "w:pageBreakBefore") && STYLE_PBB.has(rawStyle) ? true : undefined,
     revPara: mark ? (mark.tagName === "w:del" ? "del" : "ins") : undefined,
     revAuthor: mark?.getAttribute("w:author") ?? undefined,
     revDate: mark?.getAttribute("w:date") ?? undefined,
@@ -1333,7 +1461,7 @@ function paragraphInfo(p: Element, numbering: Map<string, boolean>, numLevels?: 
     secHeaderRid: refRid(sectEl, "w:headerReference"),
     secFooterRid: refRid(sectEl, "w:footerReference"),
     tabStops: stops.length ? JSON.stringify(stops) : undefined,
-    pPrXml: pPr && pPrHasUnmodeled(pPr) ? serializePassthrough(pPr) : undefined,
+    pPrXml: pPr && pPrHasUnmodeled(pPr, isList) ? serializePassthrough(pPr) : undefined,
   };
 }
 // Compact JSON page geometry of a section, read from its w:sectPr, for per-section rendering.
@@ -1344,9 +1472,12 @@ function secGeomJson(sectPr: Element): string | undefined {
 }
 function blockStyleAttr(info: PInfo): string {
   const parts: string[] = [];
-  if (info.align && info.align !== "left") parts.push(`text-align:${info.align}`);
+  if (info.align && info.align !== (info.rtl ? "right" : "left")) parts.push(`text-align:${info.align}`);
   if (info.indentPx) parts.push(`margin-left:${info.indentPx}px`);
+  if (info.rightPx) parts.push(`margin-right:${info.rightPx}px`);
+  if (info.textIndentPx) parts.push(`text-indent:${info.textIndentPx}px`);
   if (info.lineHeight) parts.push(`line-height:${info.lineHeight}`);
+  else if (info.lineExactPx) parts.push(`line-height:${info.lineExactPx}px`);
   if (info.spaceBeforePx !== undefined) parts.push(`margin-top:${info.spaceBeforePx}px`);
   if (info.spaceAfterPx !== undefined) parts.push(`margin-bottom:${info.spaceAfterPx}px`);
   if (info.shading) parts.push(`background-color:${info.shading}`);
@@ -1358,7 +1489,11 @@ function blockStyleAttr(info: PInfo): string {
   const secGeomAttr = info.secGeom ? ` data-rdoc-secbreak="${escapeAttr(info.secGeom)}"` : "";
   const secHKey = info.secHeaderRid ? ` data-rdoc-secheaderkey="${escapeAttr(info.secHeaderRid)}"` : "";
   const secFKey = info.secFooterRid ? ` data-rdoc-secfooterkey="${escapeAttr(info.secFooterRid)}"` : "";
-  const tabAttr = (info.tabStops ? ` data-rdoc-tabstops="${escapeAttr(info.tabStops)}"` : "") + (info.keepNext ? " data-rdoc-keepnext" : "") + (info.dropCap ? ` data-rdoc-dropcap="${info.dropCap}"` : "") + (info.frame ? ` data-rdoc-frame="${info.frame.side}"` : "");
+  const lookAttr = (info.lineAtLeast ? ' data-rdoc-linerule="atLeast"' : "") + (info.rtl ? ' dir="rtl"' : "") +
+(info.hLevel && (info.hStyle !== undefined || info.ownOutline) ? ` data-docx-hlevel="${info.hLevel}"` : "") + (info.hStyle !== undefined ? ` data-docx-hstyle="${escapeAttr(info.hStyle)}"` : "") +
+    (info.hLevel && info.hLevel > 6 ? ` data-rdoc-level="${info.hLevel}"` : "") +
+    (info.pprChange !== undefined ? ` data-rev-ppr="${escapeAttr(info.pprChange)}"` : ""); // a change bar (display only)
+  const tabAttr = lookAttr + (info.tabStops ? ` data-rdoc-tabstops="${escapeAttr(info.tabStops)}"` : "") + (info.keepNext ? " data-rdoc-keepnext" : "") + (info.dropCap ? ` data-rdoc-dropcap="${info.dropCap}"` : "") + (info.frame ? ` data-rdoc-frame="${info.frame.side}"` : "");
   // Unmodeled paragraph properties + the list's original numbering id, for merge-back on save.
   const pprAttr = info.pPrXml ? ` data-docx-ppr="${escapeAttr(info.pPrXml)}"` : "";
   const numAttr = (info.isList && info.numId ? ` data-docx-numid="${escapeAttr(info.numId)}"` : "") + (info.styleNum ? ` data-docx-stylenum="${info.styleNum}"` : "");
@@ -1545,8 +1680,9 @@ function renderBlocks(container: Element, ctx: RenderCtx): string {
     }
     flushList();
     if (info.pageBreakBefore) html += pageBreakHtml("manual").replace("<span ", "<span data-rdoc-pbb ");
+    else if (info.stylePbb && html && !ctx.tblDepth) html += pageBreakHtml("auto"); // the style's break, shown only
     if (info.heading) {
-      const lvl = Math.min(6, info.heading);
+      const lvl = Math.min(6, info.heading); // levels 7-9 are h6 with data-rdoc-level
       html += `<h${lvl}${sdtAttr}${pbbAttr}${blockStyleAttr(info)}>${inner || "<br>"}</h${lvl}>`;
     } else {
       // A paragraph carrying a caption sequence field is a figure/table/equation caption (type from the seq id).
@@ -1886,6 +2022,8 @@ function partKey(target: string | undefined, files: Record<string, Uint8Array>):
 
 /** A CSS-safe attribute selector value: backslash-escape quotes and backslashes. */
 const cssAttrValue = (v: string): string => v.replace(/[\\"]/g, "\\$&");
+// At-least line spacing: the block's line height is a floor, a taller run's own line wins.
+const atLeastCss = (sel: string): string => `${sel} *{line-height:normal}\n`;
 
 /** Read named paragraph and character styles from styles.xml into picker lists plus the CSS
     that gives each its appearance (keyed on data-rdoc-style / data-rdoc-cstyle), resolving the
@@ -1926,22 +2064,40 @@ function readStyles(stylesXml: Uint8Array | undefined): {
     const out: Record<string, string> = !own && based ? cssFor(byId, based, withPara, seen, false) : {};
     const rPr = Array.from(st.children).find((c) => c.tagName === "w:rPr");
     if (withPara) {
-      const pPr = Array.from(st.children).find((c) => c.tagName === "w:pPr");
-      const jc = wv(pPr?.getElementsByTagName("w:jc")[0] ?? undefined, "val");
+      const pPr = kid(st, "w:pPr");
+      const jc = wv(kid(pPr, "w:jc"), "val");
       if (jc && JC_TO_ALIGN[jc]) out["text-align"] = JC_TO_ALIGN[jc];
-      const ind = pPr?.getElementsByTagName("w:ind")[0];
-      const left = twipToPx(wv(ind ?? undefined, "left") ?? wv(ind ?? undefined, "start"));
+      const bidi = kid(pPr, "w:bidi");
+      if (bidi) { if (onOff(bidi)) out["direction"] = "rtl"; else delete out["direction"]; }
+      const ind = kid(pPr, "w:ind");
+      const left = twipToPx(wv(ind, "left") ?? wv(ind, "start"));
       if (left && left > 0) out["margin-left"] = `${Math.round(left)}px`;
-      const sp = pPr?.getElementsByTagName("w:spacing")[0];
-      const before = twipToPx(wv(sp ?? undefined, "before"));
-      const after = twipToPx(wv(sp ?? undefined, "after"));
-      const line = wv(sp ?? undefined, "line");
+      const right = twipToPx(wv(ind, "right") ?? wv(ind, "end"));
+      if (right !== undefined) { if (right > 0) out["margin-right"] = `${Math.round(right)}px`; else delete out["margin-right"]; }
+      // First-line / hanging indent (hanging wins); a zero one clears the base style's.
+      const hang = twipToPx(wv(ind, "hanging")), first = twipToPx(wv(ind, "firstLine"));
+      if (hang !== undefined || first !== undefined) {
+        const ti = hang ? -hang : first ?? 0;
+        if (ti) out["text-indent"] = `${Math.round(ti)}px`; else delete out["text-indent"];
+      }
+      const sp = kid(pPr, "w:spacing");
+      const before = twipToPx(wv(sp, "before"));
+      const after = twipToPx(wv(sp, "after"));
+      const line = Number(wv(sp, "line"));
+      const rule = wv(sp, "lineRule") ?? "auto";
       if (before !== undefined) out["margin-top"] = `${Math.round(before)}px`;
       if (after !== undefined) out["margin-bottom"] = `${Math.round(after)}px`;
-      if (line && (wv(sp ?? undefined, "lineRule") ?? "auto") === "auto") out["line-height"] = String(Math.round((Number(line) / 240) * 100) / 100);
-      const pShd = pPr?.getElementsByTagName("w:shd")[0]?.getAttribute("w:fill");
+      if (line > 0) {
+        delete out["--rdoc-linerule"];
+        if (rule === "auto") out["line-height"] = String(Math.round((line / 240) * 100) / 100);
+        else if (rule === "exact" || rule === "atLeast") {
+          out["line-height"] = `${Math.round((line / 15) * 100) / 100}px`;
+          if (rule === "atLeast") out["--rdoc-linerule"] = "atLeast";
+        }
+      }
+      const pShd = kid(pPr, "w:shd")?.getAttribute("w:fill");
       if (pShd && pShd !== "auto" && /^[0-9a-f]{6}$/i.test(pShd)) out["background-color"] = `#${pShd}`;
-      const pBdr = pPr?.getElementsByTagName("w:pBdr")[0];
+      const pBdr = kid(pPr, "w:pBdr");
       if (pBdr) {
         let any = false;
         for (const side of ["top", "right", "bottom", "left"] as const) {
@@ -1985,6 +2141,7 @@ function readStyles(stylesXml: Uint8Array | undefined): {
       const decls = cssFor(byId, id, kind === "paragraph", new Set()); // resolved, for the rendered appearance
       const body = Object.entries(decls).map(([k, v]) => `${k}:${v}`).join(";");
       if (body) css += `.docxedit-doc [${attr}="${cssAttrValue(id)}"]{${body}}\n`;
+      if (decls["--rdoc-linerule"]) css += atLeastCss(`.docxedit-doc [${attr}="${cssAttrValue(id)}"]:not([style*="line-height"])`);
     }
     list.sort((a, b) => a.name.localeCompare(b.name));
     return list;
@@ -1998,24 +2155,34 @@ function readStyles(stylesXml: Uint8Array | undefined): {
       const sp = pPrDef.getElementsByTagName("w:spacing")[0];
       const before = twipToPx(wv(sp, "before"));
       const after = twipToPx(wv(sp, "after"));
-      const line = wv(sp, "line");
+      const line = Number(wv(sp, "line"));
+      const rule = wv(sp, "lineRule") ?? "auto";
       if (before !== undefined) base["margin-top"] = `${Math.round(before)}px`;
       if (after !== undefined) base["margin-bottom"] = `${Math.round(after)}px`;
-      if (line && (wv(sp, "lineRule") ?? "auto") === "auto") base["line-height"] = String(Math.round((Number(line) / 240) * 100) / 100);
+      if (line > 0 && rule === "auto") base["line-height"] = String(Math.round((line / 240) * 100) / 100);
+      else if (line > 0 && (rule === "exact" || rule === "atLeast")) { base["line-height"] = `${Math.round((line / 15) * 100) / 100}px`; if (rule === "atLeast") base["--rdoc-linerule"] = "atLeast"; }
     }
     const defId = [...paraById].find(([, st]) => /^(1|true)$/.test(wv(st, "default") ?? ""))?.[0];
     const normal = defId ? cssFor(paraById, defId, true, new Set()) : {};
-    for (const k of ["margin-top", "margin-bottom", "line-height", "text-align", "color"]) if (normal[k]) base[k] = normal[k]!;
+    if (normal["line-height"]) delete base["--rdoc-linerule"];
+    for (const k of ["margin-top", "margin-bottom", "line-height", "--rdoc-linerule", "text-align", "color", "text-indent", "margin-right", "direction"]) if (normal[k]) base[k] = normal[k]!;
     const body = Object.entries(base).map(([k, v]) => `${k}:${v}`).join(";");
     if (body) css += `.docxedit-doc p{${body}}\n`;
+    if (base["--rdoc-linerule"]) css += atLeastCss('.docxedit-doc p:not([style*="line-height"])');
   }
   const paragraphStyles = collect(paraById, "paragraph", "data-rdoc-style", (id) => /^heading[1-9]$/i.test(id.replace(/\s+/g, "")));
   // Headings render as <h1>..<h6>, not data-rdoc-style: give them their style's look too.
-  for (const id of paraById.keys()) {
-    const hm = /^heading([1-6])$/i.exec(id.replace(/\s+/g, ""));
-    if (!hm) continue;
-    const body = Object.entries(cssFor(paraById, id, true, new Set())).map(([k, v]) => `${k}:${v}`).join(";");
-    if (body) css += `.docxedit-doc h${hm[1]}{${body}}\n`;
+  // HeadingN keys on the tag (h6 + data-rdoc-level for 7-9); a localised or outline-level heading
+  // style on the tag plus its id.
+  for (const [id, lvl] of STYLE_HEADING) {
+    if (!paraById.has(id)) continue;
+    const decls = cssFor(paraById, id, true, new Set());
+    const body = Object.entries(decls).map(([k, v]) => `${k}:${v}`).join(";");
+    if (!body) continue;
+    const h = `h${Math.min(6, lvl)}`;
+    const sel = id === `Heading${lvl}` || id.replace(/\s+/g, "").toLowerCase() === `heading${lvl}` ? (lvl > 6 ? `.docxedit-doc h6[data-rdoc-level="${lvl}"]` : `.docxedit-doc ${h}`) : `.docxedit-doc ${h}[data-docx-hstyle="${cssAttrValue(id)}"]`;
+    css += `${sel}{${body}}\n`;
+    if (decls["--rdoc-linerule"]) css += atLeastCss(`${sel}:not([style*="line-height"])`);
   }
   const characterStyles = collect(charById, "character", "data-rdoc-cstyle", () => false);
   // The footnote/endnote body style's inheritable text props, applied to the note area so notes
@@ -2047,6 +2214,8 @@ export function docxToParts(bytes: Uint8Array, preunzipped?: Record<string, Uint
   THEME_COLORS = readThemeColors(files);
   TBL_STYLES = readTableStyles(files["word/styles.xml"]);
   STYLE_NUM = readStyleNumbering(files["word/styles.xml"]);
+  STYLE_PBB = new Set();
+  STYLE_HEADING = readStyleHeadings(files["word/styles.xml"], STYLE_PBB);
   const docXml = files["word/document.xml"];
   if (!docXml) return empty;
   const cut = cutDeepTables(strFromU8(docXml), MAX_TABLE_DEPTH);

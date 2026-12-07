@@ -34,6 +34,26 @@ interface DocxCtx {
   orderedBaseUsed?: boolean; // the base ordered numId has been claimed by the first plain list
   files: Record<string, Uint8Array>; // the archive, so new media/content-types can be added
   sectionBandHtml?: Map<string, string>; // section header/footer key -> HTML, for minting new parts
+  headingIds?: Map<number, string>; // heading level -> the package's style id for it (lazy)
+}
+
+/** The style id for heading level n: HeadingN, else the style named "heading n" (a localised
+    Word file's Berschrift1, Titre1, ...), else HeadingN anyway. */
+function headingStyleId(ctx: DocxCtx, n: number): string {
+  if (!ctx.headingIds) {
+    ctx.headingIds = new Map();
+    const xml = ctx.files["word/styles.xml"];
+    const doc = xml ? new DOMParser().parseFromString(strFromU8(xml), "application/xml") : null;
+    const ids = new Set<string>();
+    for (const st of Array.from(doc?.getElementsByTagName("w:style") ?? [])) {
+      const id = st.getAttribute("w:styleId") ?? "";
+      ids.add(id);
+      const m = /^heading\s*([1-9])$/i.exec(Array.from(st.children).find((c) => c.tagName === "w:name")?.getAttribute("w:val") ?? "");
+      if (m && id && !ctx.headingIds.has(Number(m[1]))) ctx.headingIds.set(Number(m[1]), id);
+    }
+    for (let l = 1; l <= 9; l++) if (ids.has(`Heading${l}`)) ctx.headingIds.set(l, `Heading${l}`);
+  }
+  return ctx.headingIds.get(n) ?? `Heading${n}`;
 }
 
 function addHyperlinkRel(ctx: DocxCtx, target: string): string | null {
@@ -1173,9 +1193,16 @@ function wTabsEl(doc: Document, tabStops: string | null): Element | null {
 }
 function makeParagraph(ctx: DocxCtx, src: HTMLElement, opts: { heading?: number; listLevel?: number; listNumId?: string }): Element {
   const p = ctx.doc.createElementNS(W, "w:p");
-  const jc = JC_BY_ALIGN[src.style.textAlign || ""];
+  const rtl = (src.getAttribute("dir") || "").toLowerCase() === "rtl";
+  // In a right-to-left paragraph Word's left / right mean start / end.
+  const jc = rtl ? ({ left: "right", right: "left" } as Record<string, string>)[src.style.textAlign] ?? JC_BY_ALIGN[src.style.textAlign || ""] : JC_BY_ALIGN[src.style.textAlign || ""];
   const indentPx = parseFloat(src.style.marginLeft) || 0;
-  const lineHeight = parseFloat(src.style.lineHeight) || 0; // unitless multiple
+  const rightPx = parseFloat(src.style.marginRight) || 0;
+  const textIndentPx = /px$/.test(src.style.textIndent) ? parseFloat(src.style.textIndent) || 0 : 0;
+  const lh = src.style.lineHeight.trim();
+  const lineHeight = /^[\d.]+$/.test(lh) ? parseFloat(lh) || 0 : 0; // unitless multiple
+  const lineExactPx = /^[\d.]+px$/.test(lh) ? parseFloat(lh) || 0 : 0; // exact, or at least with data-rdoc-linerule
+  const atLeast = src.getAttribute("data-rdoc-linerule") === "atLeast";
   // Space before/after: only when set inline (margin-top/bottom present), so 0 round-trips too.
   const hasBefore = src.style.marginTop !== "";
   const hasAfter = src.style.marginBottom !== "";
@@ -1194,11 +1221,15 @@ function makeParagraph(ctx: DocxCtx, src: HTMLElement, opts: { heading?: number;
   const borders = blockBorders(src); // paragraph borders -> w:pBdr
   const pprStash = src.getAttribute("data-docx-ppr"); // unmodeled original pPr content to merge back
   const pbb = keepsPageBreakBefore(src);
-  if (pbb || opts.heading || namedStyle || opts.listNumId || jc || revPara || sectXml || regenSect || tabStops || shadeHex || borders.length || indentPx > 0 || lineHeight > 0 || hasBefore || hasAfter || pprStash) {
+  // A heading still at its level as read keeps its own style (a localised one, or none when its
+  // outline level made it a heading); otherwise HeadingN.
+  const hKept = !!opts.heading && src.getAttribute("data-docx-hlevel") === String(opts.heading) && src.hasAttribute("data-docx-hstyle");
+  const headingStyle = opts.heading ? (hKept ? src.getAttribute("data-docx-hstyle") || "" : headingStyleId(ctx, opts.heading)) : "";
+  if (pbb || opts.heading || namedStyle || opts.listNumId || jc || revPara || sectXml || regenSect || tabStops || shadeHex || borders.length || indentPx > 0 || rightPx > 0 || textIndentPx || rtl || lineHeight > 0 || lineExactPx > 0 || hasBefore || hasAfter || pprStash) {
     const pPr = ctx.doc.createElementNS(W, "w:pPr");
-    if (opts.heading || namedStyle) {
+    if (headingStyle || namedStyle) {
       const st = ctx.doc.createElementNS(W, "w:pStyle");
-      st.setAttributeNS(W, "w:val", opts.heading ? `Heading${opts.heading}` : namedStyle!);
+      st.setAttributeNS(W, "w:val", headingStyle || namedStyle!);
       pPr.appendChild(st);
     }
     // An item numbered by its paragraph style, still at the style's list and level: the style
@@ -1235,20 +1266,27 @@ function makeParagraph(ctx: DocxCtx, src: HTMLElement, opts: { heading?: number;
     }
     const tabsEl = wTabsEl(ctx.doc, tabStops);
     if (tabsEl) pPr.appendChild(tabsEl);
+    if (rtl) pPr.appendChild(ctx.doc.createElementNS(W, "w:bidi"));
     // schema order: w:spacing and w:ind come before w:jc; line + before/after share one element
-    if (lineHeight > 0 || hasBefore || hasAfter) {
+    if (lineHeight > 0 || lineExactPx > 0 || hasBefore || hasAfter) {
       const sp = ctx.doc.createElementNS(W, "w:spacing");
       if (hasBefore) sp.setAttributeNS(W, "w:before", String(Math.round(beforePx * 15)));
       if (hasAfter) sp.setAttributeNS(W, "w:after", String(Math.round(afterPx * 15)));
       if (lineHeight > 0) {
         sp.setAttributeNS(W, "w:line", String(Math.round(lineHeight * 240)));
         sp.setAttributeNS(W, "w:lineRule", "auto");
+      } else if (lineExactPx > 0) {
+        sp.setAttributeNS(W, "w:line", String(Math.round(lineExactPx * 15)));
+        sp.setAttributeNS(W, "w:lineRule", atLeast ? "atLeast" : "exact");
       }
       pPr.appendChild(sp);
     }
-    if (indentPx > 0) {
+    if (indentPx > 0 || rightPx > 0 || textIndentPx) {
       const ind = ctx.doc.createElementNS(W, "w:ind");
-      ind.setAttributeNS(W, "w:left", String(Math.round(indentPx * 15)));
+      if (indentPx > 0) ind.setAttributeNS(W, "w:left", String(Math.round(indentPx * 15)));
+      if (rightPx > 0) ind.setAttributeNS(W, "w:right", String(Math.round(rightPx * 15)));
+      if (textIndentPx > 0) ind.setAttributeNS(W, "w:firstLine", String(Math.round(textIndentPx * 15)));
+      else if (textIndentPx < 0) ind.setAttributeNS(W, "w:hanging", String(Math.round(-textIndentPx * 15)));
       pPr.appendChild(ind);
     }
     if (jc) {
@@ -1276,7 +1314,7 @@ function makeParagraph(ctx: DocxCtx, src: HTMLElement, opts: { heading?: number;
       const sect = importPassthrough(ctx, sectXml);
       if (sect) pPr.appendChild(sect);
     }
-    if (pprStash) mergePPr(ctx, pPr, pprStash);
+    if (pprStash) mergePPr(ctx, pPr, pprStash, { list: !!opts.listNumId, outline: !src.hasAttribute("data-docx-hlevel") || src.getAttribute("data-docx-hlevel") === String(opts.heading ?? 0) });
     if (pbb) insertInOrder(pPr, ctx.doc.createElementNS(W, "w:pageBreakBefore"), PPR_ORDER);
     p.appendChild(pPr);
   }
@@ -1310,7 +1348,7 @@ const MODELED_PPR_W = new Set(["w:pStyle", "w:numPr", "w:pBdr", "w:shd", "w:tabs
     schema position. For w:spacing/w:ind only the unmodeled attributes are carried over
     (exact/atLeast line rules, first-line and hanging indents, ...); the DOM wins on the
     modeled ones so removals stick. */
-function mergePPr(ctx: DocxCtx, pPr: Element, stashXml: string): void {
+function mergePPr(ctx: DocxCtx, pPr: Element, stashXml: string, keep: { list?: boolean; outline?: boolean } = {}): void {
   const base = importPassthrough(ctx, stashXml);
   if (!base || base.tagName !== "w:pPr") return;
   for (const c of Array.from(base.children)) {
@@ -1337,23 +1375,26 @@ function mergePPr(ctx: DocxCtx, pPr: Element, stashXml: string): void {
       continue;
     }
     if (MODELED_PPR_W.has(tag)) continue;
+    // Direction is the DOM's dir attribute; only an explicit "off" over a style's is kept.
+    if (tag === "w:bidi" && !/^(0|false|off)$/i.test(c.getAttribute("w:val") ?? "1")) continue;
+    // A heading's outline level goes when the block is no longer that heading.
+    if (tag === "w:outlineLvl" && keep.outline === false) continue;
     if (tag === "w:spacing" || tag === "w:ind") {
       const built = Array.from(pPr.children).find((x) => x.tagName === tag);
       // A modeled value the DOM still shows as read keeps its exact twips (px rounding drift);
       // a zero or negative indent the DOM cannot show is kept while the DOM sets none.
-      for (const a of tag === "w:spacing" ? ["w:before", "w:after"] : ["w:left", "w:start"]) {
+      const modeled = tag === "w:spacing" ? ["w:before", "w:after", "w:line"] : ["w:left", "w:start", "w:right", "w:end", ...(keep.list ? [] : ["w:firstLine", "w:hanging"])];
+      for (const a of modeled) {
         const orig = c.getAttribute(a);
         if (orig === null) continue;
-        const name = a === "w:start" ? "w:left" : a;
+        if (a === "w:line" && !(Number(orig) > 0)) continue; // a zero line the DOM cannot show
+        const name = a === "w:start" ? "w:left" : a === "w:end" ? "w:right" : a;
         const now = built?.getAttribute(name);
-        if (now != null && now === String(Math.round(Math.round(Number(orig) / 15) * 15))) built!.setAttributeNS(W, name, orig);
-        else if (now == null && tag === "w:ind" && Number(orig) <= 0 && !built?.getAttribute("w:left")) continue; // keep it
+        if (now != null && Math.abs(Number(now) - Number(orig)) <= 7) built!.setAttributeNS(W, name, orig);
+        else if (now == null && tag === "w:ind" && Number(orig) <= 0 && !built?.getAttribute(name) && !(name === "w:firstLine" && built?.getAttribute("w:hanging")) && !(name === "w:hanging" && built?.getAttribute("w:firstLine"))) continue; // keep it
         c.removeAttribute(a);
       }
-      if (tag === "w:spacing" && (c.getAttribute("w:lineRule") ?? "auto") === "auto") {
-        c.removeAttribute("w:line");
-        c.removeAttribute("w:lineRule");
-      }
+      if (tag === "w:spacing" && !c.hasAttribute("w:line")) c.removeAttribute("w:lineRule");
       if (!c.attributes.length) continue;
       let target = Array.from(pPr.children).find((x) => x.tagName === tag);
       if (!target) {
@@ -1484,7 +1525,8 @@ function buildNewTable(ctx: DocxCtx, tableEl: HTMLElement): Element {
   tbl.appendChild(tblPr);
 
   // Table indent (dragging the table's outer-left edge) -> w:tblInd.
-  const indentPx = parseFloat((tableEl as HTMLElement).style.marginLeft) || 0;
+  // A floating table's margins are its distance from the text, not an indent.
+  const indentPx = tableEl.hasAttribute("data-rdoc-float") ? 0 : parseFloat((tableEl as HTMLElement).style.marginLeft) || 0;
   const oldInd = tblPr.getElementsByTagName("w:tblInd")[0];
   if (oldInd) oldInd.parentNode?.removeChild(oldInd);
   if (indentPx > 0) {
@@ -1608,7 +1650,9 @@ function buildNewTable(ctx: DocxCtx, tableEl: HTMLElement): Element {
     // The row's own properties are kept; its height and header flag come from the DOM.
     const trPr = importEl(tr.getAttribute("data-docx-trpr"), "w:trPr") ?? ctx.doc.createElementNS(W, "w:trPr");
     const rh = parseFloat((tr as HTMLElement).style.height);
-    if (rh > 0) {
+    const oldH = Array.from(trPr.children).find((c) => c.tagName === "w:trHeight");
+    // A height still as read keeps its twips and rule (exact stays exact).
+    if (rh > 0 && !(oldH && Math.abs(Number(oldH.getAttribute("w:val")) / 15 - rh) < 1)) {
       for (const o of Array.from(trPr.getElementsByTagName("w:trHeight"))) o.parentNode?.removeChild(o);
       const th = ctx.doc.createElementNS(W, "w:trHeight");
       th.setAttributeNS(W, "w:val", String(Math.round(rh * 15))); // px -> twips
@@ -1786,7 +1830,9 @@ function appendBlockInner(ctx: DocxCtx, body: Element, node: Node): void {
     return;
   }
   const hm = /^h([1-6])$/.exec(tag);
-  body.appendChild(makeParagraph(ctx, el, hm ? { heading: Number(hm[1]) } : {}));
+  // h6 stands for levels 6-9 (data-rdoc-level), the levels Word has.
+  const deep = hm?.[1] === "6" ? Number(el.getAttribute("data-rdoc-level")) : 0;
+  body.appendChild(makeParagraph(ctx, el, hm ? { heading: deep >= 6 && deep <= 9 ? deep : Number(hm[1]) } : {}));
 }
 
 /** Emit a table of contents as a complex TOC field: the begin/instr/separate lead the first
