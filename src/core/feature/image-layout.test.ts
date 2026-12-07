@@ -51,4 +51,16 @@ describe("the chart button", () => {
     expect(btn().hidden).toBe(true);
     layout.teardown();
   });
+  it("shows on a docx chart (a span around its picture) and opens the span", () => {
+    document.body.innerHTML = `<div id="wrap"><div id="scroll"><div id="doc"><p><span id="s" class="docx-chart" contenteditable="false"><img id="c"></span></p></div></div></div>`;
+    const opened: HTMLElement[] = [];
+    const layout = setupImageLayout({ wrap: document.getElementById("wrap")!, doc: document.getElementById("doc")!, scroll: document.getElementById("scroll")!, mark: () => {}, getZoom: () => 1, reposition: () => {}, editChart: (el) => opened.push(el), replace: () => {}, resetSize: () => {} });
+    const btn = (title: string) => Array.from(document.querySelectorAll<HTMLButtonElement>(".docxedit-imgbar-btn")).find((b) => b.title === title)!;
+    layout.onSelect(document.getElementById("c") as HTMLImageElement);
+    expect(btn("Edit chart").hidden).toBe(false);
+    expect(btn("Replace picture").hidden).toBe(true);
+    btn("Edit chart").click();
+    expect(opened.map((e) => e.id)).toEqual(["s"]);
+    layout.teardown();
+  });
 });

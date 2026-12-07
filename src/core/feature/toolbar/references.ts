@@ -7,6 +7,7 @@ import { t } from "../../i18n";
 import { makeDialogAccessible } from "../dialog-a11y";
 import { askText, caretRect } from "../popover";
 import { applyCaption, topBlock, captionText, captionAfter, type CaptionKind } from "../caption";
+import { linkOf, setupLinkBar } from "../link-bar";
 
 export interface ReferencesDeps {
   doc: HTMLElement; // the editable body
@@ -338,9 +339,52 @@ export function setupReferences(deps: ReferencesDeps) {
       linkTargetSel.appendChild(og);
     }
   };
-  const syncLinkMode = () => { linkUrlRow.hidden = !mWeb.input.checked; linkTargetRow.hidden = mWeb.input.checked; };
+  // A bookmark picked in the list can be gone to, renamed or deleted from here.
+  const bmRow = document.createElement("div");
+  bmRow.className = "docxedit-dialog-row rdoc-link-bm";
+  const bmBtn = (label: string, fn: (b: HTMLElement) => void | Promise<void>) => {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "docxedit-menu-item";
+    b.textContent = label;
+    b.addEventListener("click", () => { const tg = linkTargets[Number(linkTargetSel.value)]; if (tg?.el.classList.contains("docx-bookmark")) void fn(tg.el); });
+    return b;
+  };
+  const bmEnd = (b: HTMLElement) => {
+    const id = b.getAttribute("data-rdoc-bm-id");
+    return id ? Array.from(doc.querySelectorAll<HTMLElement>(".docx-bookmark-end")).find((e) => e.getAttribute("data-rdoc-bm-id") === id) ?? null : null;
+  };
+  const bmGo = bmBtn(t("bookmarkGoTo"), (b) => { closeLink(); goTo(b.getAttribute("data-rdoc-bm") || ""); });
+  const bmRename = bmBtn(t("bookmarkRename"), async (b) => {
+    const was = b.getAttribute("data-rdoc-bm") || "";
+    const name = ((await askText(wrap, { label: t("bookmarkPrompt"), value: was, okLabel: t("apply"), cancelLabel: t("cancel"), anchor: bmRename.getBoundingClientRect() })) || "").trim();
+    if (!name || name === was || !b.isConnected) return;
+    b.setAttribute("data-rdoc-bm", name);
+    bmEnd(b)?.setAttribute("data-rdoc-bm-end", name);
+    // What pointed at the old name follows it.
+    for (const a of Array.from(doc.querySelectorAll<HTMLElement>("a[href]"))) if (a.getAttribute("href") === "#" + was) a.setAttribute("href", "#" + name);
+    for (const x of Array.from(doc.querySelectorAll<HTMLElement>("[data-rdoc-xref]"))) if (x.getAttribute("data-rdoc-xref") === was) x.setAttribute("data-rdoc-xref", name);
+    mark();
+    const at = linkTargetSel.value;
+    fillLinkTargets();
+    linkTargetSel.value = at;
+  });
+  const bmDelete = bmBtn(t("bookmarkDelete"), (b) => {
+    bmEnd(b)?.remove();
+    b.remove();
+    mark();
+    fillLinkTargets();
+    syncLinkMode();
+  });
+  bmRow.append(bmGo, bmRename, bmDelete);
+  const syncLinkMode = () => {
+    linkUrlRow.hidden = !mWeb.input.checked;
+    linkTargetRow.hidden = mWeb.input.checked;
+    bmRow.hidden = mWeb.input.checked || !linkTargets[Number(linkTargetSel.value)]?.el.classList.contains("docx-bookmark");
+  };
   mWeb.input.addEventListener("change", syncLinkMode);
   mDoc.input.addEventListener("change", syncLinkMode);
+  linkTargetSel.addEventListener("change", syncLinkMode);
   const linkActions = document.createElement("div");
   linkActions.className = "docxedit-dialog-row docxedit-dialog-actions";
   const linkCancel = document.createElement("button");
@@ -348,21 +392,30 @@ export function setupReferences(deps: ReferencesDeps) {
   const linkApply = document.createElement("button");
   linkApply.type = "button"; linkApply.className = "docxedit-menu-item docxedit-dialog-primary"; linkApply.textContent = t("insert");
   linkActions.append(linkCancel, linkApply);
-  linkPanel.append(linkTitle, linkModeRow, linkUrlRow, linkTargetRow, linkActions);
+  linkPanel.append(linkTitle, linkModeRow, linkUrlRow, linkTargetRow, bmRow, linkActions);
   linkOverlay.appendChild(linkPanel);
   wrap.appendChild(linkOverlay);
   makeDialogAccessible(linkOverlay);
+  // The link the dialog edits (the caret was in it), or null to make a new one.
+  let editingLink: HTMLAnchorElement | null = null;
   const closeLink = () => { linkOverlay.hidden = true; };
-  const openLinkDialog = () => {
+  const openLinkDialog = (target?: HTMLAnchorElement) => {
     captureSel();
-    // Prefill the web field from an existing link on the selection.
-    const a = getActiveEl()?.closest?.("a[href]") as HTMLAnchorElement | null;
-    const existing = a?.getAttribute("href") ?? "";
+    const a = target ?? linkOf(window.getSelection()?.anchorNode ?? null);
+    editingLink = a && doc.contains(a) ? a : null;
+    const existing = editingLink?.getAttribute("href") ?? "";
     const inDoc = existing.startsWith("#");
+    linkTitle.textContent = t(editingLink ? "linkEdit" : "link");
+    linkApply.textContent = t(editingLink ? "apply" : "insert");
     mWeb.input.checked = !inDoc;
     mDoc.input.checked = inDoc;
     linkUrlInput.value = inDoc ? "" : existing;
     fillLinkTargets();
+    if (inDoc) {
+      const name = decodeURIComponent(existing.slice(1));
+      const i = linkTargets.findIndex((x) => x.el.getAttribute("data-rdoc-bm") === name || x.el.querySelector(`:scope > .docx-bookmark[data-rdoc-bm="${CSS.escape(name)}"]`));
+      if (i >= 0) linkTargetSel.value = String(i);
+    }
     syncLinkMode();
     linkOverlay.hidden = false;
     (mWeb.input.checked ? linkUrlInput : linkTargetSel).focus();
@@ -370,19 +423,31 @@ export function setupReferences(deps: ReferencesDeps) {
   linkOverlay.addEventListener("mousedown", (e) => { if (e.target === linkOverlay) closeLink(); });
   linkOverlay.addEventListener("keydown", (e) => { if (e.key === "Escape") { e.preventDefault(); closeLink(); } });
   linkCancel.addEventListener("click", closeLink);
+  const tagInternalLinks = () => doc.querySelectorAll<HTMLElement>('a[href^="#"]:not([title])').forEach((a) => a.setAttribute("title", t("linkFollow")));
   linkApply.addEventListener("click", () => {
     closeLink();
     restoreSel();
+    const target = mWeb.input.checked ? null : linkTargets[Number(linkTargetSel.value)];
+    const name = target ? (target.el.hasAttribute("data-rdoc-bm") ? target.el.getAttribute("data-rdoc-bm") || "" : blockBmName(target.el)) : "";
+    // Editing a link in place: its text stays, only where it goes changes (or the link goes).
+    const ed = editingLink?.isConnected ? editingLink : null;
+    if (ed) {
+      const url = mWeb.input.checked ? linkUrlInput.value.trim() : name ? "#" + name : "";
+      if (!url) { if (mWeb.input.checked) ed.replaceWith(...Array.from(ed.childNodes)); else return; }
+      else {
+        ed.setAttribute("href", url);
+        if (url.startsWith("#")) { if (!ed.title) ed.title = t("linkFollow"); }
+        else if (ed.title === t("linkFollow")) ed.removeAttribute("title");
+      }
+      mark();
+      return;
+    }
     if (mWeb.input.checked) {
       const url = linkUrlInput.value.trim();
       if (url) exec("createLink", url); else exec("unlink");
       return;
     }
-    const target = linkTargets[Number(linkTargetSel.value)];
-    if (!target) return;
-    const name = target.el.hasAttribute("data-rdoc-bm") ? target.el.getAttribute("data-rdoc-bm") || "" : blockBmName(target.el);
-    if (!name) return;
-    const tagInternalLinks = () => doc.querySelectorAll<HTMLElement>('a[href^="#"]:not([title])').forEach((a) => a.setAttribute("title", t("linkFollow")));
+    if (!target || !name) return;
     const sel = window.getSelection();
     if (sel && !sel.isCollapsed) { exec("createLink", "#" + name); tagInternalLinks(); return; }
     // Nothing selected: drop in the target's label as the link text.
@@ -396,5 +461,21 @@ export function setupReferences(deps: ReferencesDeps) {
     }
   });
 
-  return { insertBookmark, openCaptionDialog, openXrefDialog, openLinkDialog };
+  /** Scroll to a bookmark or heading of the body by name, the caret just after its marker. */
+  const goTo = (name: string) => {
+    const tgt = Array.from(doc.querySelectorAll<HTMLElement>("[data-rdoc-bm]")).find((el) => el.getAttribute("data-rdoc-bm") === name)
+      ?? Array.from(doc.querySelectorAll<HTMLElement>("[id]")).find((el) => el.id === name);
+    if (!tgt) return;
+    tgt.scrollIntoView?.({ block: "center", behavior: "smooth" });
+    doc.focus({ preventScroll: true });
+    const r = document.createRange();
+    r.setStartAfter(tgt);
+    r.collapse(true);
+    const sel = window.getSelection();
+    sel?.removeAllRanges();
+    sel?.addRange(r);
+  };
+  const linkBar = setupLinkBar({ wrap, doc, mark, goTo, edit: (a) => openLinkDialog(a) });
+
+  return { insertBookmark, openCaptionDialog, openXrefDialog, openLinkDialog: () => openLinkDialog(), goTo, teardown: () => linkBar.teardown() };
 }

@@ -2200,7 +2200,7 @@ export function createRichEditor(container: HTMLElement, adapter: Adapter, optio
   };
   let images: ReturnType<typeof setupImages>;
   const imageLayout = caps.images
-    ? setupImageLayout({ wrap, doc, scroll, mark: markInShape, getZoom: effectiveZoom, reposition: () => images.repositionHandles(), replace: (img) => images.pickReplacement(img), resetSize: (img) => images.resetSize(img), setSize: (img, w, h) => images.setSize(img, w, h), editChart: (img) => chartEdit?.open(img) })
+    ? setupImageLayout({ wrap, doc, scroll, mark: markInShape, getZoom: effectiveZoom, reposition: () => images.repositionHandles(), replace: (img) => images.pickReplacement(img), resetSize: (img) => images.resetSize(img), setSize: (img, w, h) => images.setSize(img, w, h), editChart: (chart) => chartEdit?.open(chart), look: caps.pictureLook })
     : null;
   images = setupImages({ wrap, scroll, regions, mark: markInShape, getActiveEl: () => activeEl, onSelect: (img) => { lastImgShape = img?.closest(".docx-shape") ?? null; imageLayout?.onSelect(img); }, convertPicture: options.convertPicture });
   const { insertImage } = images;
@@ -2376,6 +2376,7 @@ export function createRichEditor(container: HTMLElement, adapter: Adapter, optio
     insertChart: chartEdit?.insert,
     insertFormField: caps.formFields?.length ? formFields.insert : undefined,
     editBand: paginated && caps.headerFooter ? (kind) => editBand(kind) : undefined,
+    updateAllFields: () => fieldBar.updateAll(),
   });
   // Find/replace lives at the right end of the top toolbar (its own margin
   // pushes it past the layout-managed items; the overflow logic ignores it).
@@ -2392,7 +2393,7 @@ export function createRichEditor(container: HTMLElement, adapter: Adapter, optio
   updateChangeButtons();
 
   // Table editing toolbar (shown while the caret is in a table cell).
-  const tableEdit = caps.tables ? setupTableEdit({ wrap, scroll, mark: markInShape, scheduleReflow }) : null;
+  const tableEdit = caps.tables ? setupTableEdit({ wrap, scroll, mark: markInShape, scheduleReflow, tableProps: !!caps.tableProps }) : null;
 
   if (options.readOnly) readOnly.set(true);
 

@@ -1,6 +1,8 @@
 // odt WRITE: rebuild an .odt archive from edited HTML, preserving every untouched part.
 // Pure HTML -> XML (body, styles, header/footer, comments, tracked changes, page margins);
 // the read half lives in ./read.
+import { parsePictureBorder } from "../../core/picture-look";
+import { tocEdited, tocOptions } from "../../core/toc";
 import { fieldOf, textOf, type FieldInfo } from "../../core/feature/form-fields";
 import { ARROW_MARKER, applyGeometry, editOf, editedGraphicStyle, editedTextStyle, hasLook, type OdtShapeEdit } from "./shape-edit";
 import { isShapeTag } from "./shapes";
@@ -574,6 +576,7 @@ function buildImageFrame(img: HTMLElement, ctx: OdfCtx): Element | null {
       applyFrameLayout(ctx.doc, frame, layout, ctx.auto, ctx.created);
       if (img.hasAttribute("data-chart-dirty") && writeEditedChart(frame, img, ctx)) return frame;
       if (image) relinkImage(image, img, ctx);
+      if (image) applyPictureLookOdt(frame, img, ctx);
       return frame;
     }
     return frame; // not a resolvable image frame: re-emit verbatim
@@ -603,7 +606,35 @@ function buildImageFrame(img: HTMLElement, ctx: OdfCtx): Element | null {
   frame.appendChild(image);
   setFrameAlt(ctx.doc, frame, alt);
   applyFrameLayout(ctx.doc, frame, layout, ctx.auto, ctx.created); // sets as-char when inline
+  applyPictureLookOdt(frame, img, ctx);
   return frame;
+}
+
+/** The mirror and border set in the editor, on the frame's graphic style (left alone when the
+    editor never set them). */
+function applyPictureLookOdt(frame: Element, img: HTMLElement, ctx: OdfCtx): void {
+  const flip = img.getAttribute("data-rdoc-flip"), border = img.getAttribute("data-rdoc-border");
+  const patch: Record<string, string | null> = {};
+  if (flip !== null) patch["style:mirror"] = flip === "hv" ? "horizontal vertical" : flip === "h" ? "horizontal" : flip === "v" ? "vertical" : null;
+  if (border !== null) {
+    const b = parsePictureBorder(border);
+    patch["fo:border"] = b ? `${b.pt}pt solid ${b.color}` : null;
+  }
+  if (!Object.keys(patch).length) return;
+  const name = frame.getAttribute("draw:style-name");
+  if (name) { frame.setAttributeNS(NS.draw, "draw:style-name", derivedGraphicStyle(name, patch, false, ctx)); return; }
+  // A picture with no style of its own: a fresh automatic one (not on the bordered Frame style).
+  if (Object.values(patch).every((v) => v === null)) return;
+  const st = ctx.doc.createElementNS(NS.style, "style:style");
+  st.setAttributeNS(NS.style, "style:family", "graphic");
+  const gp = st.appendChild(ctx.doc.createElementNS(NS.style, "style:graphic-properties"));
+  for (const [k, v] of Object.entries(patch)) if (v !== null) gp.setAttributeNS(NS[k.split(":")[0] as keyof typeof NS], k, v);
+  const taken = new Set(Array.from(ctx.auto.children).map((c) => c.getAttribute("style:name")));
+  let fresh = `OT_pic${++derivedSeq}`;
+  while (taken.has(fresh)) fresh = `OT_pic${++derivedSeq}`;
+  st.setAttributeNS(NS.style, "style:name", fresh);
+  ctx.auto.appendChild(st);
+  frame.setAttributeNS(NS.draw, "draw:style-name", fresh);
 }
 
 /** An edited chart: its object's content.xml rewritten, its stale replacement picture let go
@@ -1427,7 +1458,28 @@ function buildOdtToc(el: HTMLElement, ctx: OdfCtx): Element {
   const toc = ctx.doc.createElementNS(NS.text, "text:table-of-content");
   toc.setAttributeNS(NS.text, "text:name", `TOC${++odtTocSeq}`);
   const source = ctx.doc.createElementNS(NS.text, "text:table-of-content-source");
-  source.setAttributeNS(NS.text, "text:outline-level", "3");
+  const o = tocOptions(el);
+  source.setAttributeNS(NS.text, "text:outline-level", String(o.levels));
+  // An entry per level: its text, then the leader tab and page number, linked when asked.
+  if (tocEdited(el)) {
+    for (let l = 1; l <= o.levels; l++) {
+      const tpl = ctx.doc.createElementNS(NS.text, "text:table-of-content-entry-template");
+      tpl.setAttributeNS(NS.text, "text:outline-level", String(l));
+      tpl.setAttributeNS(NS.text, "text:style-name", `Contents_20_${l}`);
+      const add = (tag: string) => tpl.appendChild(ctx.doc.createElementNS(NS.text, tag));
+      if (o.links) add("text:index-entry-link-start");
+      add("text:index-entry-chapter");
+      add("text:index-entry-text");
+      if (o.pages) {
+        const tab = add("text:index-entry-tab-stop");
+        tab.setAttributeNS(NS.style, "style:type", "right");
+        tab.setAttributeNS(NS.style, "style:leader-char", o.leader === "none" ? " " : ".");
+        add("text:index-entry-page-number");
+      }
+      if (o.links) add("text:index-entry-link-end");
+      source.appendChild(tpl);
+    }
+  }
   toc.appendChild(source);
   const idx = ctx.doc.createElementNS(NS.text, "text:index-body");
   const title = el.querySelector(".docx-field-toc-title")?.textContent;
@@ -1477,6 +1529,33 @@ function tableIndentStyleFor(ctx: OdfCtx, px: number, baseName: string | null): 
   }
   props.setAttributeNS(NS.fo, "fo:margin-left", pxToCm(px));
   props.setAttributeNS(NS.table, "table:align", "left");
+  ctx.auto.appendChild(st);
+  ctx.created.set(key, name);
+  return name;
+}
+
+/** A table style for the width, alignment and indent set in the table properties popover,
+    cloned from the preserved table style. A percentage keeps the laid-out width beside it. */
+function tablePropsStyleFor(ctx: OdfCtx, el: HTMLElement, baseName: string | null): string {
+  const css = el.style.width, align = el.getAttribute("data-rdoc-talign") || "left";
+  const ind = parseFloat(el.style.marginLeft) || 0, laid = Number(el.getAttribute("data-rdoc-tprops")) || 0;
+  const key = `tprops:${baseName ?? ""}|${css}|${align}|${Math.round(ind)}|${laid}`;
+  const cached = ctx.created.get(key);
+  if (cached) return cached;
+  const name = `OTtbl${++odtTableIndentSeq}`;
+  const base = baseName ? findTableStyle(ctx, baseName) : undefined;
+  const st = base ? (base.cloneNode(true) as Element) : ctx.doc.createElementNS(NS.style, "style:style");
+  st.setAttributeNS(NS.style, "style:name", name);
+  st.setAttributeNS(NS.style, "style:family", "table");
+  const props = st.getElementsByTagName("style:table-properties")[0] ?? st.appendChild(ctx.doc.createElementNS(NS.style, "style:table-properties"));
+  for (const a of ["style:width", "style:rel-width", "fo:margin-left", "fo:margin-right", "table:align"]) props.removeAttribute(a);
+  const pct = css.endsWith("%") ? parseFloat(css) : 0;
+  const px = pct ? laid : parseFloat(css) || (align !== "left" ? laid : 0);
+  if (px > 0) props.setAttributeNS(NS.style, "style:width", pxToCm(px));
+  if (pct) props.setAttributeNS(NS.style, "style:rel-width", `${Math.round(pct)}%`);
+  // Without a width a table fills the margins; with one it sits left, centred or right.
+  props.setAttributeNS(NS.table, "table:align", px > 0 || align !== "left" ? align : ind > 0 ? "left" : "margins");
+  if (ind > 0 && align === "left") props.setAttributeNS(NS.fo, "fo:margin-left", pxToCm(ind));
   ctx.auto.appendChild(st);
   ctx.created.set(key, name);
   return name;
@@ -1578,7 +1657,8 @@ function buildNewOdtTable(tableEl: HTMLElement, ctx: OdfCtx): Element {
   const tstyle = tableEl.getAttribute("data-odt-tablestyle");
   // Table indent (dragging the outer-left edge) -> a table style with fo:margin-left.
   const indentPx = parseFloat((tableEl as HTMLElement).style.marginLeft) || 0;
-  const styleName = indentPx > 0 ? tableIndentStyleFor(ctx, indentPx, tstyle) : tstyle;
+  const styleName = tableEl.hasAttribute("data-rdoc-tprops") ? tablePropsStyleFor(ctx, tableEl as HTMLElement, tstyle)
+    : indentPx > 0 ? tableIndentStyleFor(ctx, indentPx, tstyle) : tstyle;
   if (styleName) tbl.setAttributeNS(NS.table, "table:style-name", styleName);
   // Resized column widths from a <colgroup> (px) take precedence over the preserved columns.
   const cgEl = tableEl.querySelector(":scope > colgroup");

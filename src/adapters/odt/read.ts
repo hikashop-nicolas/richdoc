@@ -1,5 +1,6 @@
 // odt READ: parse an .odt archive into editable HTML, header/footer and comments. Pure
 // XML -> HTML; the write half lives in ./write.
+import { pictureLookAttrs, withStyle } from "../../core/picture-look";
 import { strFromU8, unzipSync } from "fflate";
 import { bytesToBase64, imageLayoutAttrs, placeholderPictureUrl } from "../../core/util";
 import { metafileToSvgUrl } from "../docx/metafile";
@@ -127,7 +128,7 @@ interface RCtx {
   paras: Map<string, PFmt>;
   cellStyles: Map<string, CellBorders>;
   listSpecs?: Map<string, (LevelSpec | null)[]>;
-  tableMargins: Map<string, number>; // table style-name -> left indent (px)
+  tableMargins: Map<string, { ml?: number; align?: string; width?: string }>; // table style-name -> left indent (px), alignment
   listStyles: Map<string, boolean[]>; // list style-name -> per-level ordered flag
   namedStyles: Set<string>; // ids of named paragraph styles (from styles.xml)
   autoParent: Map<string, string>; // automatic paragraph style-name -> its parent style-name
@@ -402,9 +403,16 @@ function imageHtml(frame: Element, ctx: RCtx): string {
   const ext = (href.split(".").pop() ?? "png").toLowerCase();
   const mime = IMG_MIME[ext] ?? "image/png";
   // A cropped picture shows only its kept part, stretched to the frame as LibreOffice does.
-  const crop = clipCss(ctx.graphicStyles.get(frame.getAttribute("draw:style-name") ?? "")?.clip, bytes, lenToPx);
+  const gstyle = ctx.graphicStyles.get(frame.getAttribute("draw:style-name") ?? "");
+  const crop = clipCss(gstyle?.clip, bytes, lenToPx);
   const look = crop ? (lay.includes(' style="') ? lay.replace(' style="', ` style="${crop};`) : `${lay} style="${crop}"`) : lay;
-  return `<img src="data:${mime};base64,${bytesToBase64(bytes)}" alt="${escapeAttr(alt)}" contenteditable="false"${passthroughAttr(frame)}${dims}${look}>`;
+  // Mirroring and a plain solid border, as the picture bar edits them.
+  const mir = (gstyle?.mirror ?? "").split(/\s+/);
+  const flip = (mir.includes("horizontal") ? "h" : "") + (mir.includes("vertical") ? "v" : "");
+  const bm = /^([\d.]+)(pt|cm|mm|in|px)\s+solid\s+(#[0-9a-f]{6})$/i.exec((gstyle?.border ?? "").trim());
+  const bpx = bm ? lenToPx(`${bm[1]}${bm[2]}`) : undefined;
+  const pl = pictureLookAttrs(0, flip, bm && bpx ? { pt: Math.round(bpx * 75) / 100, color: bm[3]!.toLowerCase() } : null);
+  return `<img src="data:${mime};base64,${bytesToBase64(bytes)}" alt="${escapeAttr(alt)}" contenteditable="false"${passthroughAttr(frame)}${dims}${withStyle(look, pl.css)}${pl.attrs}>`;
 }
 
 /** An object's replacement picture as a URL the browser can show, or null (e.g. a StarView metafile). */
@@ -948,15 +956,21 @@ function collectAutoParents(doc: Document, family: string): Map<string, string> 
   return map;
 }
 
-/** Map table style-name -> left indent (px) from fo:margin-left on the table style. */
-function collectTableMargins(doc: Document): Map<string, number> {
-  const map = new Map<string, number>();
+/** Map table style-name -> left indent (px, fo:margin-left) and alignment (table:align). */
+function collectTableMargins(doc: Document): Map<string, { ml?: number; align?: string; width?: string }> {
+  const map = new Map<string, { ml?: number; align?: string; width?: string }>();
   for (const st of Array.from(doc.getElementsByTagName("style:style"))) {
     if (st.getAttribute("style:family") !== "table") continue;
     const name = st.getAttribute("style:name");
     if (!name) continue;
-    const ml = lenToPx(st.getElementsByTagName("style:table-properties")[0]?.getAttribute("fo:margin-left"));
-    if (ml && ml > 0) map.set(name, Math.round(ml));
+    const tp = st.getElementsByTagName("style:table-properties")[0];
+    const ml = lenToPx(tp?.getAttribute("fo:margin-left"));
+    const a = tp?.getAttribute("table:align");
+    const align = a === "center" ? "center" : a === "right" ? "right" : undefined;
+    // A width shows only on a table that does not fill the margins.
+    const rel = tp?.getAttribute("style:rel-width"), w = lenToPx(tp?.getAttribute("style:width"));
+    const width = a && a !== "margins" ? (rel && /%$/.test(rel) ? rel : w && w > 0 ? `${Math.round(w)}px` : undefined) : undefined;
+    if ((ml && ml > 0) || align || width) map.set(name, { ml: ml && ml > 0 && !align ? Math.round(ml) : undefined, align, width });
   }
   return map;
 }
@@ -1350,8 +1364,9 @@ function odtTableHtml(el: Element, ctx: RCtx): string {
   // Preserve the table style-name and the column declarations so a structural edit keeps styling.
   const tstyle = el.getAttribute("table:style-name");
   const tableStyle = tstyle ? ` data-odt-tablestyle="${escapeAttr(tstyle)}"` : "";
-  const indPx = tstyle ? ctx.tableMargins.get(tstyle) : undefined; // table left indent -> margin-left
-  const indStyle = indPx ? ` style="margin-left:${indPx}px"` : "";
+  const tm = tstyle ? ctx.tableMargins.get(tstyle) : undefined; // table left indent -> margin-left
+  const tcss = [tm?.ml ? `margin-left:${tm.ml}px` : "", tm?.width ? `width:${tm.width}` : ""].filter(Boolean).join(";");
+  const indStyle = (tcss ? ` style="${tcss}"` : "") + (tm?.align ? ` data-rdoc-talign="${tm.align}"` : "");
   const cols = Array.from(el.children)
     .filter((c) => c.tagName === "table:table-column")
     .map((c) => ({ s: c.getAttribute("table:style-name") ?? "", r: c.getAttribute("table:number-columns-repeated") ?? "1" }));

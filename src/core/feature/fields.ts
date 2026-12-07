@@ -2,6 +2,7 @@
 // page-number / page-count fields, caption sequence numbers, cross-reference text (heading / bookmark
 // / caption text, page number, or above/below), and the table-of-contents rebuild. Pure DOM over the
 // editable body; the only outward effect is asking for one more reflow when a TOC's height changed.
+import { tocOptions } from "../toc";
 import { t } from "../i18n";
 import { renumberLists } from "../listnum";
 import { labelStyledLists } from "../liststyle";
@@ -9,7 +10,7 @@ import { numFmtOf } from "../fieldfmt";
 import { formatPageNumber } from "../util";
 
 // The entries a TOC lists: headings, or for a table of figures (TOC \c "Label") the paragraphs
-// holding that label's caption number. level is 1-3 (always 1 for figures).
+// holding that label's caption number. level is 1-6 (always 1 for figures).
 export function tocEntries(doc: HTMLElement, toc: Element): { el: HTMLElement; level: number }[] {
   const label = /\\c\s+"([^"]+)"|\\c\s+(\S+)/i.exec(toc.getAttribute("data-field-instr") || "");
   if (label) {
@@ -22,7 +23,8 @@ export function tocEntries(doc: HTMLElement, toc: Element): { el: HTMLElement; l
     }
     return out;
   }
-  return Array.from(doc.querySelectorAll<HTMLElement>("h1,h2,h3")).filter((h) => !h.closest(".docx-field-toc")).map((h) => ({ el: h, level: Number(h.tagName[1]) }));
+  const sel = Array.from({ length: Math.min(6, tocOptions(toc).levels) }, (_, k) => `h${k + 1}`).join(",");
+  return Array.from(doc.querySelectorAll<HTMLElement>(sel)).filter((h) => !h.closest(".docx-field-toc")).map((h) => ({ el: h, level: Number(h.tagName[1]) }));
 }
 
 export interface FieldsDeps {
@@ -115,10 +117,11 @@ export function setupFields(deps: FieldsDeps) {
       const frags = gid ? Array.from(doc.querySelectorAll<HTMLElement>(`.docx-field-toc[data-rdoc-tsplit="${gid}"]`)) : [first];
       frags.forEach((f) => seenToc.add(f));
       const toc = frags[0]!;
+      const opts = tocOptions(toc);
       const entries = tocEntries(doc, toc);
-      const figures = toc.hasAttribute("data-field-instr") && /\\c\b/i.test(toc.getAttribute("data-field-instr")!);
-      const pageOf = (el: HTMLElement) => (vertical ? "" : String(pageAt(el)));
-      const sig = `${cardCount}|` + entries.map((h) => `${h.level}:${h.el.textContent}`).join("|");
+      const figures = /\\c\b/i.test(toc.getAttribute("data-field-instr") || "");
+      const pageOf = (el: HTMLElement) => (vertical || !opts.pages ? "" : String(pageAt(el)));
+      const sig = `${cardCount}|${opts.levels}|${opts.pages}|` + entries.map((h) => `${h.level}:${h.el.textContent}`).join("|");
       // A file's TOC listing entries we cannot rebuild (none found) keeps its own rows.
       if (!entries.length && toc.querySelector(".docx-field-toc-row")) continue;
       if (tocSig.get(toc) === sig) {

@@ -7,7 +7,8 @@ import { makeDialogAccessible } from "./dialog-a11y";
 import type { ImageWrap } from "../types";
 import { applyCaption, captionAfter, captionText, topBlock } from "./caption";
 import { behindAt, dropWrapped, ghostOf, placeImg, restack, setZ, stack, topZ } from "./stacking";
-import { askText, setupPopovers } from "./popover";
+import { askText, colorChooser, setupPopovers } from "./popover";
+import { applyPictureLook, parsePictureBorder } from "../picture-look";
 import { placeholderPictureUrl } from "../util";
 
 /** Bring forward / send back: the same pictures as the shape bar's. */
@@ -26,7 +27,9 @@ export interface ImageLayoutDeps {
   replace?: (img: HTMLImageElement) => void; // pick another picture for this one
   resetSize?: (img: HTMLImageElement) => void; // back to the picture's own size
   setSize?: (img: HTMLImageElement, w: number, h: number) => void; // a size typed in the size panel
-  editChart?: (img: HTMLImageElement) => void; // open the chart dialog for a chart picture
+  editChart?: (chart: HTMLElement) => void; // open the chart dialog for a chart (odt img, docx span)
+  /** What the format saves of a picture's look: rotation, flip and border, or flip and border. */
+  look?: "full" | "flip";
 }
 
 export const WRAP_ICONS: Record<"inline" | "square" | "tight" | "topbottom" | "behind" | "front", string> = {
@@ -60,6 +63,12 @@ export const BAR_ICONS = {
   reset: svg('<rect x="4.5" y="4.5" width="7" height="7" rx="1"/><path d="M1.5 4.5v-3h3M14.5 4.5v-3h-3M1.5 11.5v3h3M14.5 11.5v3h-3"/>', false),
   embed: svg('<rect x="1.5" y="5.5" width="13" height="9" rx="1"/><path d="M8 1v8M5.5 6.5 8 9l2.5-2.5"/>', false),
   chart: svg('<rect x="2" y="8" width="3" height="6" rx=".5"/><rect x="6.5" y="4" width="3" height="10" rx=".5"/><rect x="11" y="6" width="3" height="8" rx=".5"/>'),
+  rotate: svg('<path d="M3 8a5 5 0 1 0 1.5-3.5M3 2.5v2.5h2.5"/>', false),
+  rotateL: svg('<path d="M3 8a5 5 0 1 0 1.5-3.5M3 2.5v2.5h2.5"/>', false),
+  rotateR: svg('<path d="M13 8a5 5 0 1 1-1.5-3.5M13 2.5v2.5h-2.5"/>', false),
+  flipH: svg('<path d="M8 1.5v13" stroke-dasharray="1.5 1.5"/><path d="M6 4 2 12h4zM10 4l4 8h-4z"/>', false),
+  flipV: svg('<path d="M1.5 8h13" stroke-dasharray="1.5 1.5"/><path d="M4 6 12 2v4zM4 10l8 4v-4z"/>', false),
+  border: svg('<rect x="2" y="2" width="12" height="12" rx="1" stroke-width="2.2"/>', false),
   relink: svg('<path d="M6.5 9.5 9.5 6.5"/><path d="M7.5 4.5l1-1a2.5 2.5 0 0 1 3.5 3.5l-1 1M8.5 11.5l-1 1A2.5 2.5 0 0 1 4 9l1-1"/><path d="M12 12.5h3M13.5 11v3" />', false),
 };
 export const ALIGN_ICONS: Record<"left" | "center" | "right", string> = {
@@ -69,11 +78,13 @@ export const ALIGN_ICONS: Record<"left" | "center" | "right", string> = {
 };
 
 export function setupImageLayout(deps: ImageLayoutDeps) {
-  const { wrap, doc, scroll, mark, getZoom, reposition, replace, resetSize, setSize, editChart } = deps;
+  const { wrap, doc, scroll, mark, getZoom, reposition, replace, resetSize, setSize, editChart, look } = deps;
   let img: HTMLImageElement | null = null;
 
   const bar = document.createElement("div");
   bar.className = "docxedit-imgbar";
+  bar.setAttribute("role", "toolbar");
+  bar.setAttribute("aria-label", t("pictureBar"));
   bar.hidden = true;
   const mkBtn = (svg: string, title: string, fn: () => void): HTMLButtonElement => {
     const b = document.createElement("button");
@@ -95,7 +106,8 @@ export function setupImageLayout(deps: ImageLayoutDeps) {
     if (!img) return;
     if (mode === "inline") {
       for (const a of ["data-rdoc-wrap", "data-rdoc-align", "data-rdoc-x", "data-rdoc-y", "data-rdoc-wrapdist", "data-rdoc-relh", "data-rdoc-relv"]) img.removeAttribute(a);
-      img.style.cssText = ""; // drop the left/top/margin the floating layout set
+      // Drop the left/top/margin the floating layout set; the picture's own look stays.
+      for (const prop of ["left", "top", "margin", "margin-left", "margin-top", "margin-right", "margin-bottom", "z-index", "position"]) img.style.removeProperty(prop);
     } else {
       if (mode === "behind" || mode === "front") {
         if (!/^(behind|front)$/.test(img.getAttribute("data-rdoc-wrap") ?? "")) {
@@ -316,29 +328,89 @@ export function setupImageLayout(deps: ImageLayoutDeps) {
   };
   wIn.addEventListener("change", () => typed("w"));
   hIn.addEventListener("change", () => typed("h"));
-  const chartBtn = editChart ? mkBtn(BAR_ICONS.chart, t("editChart"), () => { if (img) editChart(img); }) : null;
+  // A docx chart is span.docx-chart around its picture; an odt chart is the img itself.
+  const chartOf = (el: HTMLImageElement | null): HTMLElement | null => (el?.closest(".docx-chart") as HTMLElement | null) ?? null;
+  const chartBtn = editChart ? mkBtn(BAR_ICONS.chart, t("editChart"), () => { const c = chartOf(img); if (c) editChart(c); }) : null;
   if (chartBtn) bar.append(chartBtn);
   bar.append(embedBtn, relinkBtn, sizeBtn);
   if (replaceBtn) bar.append(replaceBtn);
   if (resetBtn) bar.append(resetBtn);
   wrap.appendChild(bar);
+  // Rotate a quarter turn and flip; a border of a colour and width.
+  const changeLook = (fn: (el: HTMLImageElement) => void) => {
+    if (!img) return;
+    fn(img);
+    applyPictureLook(img);
+    mark();
+    reposition();
+    place();
+  };
+  const turn = (by: number) => changeLook((el) => el.setAttribute("data-rdoc-rot", String((((Number(el.getAttribute("data-rdoc-rot")) || 0) + by) % 360 + 360) % 360)));
+  const flipBy = (axis: "h" | "v") => changeLook((el) => {
+    const f = el.getAttribute("data-rdoc-flip") ?? "";
+    const next = (axis === "h" ? !f.includes("h") : f.includes("h")) ? "h" : "";
+    el.setAttribute("data-rdoc-flip", next + ((axis === "v" ? !f.includes("v") : f.includes("v")) ? "v" : ""));
+  });
+  const rotateBtn = mkBtn(BAR_ICONS.rotate, t("pictureRotate"), () => {});
+  const rotatePanel = document.createElement("div");
+  rotatePanel.className = "rdoc-pop-row";
+  const rotL = mkBtn(BAR_ICONS.rotateL, t("pictureRotateLeft"), () => turn(-90));
+  const rotR = mkBtn(BAR_ICONS.rotateR, t("pictureRotateRight"), () => turn(90));
+  const flipHBtn = mkBtn(BAR_ICONS.flipH, t("pictureFlipH"), () => flipBy("h"));
+  const flipVBtn = mkBtn(BAR_ICONS.flipV, t("pictureFlipV"), () => flipBy("v"));
+  rotatePanel.append(rotL, rotR, flipHBtn, flipVBtn);
+  const borderBtn = mkBtn(BAR_ICONS.border, t("pictureBorder"), () => {});
+  const borderPanel = document.createElement("div");
+  borderPanel.className = "rdoc-pop-body";
+  let borderPt = 1;
+  const setBorder = (color: string | null) => changeLook((el) => {
+    if (!color) { el.setAttribute("data-rdoc-border", "none"); return; }
+    el.setAttribute("data-rdoc-border", `${borderPt}pt ${color.toLowerCase()}`);
+  });
+  const borderColors = colorChooser({ noneLabel: t("pictureNoBorder"), otherLabel: t("shapeOtherColor"), onPick: (c) => setBorder(c) });
+  const borderW = document.createElement("select");
+  borderW.setAttribute("aria-label", t("pictureBorderWidth"));
+  borderW.title = t("pictureBorderWidth");
+  for (const w of [0.5, 0.75, 1, 1.5, 2.25, 3, 4.5, 6]) borderW.add(new Option(`${w} pt`, String(w)));
+  borderW.value = "1";
+  borderW.addEventListener("change", () => {
+    borderPt = Number(borderW.value) || 1;
+    const b = img && parsePictureBorder(img.getAttribute("data-rdoc-border"));
+    if (b) setBorder(b.color);
+  });
+  borderPanel.append(borderColors.el, borderW);
+  const showBorder = () => {
+    const b = img && parsePictureBorder(img.getAttribute("data-rdoc-border"));
+    borderColors.set(b ? b.color : null);
+    if (b) { borderPt = b.pt; borderW.value = [...borderW.options].some((o) => Number(o.value) === b.pt) ? String(b.pt) : borderW.value; }
+  };
+  if (look) bar.insertBefore(rotateBtn, sep2);
+  if (look) bar.insertBefore(borderBtn, sep2);
   const pops = setupPopovers(wrap, bar);
   pops.add(sizeBtn, t("objectSize"), sizePanel, showSize);
+  pops.add(rotateBtn, t("pictureRotate"), rotatePanel);
+  pops.add(borderBtn, t("pictureBorder"), borderPanel, showBorder);
 
   // Reflect the image's current wrap/align on the buttons; hide alignment for behind/front.
   const sync = (): void => {
     const w = img?.getAttribute("data-rdoc-wrap") ?? "inline";
-    for (const [k, b] of Object.entries(wrapBtns)) b.classList.toggle("is-on", k === w);
+    for (const [k, b] of Object.entries(wrapBtns)) { b.classList.toggle("is-on", k === w); b.setAttribute("aria-pressed", String(k === w)); }
     // What this picture offers: an object or a linked picture has its own set.
     const ole = !!img?.hasAttribute("data-rdoc-ole"), linked = !!img?.hasAttribute("data-rdoc-link"), noData = !!img?.hasAttribute("data-rdoc-nodata");
     const fixed = !!img?.hasAttribute("data-rdoc-inline-only");
     for (const b of Object.values(wrapBtns)) b.hidden = fixed;
     sep2.hidden = fixed;
+    const chart = !!chartOf(img);
     altBtn.hidden = ole;
-    if (replaceBtn) replaceBtn.hidden = ole;
-    if (resetBtn) resetBtn.hidden = ole || noData;
+    if (replaceBtn) replaceBtn.hidden = ole || chart;
+    if (resetBtn) resetBtn.hidden = ole || noData || chart;
     sizeBtn.hidden = !ole || !setSize;
-    if (chartBtn) chartBtn.hidden = !img?.classList.contains("docx-chart");
+    if (chartBtn) chartBtn.hidden = !chart;
+    // A picture's look: not on an object, a chart or a picture kept in its old markup.
+    const plain = !ole && !chart && !fixed;
+    rotateBtn.hidden = !look || !plain;
+    rotL.hidden = rotR.hidden = look !== "full";
+    borderBtn.hidden = !look || !plain;
     embedBtn.hidden = !linked || noData;
     relinkBtn.hidden = !linked;
     relinkBtn.title = linked ? `${t("relinkPicture")}: ${img!.getAttribute("data-rdoc-link")}` : t("relinkPicture");
@@ -347,7 +419,7 @@ export function setupImageLayout(deps: ImageLayoutDeps) {
     sep.hidden = !aligned;
     for (const b of Object.values(alignBtns)) b.hidden = !aligned;
     const a = img?.getAttribute("data-rdoc-align") ?? "left";
-    for (const [k, b] of Object.entries(alignBtns)) b.classList.toggle("is-on", k === a);
+    for (const [k, b] of Object.entries(alignBtns)) { b.classList.toggle("is-on", k === a); b.setAttribute("aria-pressed", String(k === a)); }
   };
   // Position the bar just above the image (or below if there is no room), clamped to the view.
   const place = (): void => {
@@ -423,6 +495,27 @@ export function setupImageLayout(deps: ImageLayoutDeps) {
     reposition();
     mark();
   };
+  // Alt+F10 on a selected picture reaches the bar; arrows move along it; Escape goes back.
+  const onKey = (e: KeyboardEvent): void => {
+    if (e.key === "F10" && e.altKey && !e.ctrlKey && !e.metaKey && img && !bar.hidden) {
+      e.preventDefault();
+      bar.querySelector<HTMLButtonElement>("button:not([hidden])")?.focus();
+    }
+  };
+  wrap.addEventListener("keydown", onKey);
+  bar.addEventListener("keydown", (e) => {
+    const items = Array.from(bar.querySelectorAll<HTMLButtonElement>("button:not([hidden])"));
+    const i = items.indexOf(document.activeElement as HTMLButtonElement);
+    if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
+      e.preventDefault();
+      items[(i + (e.key === "ArrowRight" ? 1 : items.length - 1)) % items.length]?.focus();
+    } else if (e.key === "Escape" && img) {
+      e.preventDefault();
+      e.stopPropagation();
+      pops.close();
+      img.closest<HTMLElement>('[contenteditable="true"], .docxedit-doc, .docxedit-hf-clone, .docxedit-note')?.focus({ preventScroll: true });
+    }
+  });
   doc.addEventListener("pointerdown", onDown);
   doc.addEventListener("pointermove", onMove);
   doc.addEventListener("pointerup", onUp);
@@ -445,6 +538,7 @@ export function setupImageLayout(deps: ImageLayoutDeps) {
     place();
   };
   const teardown = (): void => {
+    wrap.removeEventListener("keydown", onKey);
     doc.removeEventListener("pointerdown", onDown);
     doc.removeEventListener("pointermove", onMove);
     doc.removeEventListener("pointerup", onUp);

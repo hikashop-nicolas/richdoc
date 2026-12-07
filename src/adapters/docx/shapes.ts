@@ -41,7 +41,7 @@ export function inlineBlocks(html: string): string {
   return body.innerHTML;
 }
 
-export interface Look { fill?: string; line?: string; lineW?: number; radius?: string; text?: string; rot?: number }
+export interface Look { fill?: string; line?: string; lineW?: number; radius?: string; text?: string; rot?: number; alpha?: number; dash?: string }
 /** A wps:wsp's look: spPr fill / outline / geometry, falling back to its wps:style references. */
 function wspLook(sp: Element, ctx: ShapeCtx): Look {
   const spPr = kid(sp, "wps:spPr");
@@ -49,7 +49,13 @@ function wspLook(sp: Element, ctx: ShapeCtx): Look {
   const look: Look = {};
   if (kid(spPr, "a:noFill")) look.fill = undefined;
   else look.fill = drawingColor(kid(spPr, "a:solidFill"), ctx.colors) ?? (Number(kid(style, "a:fillRef")?.getAttribute("idx") ?? "0") > 0 ? drawingColor(kid(style, "a:fillRef"), ctx.colors) : undefined);
+  // A fill's transparency (a:alpha on its colour), as the shape bar edits it.
+  const fc = Array.from(kid(spPr, "a:solidFill")?.children ?? []).find((e) => /^a:(srgbClr|schemeClr|sysClr|prstClr)$/.test(e.tagName));
+  const alpha = Number(Array.from(fc?.children ?? []).find((e) => e.tagName === "a:alpha")?.getAttribute("val"));
+  if (look.fill && alpha >= 0 && alpha < 100000) look.alpha = alpha / 100000;
   const ln = kid(spPr, "a:ln");
+  const dash = kid(ln, "a:prstDash")?.getAttribute("val");
+  if (dash && dash !== "solid") look.dash = /dot/i.test(dash) && !/dash/i.test(dash) ? "dotted" : "dashed";
   if (!kid(ln, "a:noFill")) {
     look.line = drawingColor(kid(ln, "a:solidFill"), ctx.colors) ?? (Number(kid(style, "a:lnRef")?.getAttribute("idx") ?? "0") > 0 ? drawingColor(kid(style, "a:lnRef"), ctx.colors) : undefined);
     look.lineW = emu(ln?.getAttribute("w")) ?? (look.line ? 1 : undefined);
@@ -65,8 +71,8 @@ function wspLook(sp: Element, ctx: ShapeCtx): Look {
 
 function boxCss(look: Look): string[] {
   const css: string[] = [];
-  if (look.fill) css.push(`background-color:#${look.fill}`);
-  if (look.line) css.push(`border:${px(Math.max(0.5, look.lineW ?? 1))} solid #${look.line}`);
+  if (look.fill) css.push(look.alpha !== undefined ? `background-color:rgba(${[0, 2, 4].map((i) => parseInt(look.fill!.slice(i, i + 2), 16)).join(", ")}, ${Math.round(look.alpha * 100) / 100})` : `background-color:#${look.fill}`);
+  if (look.line) css.push(`border:${px(Math.max(0.5, look.lineW ?? 1))} ${look.dash ?? "solid"} #${look.line}`);
   if (look.radius) css.push(`border-radius:${look.radius}`);
   if (look.text) css.push(`color:#${look.text}`);
   if (look.rot) css.push(`transform:rotate(${look.rot}deg)`);

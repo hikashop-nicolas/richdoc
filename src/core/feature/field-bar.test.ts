@@ -177,6 +177,27 @@ describe.each(FORMATS)("field bar ($name)", (f) => {
   });
 });
 
+describe("a field kept as read", () => {
+  it("offers only convert and delete, and names its code", { timeout: 30000 }, () => {
+    const m = mount(FORMATS[0]);
+    m.doc.querySelector("p")!.insertAdjacentHTML("beforeend", ' <span class="docx-field" data-field="MERGEFIELD" data-field-instr="MERGEFIELD Name" contenteditable="false">Ann</span> <span class="docx-field" data-field="DATE" data-field-instr="DATE \\@ &quot;yyyy&quot;" contenteditable="false">2020</span>');
+    m.field("MERGEFIELD").click();
+    expect(m.bar.hidden).toBe(false);
+    expect(m.barBtn("Update field").hidden).toBe(true);
+    expect(m.barBtn("Field format").hidden).toBe(true);
+    expect(m.barBtn("Convert to text").hidden).toBe(false);
+    expect(m.bar.querySelector<HTMLElement>(".rdoc-docfield-code")!.textContent).toBe("MERGEFIELD");
+    // A date saved with its own instruction updates, but its format comes from that instruction.
+    m.field("DATE").click();
+    expect(m.barBtn("Update field").hidden).toBe(false);
+    expect(m.barBtn("Field format").hidden).toBe(true);
+    expect(m.bar.querySelector<HTMLElement>(".rdoc-docfield-code")!.hidden).toBe(true);
+    m.barBtn("Update field").click();
+    expect(m.field("DATE").textContent).toBe("2026");
+    m.done();
+  });
+});
+
 describe("field formats read from files", () => {
   it("docx: a date switch is kept through a save", async () => {
     const bytes = docx('<w:p><w:fldSimple w:instr=" DATE \\@ &quot;d MMMM yyyy&quot; "><w:r><w:t>5 March 2026</w:t></w:r></w:fldSimple></w:p>');
@@ -223,5 +244,64 @@ describe("table of figures", () => {
     expect(text).toContain(' TOC \\h \\z \\c "Figure" ');
     ed.destroy();
     host.remove();
+  });
+});
+
+describe.each(FORMATS)("table of contents options ($name)", (f) => {
+  it("lists the chosen levels without page numbers, and keeps the options on save", { timeout: 30000 }, async () => {
+    const m = mount(f);
+    const p = m.doc.querySelector("p")!;
+    p.insertAdjacentHTML("afterend", "<h1>One</h1><p>a</p><h2>Two</h2><p>b</p>");
+    m.caretInBody();
+    m.insert("Table of contents");
+    await new Promise((r) => setTimeout(r, 60));
+    const toc = m.doc.querySelector<HTMLElement>(".docx-field-toc")!;
+    toc.click();
+    expect(m.barBtn("Table of contents options").hidden).toBe(false);
+    m.barBtn("Table of contents options").click();
+    const pop = m.host.querySelector<HTMLElement>('.rdoc-pop[aria-label="Table of contents options"]')!;
+    const [levels] = Array.from(pop.querySelectorAll("select"));
+    const [pages, links] = Array.from(pop.querySelectorAll<HTMLInputElement>('input[type="checkbox"]'));
+    expect(levels!.value).toBe("3");
+    expect(pages!.checked).toBe(true);
+    levels!.value = "1";
+    levels!.dispatchEvent(new Event("change"));
+    pages!.checked = false;
+    pages!.dispatchEvent(new Event("change"));
+    links!.checked = false;
+    links!.dispatchEvent(new Event("change"));
+    await new Promise((r) => setTimeout(r, 400));
+    expect(Array.from(toc.querySelectorAll(".docx-field-toc-text")).map((e) => e.textContent)).toEqual(["One"]);
+    expect(toc.querySelector(".docx-field-toc-page")!.textContent).toBe("");
+    const bytes = await m.ed.getBytes();
+    if (f.name === "odt") {
+      const xml = strFromU8(unzipSync(bytes)["content.xml"]!);
+      expect(xml).toContain('text:outline-level="1"');
+      expect(xml).not.toContain("index-entry-page-number");
+      expect(xml).not.toContain("index-entry-link-start");
+    } else if (f.name === "docx") {
+      const xml = strFromU8(unzipSync(bytes)["word/document.xml"]!);
+      expect(xml).toContain('TOC \\o "1-1" \\z \\u \\n');
+    } else {
+      const text = new TextDecoder("latin1").decode(bytes) + new TextDecoder("utf-16le").decode(bytes) + new TextDecoder("utf-16le").decode(bytes.subarray(1));
+      expect(text).toContain('TOC \\o "1-1" \\z \\u \\n');
+    }
+    m.done();
+  });
+});
+
+describe("update all fields", () => {
+  it("F9 and Insert > Fields refresh dates and times", { timeout: 30000 }, () => {
+    const m = mount(FORMATS[0]);
+    m.caretInBody();
+    m.insert("Date");
+    const date = m.field("DATE");
+    date.textContent = "old";
+    m.doc.dispatchEvent(new KeyboardEvent("keydown", { key: "F9", bubbles: true }));
+    expect(date.textContent).not.toBe("old");
+    date.textContent = "old";
+    m.insert("Update all fields (F9)");
+    expect(date.textContent).not.toBe("old");
+    m.done();
   });
 });

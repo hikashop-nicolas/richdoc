@@ -264,11 +264,19 @@
 /* Equations: a clickable inline MathML box, and the LaTeX authoring dialog with a live preview. */
 .docx-eq { display: inline-block; cursor: pointer; padding: 0 2px; border-radius: 3px; }
 .docx-eq:hover { background: rgba(110,123,255,.14); }
-.docxedit-dialog.docxedit-eq { max-width: 440px; }
+.docxedit-dialog.docxedit-eq { max-width: min(440px, calc(100vw - 24px)); box-sizing: border-box; }
 .docxedit-eq-input { width: 100%; box-sizing: border-box; padding: 7px 9px; border: 1px solid var(--rdoc-btn-border, #4a4f57); border-radius: 6px; background: var(--rdoc-chrome2, #1f2329); color: var(--rdoc-canvas, #e6e8ec); font: 13px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace; resize: vertical; }
 .docxedit-eq-input:focus-visible { outline: 2px solid var(--rdoc-accent, #6e7bff); outline-offset: -1px; }
 .docxedit-eq-preview { min-height: 44px; padding: 8px 10px; background: #fff; color: #000; border-radius: 6px; display: flex; align-items: center; justify-content: center; overflow-x: auto; }
 .docxedit-eq-preview math { font-size: 1.25em; }
+.docxedit-eq-palette { display: flex; flex-wrap: wrap; gap: 3px; max-height: 96px; overflow-y: auto; }
+.docxedit-eq-pal { min-width: 28px; height: 28px; padding: 0 5px; font: 14px "Cambria Math", "STIX Two Math", serif; background: var(--rdoc-btn, #3a3f47); color: var(--rdoc-text, #e6e6e6); border: 1px solid var(--rdoc-btn-border, #4a4f57); border-radius: 5px; cursor: pointer; }
+.docxedit-eq-pal:hover, .docxedit-eq-pal:focus-visible { border-color: var(--rdoc-accent, #6e7bff); }
+.docxedit-eq-palsep { flex-basis: 100%; height: 0; }
+.docxedit-eq-display { gap: 6px; font: 12px system-ui, sans-serif; }
+.docxedit-eq-display[hidden] { display: none; }
+/* An equation on its own line. */
+.docx-eq:has(> math[display="block"]) { display: block; text-align: center; }
 /* Special-character picker: a wrapping grid of glyph buttons. */
 .docxedit-dialog.docxedit-symbols { max-width: 392px; }
 /* Font picker dialogs (fontshelf): themed through its variables. */
@@ -541,6 +549,10 @@
 .docx-field-toc-page { order: 2; flex: 0 0 auto; color: #555; font-variant-numeric: tabular-nums; }
 .docx-field-toc-row.toc-h2 { padding-left: 16px; }
 .docx-field-toc-row.toc-h3 { padding-left: 32px; }
+.docx-field-toc-row.toc-h4 { padding-left: 48px; }
+.docx-field-toc-row.toc-h5 { padding-left: 64px; }
+.docx-field-toc-row.toc-h6 { padding-left: 80px; }
+.docx-field-toc[data-toc-leader="none"] .docx-field-toc-row::after, .docx-field-toc[data-toc-nopages] .docx-field-toc-row::after { border-bottom-color: transparent; }
 
 .docx-pagebreak { display: block; height: 0; margin: 20px 0; border-top: 2px dashed #b9b9b9; position: relative; user-select: none; }
 .docx-pagebreak[data-docx-pagebreak="manual"]::after {
@@ -895,6 +907,16 @@
 .docx-field.is-selected, .docx-field-toc.is-selected { outline: 1px solid #4472c4; outline-offset: 1px; }
 .rdoc-docfield-fmt .docxedit-menu-item[aria-pressed="true"] { font-weight: 600; }
 .rdoc-docfield-fmt .docxedit-menu-item[aria-pressed="true"]::before { content: "✓ "; }
+/* Table alignment on the page (table properties). */
+.docxedit-doc table[data-rdoc-talign="center"] { margin-left: auto !important; margin-right: auto; }
+.docxedit-doc table[data-rdoc-talign="right"] { margin-left: auto !important; margin-right: 0; }
+.rdoc-table-props { display: flex; flex-direction: column; gap: 6px; }
+.rdoc-table-props .rdoc-pop-row { display: flex; align-items: center; gap: 6px; }
+.rdoc-table-props .rdoc-pop-row[hidden] { display: none; }
+.rdoc-pop-label { font: 12px system-ui, sans-serif; min-width: 70px; }
+/* A short text on a floating bar: a kept field's code, a link's address. */
+.rdoc-docfield-code, .rdoc-bar-label { font: 12px system-ui, sans-serif; color: var(--rdoc-text, #e6e6e6); opacity: .85; padding: 0 6px; max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rdoc-docfield-code[hidden], .rdoc-bar-label[hidden] { display: none; }
 .docx-fnref.is-selected { outline: 1px solid #4472c4; outline-offset: 1px; border-radius: 2px; }
 /* Numeric fields and selects with a caption inside dialogs and popovers. */
 .docxedit-dialog-num { display: inline-flex; flex-direction: column; gap: 3px; font-size: 12px; color: var(--rdoc-muted, #aeb4bd); }

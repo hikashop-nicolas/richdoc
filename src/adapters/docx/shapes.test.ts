@@ -179,7 +179,7 @@ describe("editing shapes and text boxes", () => {
 
     it("keeps a line's arrowheads when its colour is edited", () => {
       const d = docx(drawing(wsp(`<a:prstGeom prst="straightConnector1"><a:avLst/></a:prstGeom>${red('<a:prstDash val="dash"/><a:tailEnd type="triangle"/>')}`)));
-      const html = docxToParts(d).body.replace("<span class=\"docx-shape\"", '<span class="docx-shape" data-shape-dirty="look"').replace("border:2px solid #C00000", "border:2px solid #0000FF");
+      const html = docxToParts(d).body.replace("<span class=\"docx-shape\"", '<span class="docx-shape" data-shape-dirty="look"').replace("border:2px dashed #C00000", "border:2px dashed #0000FF");
       const xml = strFromU8(unzipSync(htmlToDocx(html, d))["word/document.xml"]!);
       expect(xml).toMatch(/<a:ln w="19050"><a:solidFill><a:srgbClr val="0000FF"\/><\/a:solidFill><a:prstDash val="dash"\/><a:tailEnd type="triangle"\/><\/a:ln>/);
     });

@@ -186,12 +186,16 @@ export interface Capabilities {
   commentReactions: boolean;
   trackChanges: boolean;
   images: boolean;
+  /** What is saved of a picture's look: "full" rotation, flip and border, "flip" flip and border. */
+  pictureLook?: "full" | "flip";
   /** Inserting and editing shapes and text boxes; "edit" edits existing shapes only. */
   shapes?: boolean | "edit";
   /** The form fields / content controls Insert > Forms can add (filling read ones needs none). */
   formFields?: ("checkbox" | "dropdown" | "combo" | "text" | "date")[];
   /** Inserting new tables (existing tables are always editable when present). */
   tables: boolean;
+  /** A table's width, alignment and indent are saved (the table properties popover). */
+  tableProps?: boolean;
   headerFooter: boolean;
   pageBreak: boolean;
   /** Text + background colour controls (needs inline run colour/shading on save). */
@@ -206,6 +210,8 @@ export interface Capabilities {
   fields: boolean;
   /** Inserting / editing equations (needs math round-trip; docx OMML for now, odt deferred). */
   equations: boolean;
+  /** An equation can sit on its own line (docx oMathPara, odt MathML display="block"). */
+  equationDisplay?: boolean;
   /** Section-break authoring, and which paragraph carries a section's geometry:
       "trailing" = the last paragraph of the section (docx w:sectPr / data-rdoc-secbreak),
       "leading"  = the first paragraph of the section (odt master-page / data-rdoc-secstart),
@@ -347,6 +353,9 @@ export interface ShapeHooks {
   retype?(shape: HTMLElement, id: string): void;
   /** Whether a shape without data-shape-prst can change type all the same (a read one). */
   retypable?(shape: HTMLElement): boolean;
+  /** A box shape's rotation, dashes, fill transparency, text insets and anchor and typed
+   *  position are saved (the shape bar's Shape options panel). */
+  options?: boolean;
 }
 
 /** One of the formats richdoc reads and writes. */

@@ -5,6 +5,7 @@ import { t } from "../i18n";
 import { DATE_PATTERNS, NUM_FORMATS, TIME_PATTERNS, applyCase, dateSwitch, datePatternOf, fileNameValue, formatDateTime, numFmtOf, numSwitch } from "../fieldfmt";
 import { formatPageNumber } from "../util";
 import { setupPopovers } from "./popover";
+import { setTocOptions, tocOptions } from "../toc";
 
 export interface FieldBarDeps {
   wrap: HTMLElement;
@@ -25,6 +26,7 @@ const ICON = {
   format: ic('<path d="M5 6h14M5 12h9M5 18h12"/><circle cx="18" cy="12" r="2"/>'),
   text: ic('<path d="M5 6h14M12 6v13M9 19h6"/>'),
   remove: ic('<path d="M4 7h16M9 7V5h6v2M6 7l1 13h10l1-13"/>'),
+  toc: ic('<path d="M4 6h10M7 12h8M7 18h8M18 6h2M18 12h2M18 18h2"/>'),
 };
 
 /** The field element a node belongs to, if it is one the bar edits. */
@@ -32,7 +34,8 @@ export function docFieldOf(n: Node | null): HTMLElement | null {
   const el = (n && (n.nodeType === 1 ? (n as Element) : n.parentElement))?.closest?.(".docx-field, .docx-field-toc") as HTMLElement | null;
   if (!el) return null;
   if (el.classList.contains("docx-field-toc")) return el;
-  return KINDS.has(el.getAttribute("data-field") ?? "") ? el : null;
+  // A field read with its instruction kept (STYLEREF, MERGEFIELD...) can still become text or go.
+  return KINDS.has(el.getAttribute("data-field") ?? "") || el.hasAttribute("data-field-instr") ? el : null;
 }
 
 /** A field's switches with its format part replaced (other switches such as MERGEFORMAT stay). */
@@ -63,7 +66,11 @@ export function setupFieldBar(deps: FieldBarDeps) {
   const formatBtn = btn(ICON.format, t("docFieldFormat"));
   const textBtn = btn(ICON.text, t("docFieldToText"));
   const removeBtn = btn(ICON.remove, t("docFieldDelete"));
-  bar.append(updateBtn, formatBtn, textBtn, removeBtn);
+  const tocBtn = btn(ICON.toc, t("tocOptions"));
+  // A field kept as read shows its code: the editor cannot recompute or reformat it.
+  const codeLabel = document.createElement("span");
+  codeLabel.className = "rdoc-docfield-code";
+  bar.append(codeLabel, updateBtn, formatBtn, tocBtn, textBtn, removeBtn);
   wrap.appendChild(bar);
   const pops = setupPopovers(wrap, bar);
 
@@ -77,7 +84,8 @@ export function setupFieldBar(deps: FieldBarDeps) {
   };
   /** The text a field shows now, in its format. */
   const valueOf = (el: HTMLElement): string | null => {
-    const k = kind(el), sw = el.getAttribute("data-field-fmt"), pat = datePatternOf(sw);
+    // A field kept as read takes its switches from its own instruction.
+    const k = kind(el), sw = el.getAttribute("data-field-fmt") ?? el.getAttribute("data-field-instr")?.trim().replace(/^\S+\s*/, "") ?? null, pat = datePatternOf(sw);
     if (k === "DATE") return pat ? formatDateTime(now(), pat) : now().toLocaleDateString();
     if (k === "TIME") return pat ? formatDateTime(now(), pat) : now().toLocaleTimeString();
     if (k === "AUTHOR") return author() ? applyCase(author(), sw) : el.textContent;
@@ -129,6 +137,45 @@ export function setupFieldBar(deps: FieldBarDeps) {
     }
   };
   pops.add(formatBtn, t("docFieldFormat"), fmtPanel, fillFormats);
+
+  // TOC options: how many heading levels, page numbers, the leader before them, links.
+  const tocPanel = document.createElement("div");
+  tocPanel.className = "rdoc-pop-body rdoc-toc-opts";
+  const optRow = (label: string, control: HTMLElement) => {
+    const r = document.createElement("label");
+    r.className = "rdoc-pop-row";
+    const sp = document.createElement("span");
+    sp.className = "rdoc-pop-label";
+    sp.textContent = label;
+    r.append(sp, control);
+    return r;
+  };
+  const levelsSel = document.createElement("select");
+  for (let n = 1; n <= 6; n++) levelsSel.add(new Option(String(n), String(n)));
+  const leaderSel = document.createElement("select");
+  leaderSel.add(new Option(t("tocLeaderDots"), "dot"));
+  leaderSel.add(new Option(t("tocLeaderNone"), "none"));
+  const check = () => { const c = document.createElement("input"); c.type = "checkbox"; return c; };
+  const pagesBox = check(), linksBox = check();
+  const leaderRow = optRow(t("tocLeader"), leaderSel);
+  tocPanel.append(optRow(t("tocLevels"), levelsSel), optRow(t("tocPageNumbers"), pagesBox), leaderRow, optRow(t("tocLinks"), linksBox));
+  const fillToc = () => {
+    if (!field) return;
+    const o = tocOptions(field);
+    levelsSel.value = String(Math.min(6, o.levels));
+    pagesBox.checked = o.pages;
+    leaderSel.value = o.leader;
+    linksBox.checked = o.links;
+    leaderRow.hidden = !o.pages;
+  };
+  const applyToc = () => {
+    if (!field) return;
+    setTocOptions(field, { levels: Number(levelsSel.value), pages: pagesBox.checked, leader: leaderSel.value === "none" ? "none" : "dot", links: linksBox.checked });
+    leaderRow.hidden = !pagesBox.checked;
+    changed(field);
+  };
+  for (const c of [levelsSel, leaderSel, pagesBox, linksBox]) c.addEventListener("change", applyToc);
+  pops.add(tocBtn, t("tocOptions"), tocPanel, fillToc);
 
   const caretAt = (node: Node, after: boolean) => {
     const sel = window.getSelection();
@@ -191,9 +238,15 @@ export function setupFieldBar(deps: FieldBarDeps) {
     field = el;
     el.classList.add("is-selected");
     const k = kind(el);
-    updateBtn.hidden = k === "PAGE" || k === "NUMPAGES";
-    formatBtn.hidden = !(k === "PAGE" || k === "NUMPAGES" || k === "DATE" || k === "TIME");
+    const kept = k !== "TOC" && !KINDS.has(k); // saved with its own instruction, as read
+    const asRead = el.hasAttribute("data-field-instr"); // the writer ignores a format change then
+    updateBtn.hidden = k === "PAGE" || k === "NUMPAGES" || kept;
+    formatBtn.hidden = asRead || !(k === "PAGE" || k === "NUMPAGES" || k === "DATE" || k === "TIME");
+    codeLabel.hidden = !kept;
+    codeLabel.textContent = kept ? k : "";
+    codeLabel.title = kept ? `${el.getAttribute("data-field-instr") ?? k}\n${t("docFieldKept")}` : "";
     textBtn.hidden = k === "TOC";
+    tocBtn.hidden = k !== "TOC";
     bar.hidden = false;
     place();
   };
@@ -207,15 +260,37 @@ export function setupFieldBar(deps: FieldBarDeps) {
     if (e.key === "Escape" && field && (bar.contains(document.activeElement) || pops.contains(document.activeElement))) { e.preventDefault(); hide(); }
   };
   const onScroll = () => { if (field) place(); };
+  /** Update every field the editor can recompute: dates, times, author, file name; the layout
+      then renumbers pages, captions, cross-references and tables of contents. */
+  const updateAll = () => {
+    const hosts = new Set<HTMLElement>();
+    for (const el of Array.from(wrap.querySelectorAll<HTMLElement>(".docx-field[data-field]"))) {
+      if (!inDoc(el) || el.hasAttribute("data-field-instr")) continue;
+      const v = valueOf(el);
+      if (v === null || v === el.textContent) continue;
+      el.textContent = v;
+      const h = el.closest<HTMLElement>(".docxedit-hf-clone, .docxedit-note");
+      if (h) hosts.add(h);
+    }
+    for (const h of hosts) h.dispatchEvent(new Event("input", { bubbles: true }));
+    mark();
+    reflow();
+  };
+  const onF9 = (e: KeyboardEvent) => {
+    if (e.key === "F9" && !e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && inDoc(e.target as Node)) { e.preventDefault(); updateAll(); }
+  };
   wrap.addEventListener("click", onClick);
   wrap.addEventListener("keydown", onKey);
+  wrap.addEventListener("keydown", onF9);
   wrap.addEventListener("scroll", onScroll, true);
   return {
     select,
     hide,
+    updateAll,
     teardown: () => {
       wrap.removeEventListener("click", onClick);
       wrap.removeEventListener("keydown", onKey);
+      wrap.removeEventListener("keydown", onF9);
       wrap.removeEventListener("scroll", onScroll, true);
       pops.teardown();
       bar.remove();

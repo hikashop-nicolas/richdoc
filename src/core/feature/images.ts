@@ -88,12 +88,37 @@ export function setupImages(deps: ImagesDeps) {
     if (!img) { const b = behindAt(e.clientX, e.clientY, regions); if (b?.tagName === "IMG") img = b as HTMLImageElement; }
     selectImg(img && wrap.contains(img) ? img : null);
   });
+  // The picture next to a collapsed caret, on the side an arrow key moves to.
+  const pictureBeside = (forward: boolean): HTMLImageElement | null => {
+    const sel = window.getSelection();
+    if (!sel || !sel.rangeCount || !sel.isCollapsed) return null;
+    const r = sel.getRangeAt(0);
+    let n: Node | null = r.startContainer;
+    if (n.nodeType === 3) {
+      const len = (n as Text).length;
+      if (forward ? r.startOffset < len : r.startOffset > 0) return null;
+      // Out of the inline wrappers (bold, a link...) the text ends in, never out of its block.
+      while (n && !(forward ? n.nextSibling : n.previousSibling) && n.parentElement && /^(SPAN|B|I|U|S|STRONG|EM|A|SUB|SUP|FONT|MARK)$/.test(n.parentElement.tagName)) n = n.parentElement;
+      n = n && (forward ? n.nextSibling : n.previousSibling);
+    } else n = n.childNodes[forward ? r.startOffset : r.startOffset - 1] ?? null;
+    const el = n?.nodeType === 1 ? (n as Element) : null;
+    const img = el?.tagName === "IMG" ? (el as HTMLImageElement) : el?.querySelector<HTMLImageElement>(":scope > img");
+    return img && el && (el.tagName === "IMG" || el.getAttribute("contenteditable") === "false") ? img : null;
+  };
   for (const r of regions)
     r.addEventListener("keydown", (e) => {
       if (selImg && (e.key === "Delete" || e.key === "Backspace")) {
         e.preventDefault();
         deleteSelImg();
+        return;
       }
+      // Shift+arrow selects the picture beside the caret; Escape or a plain arrow lets it go.
+      if (e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey && (e.key === "ArrowRight" || e.key === "ArrowLeft")) {
+        const img = selImg ? null : pictureBeside(e.key === "ArrowRight");
+        if (img) { e.preventDefault(); selectImg(img); }
+        return;
+      }
+      if (selImg && (e.key === "Escape" || e.key.startsWith("Arrow"))) selectImg(null);
     });
   scroll.addEventListener("scroll", placeHandle);
   // Persist a resize: new images use the width/height attributes; existing ones carry the

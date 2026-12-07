@@ -55,13 +55,14 @@ export interface ToolbarDeps {
   insertChart?: () => void; // insert a chart and open its dialog
   insertFormField?: (kind: FieldKind) => void; // insert a form field / content control
   editBand?: (kind: "header" | "footer") => void; // go to (or start) the header / footer
+  updateAllFields?: () => void; // recompute every field (F9)
 }
 
 export function setupToolbar(deps: ToolbarDeps) {
   const {
     toolbar, wrap, doc, regions, caps, options, parts, adapter, getActiveEl, mark, undo, redo, positionCards,
     addThreadCard, setActiveComment, allocId, freshParaId, insertImage, styleBar,
-    newStyles, newStyleCss, vertical, insertSectionBreak, insertNote, insertShape, shapeGallery, shapeTextBox = true, insertChart, editBand, insertFormField,
+    newStyles, newStyleCss, vertical, insertSectionBreak, insertNote, insertShape, shapeGallery, shapeTextBox = true, insertChart, editBand, insertFormField, updateAllFields,
   } = deps;
 
   // An element counts as an editing host when it is inside the body/header/footer regions, or
@@ -1856,11 +1857,11 @@ export function setupToolbar(deps: ToolbarDeps) {
   });
 
   // --- Bookmarks, cross-references, captions and links (own module: shared target helpers) --------
-  const { insertBookmark, openCaptionDialog, openXrefDialog, openLinkDialog: openLink } = setupReferences({
+  const { insertBookmark, openCaptionDialog, openXrefDialog, openLinkDialog: openLink, teardown: teardownRefs } = setupReferences({
     doc, wrap, mark, exec, captureSel, restoreSel, getActiveEl,
   });
   openLinkDialog = openLink;
-  const equation = caps.equations ? setupEquation({ doc, wrap, mark, captureSel, restoreSel }) : null;
+  const equation = caps.equations ? setupEquation({ doc, wrap, mark, captureSel, restoreSel, inHost: inEditingHost, display: !!caps.equationDisplay }) : null;
   // Special characters insert as plain text, so the picker works on both formats without gating.
   const symbols = setupSymbols({ doc, wrap, mark, getActiveEl, captureSel, restoreSel });
 
@@ -1955,6 +1956,7 @@ export function setupToolbar(deps: ToolbarDeps) {
         [fieldIcon, t("fieldTime"), () => insertInfoField("TIME", fieldNow().toLocaleTimeString())],
         [fieldIcon, t("fieldAuthor"), () => insertInfoField("AUTHOR", options.author || t("fieldAuthor"))],
         [fieldIcon, t("fieldFileName"), () => insertInfoField("FILENAME", options.fileName || t("fieldFileName"))],
+        updateAllFields && [fieldIcon, t("fieldUpdateAll"), updateAllFields],
       ] : []],
     ];
     for (const [title, entries] of sections) {
@@ -2279,6 +2281,7 @@ export function setupToolbar(deps: ToolbarDeps) {
     touchBar.teardown();
     shortcuts.teardown();
     equation?.teardown();
+    teardownRefs();
     symbols.teardown();
     window.clearTimeout(syncTimer);
     fontPicker.teardown();

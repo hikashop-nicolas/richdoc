@@ -1,6 +1,8 @@
 // docx WRITE: rebuild a .docx archive from edited HTML, preserving every untouched part.
 // Pure HTML -> XML (body, header/footer, comments, reactions, replies, page margins); the
 // read half lives in ./read.
+import { parsePictureBorder } from "../../core/picture-look";
+import { tocEdited, tocInstr, tocOptions } from "../../core/toc";
 import { galleryPreset, setAvLst, shapeAdjust } from "./shape-hooks";
 import { strFromU8, strToU8, unzipSync, zipSync } from "fflate";
 import { zipAsync } from "../../core/zip";
@@ -299,13 +301,52 @@ function buildImageRun(ctx: DocxCtx, img: HTMLElement): Element | null {
       const container = drawing.firstElementChild; // wp:inline or wp:anchor
       drawing.replaceChild(makeContainer(ctx.doc, graphic, docPr, cx, cy, layout), container!);
       relinkBlip(ctx, graphic, img);
+      applyPicLook(ctx, graphic, img);
       return run;
     }
     if (run) { resizeVml(run, img); layoutVml(run, img); relinkVml(ctx, run, img); }
     return run; // non-DrawingML (VML, an embedded object): as read, sized, placed and relinked again
   }
   const src = img.getAttribute("src") ?? "";
-  return src.startsWith("data:") ? buildImageDrawing(ctx, src, w, h, layout, alt) : null;
+  const run = src.startsWith("data:") ? buildImageDrawing(ctx, src, w, h, layout, alt) : null;
+  if (run) applyPicLook(ctx, run, img);
+  return run;
+}
+
+/** The rotation, flip and line set in the editor, on the picture's pic:spPr; values the editor
+    never set (no attribute) stay as the file had them. */
+function applyPicLook(ctx: DocxCtx, root: Element, img: HTMLElement): void {
+  const spPr = root.getElementsByTagName("pic:spPr")[0];
+  if (!spPr) return;
+  const rot = img.getAttribute("data-rdoc-rot"), flip = img.getAttribute("data-rdoc-flip"), border = img.getAttribute("data-rdoc-border");
+  if (rot !== null || flip !== null) {
+    let xfrm = Array.from(spPr.children).find((c) => c.localName === "xfrm");
+    if (!xfrm) { xfrm = ctx.doc.createElementNS(A_NS, "a:xfrm"); spPr.insertBefore(xfrm, spPr.firstChild); }
+    if (rot !== null) {
+      const r = Math.round((((Number(rot) || 0) % 360) + 360) % 360 * 60000);
+      if (r) xfrm.setAttribute("rot", String(r)); else xfrm.removeAttribute("rot");
+    }
+    if (flip !== null) {
+      if (flip.includes("h")) xfrm.setAttribute("flipH", "1"); else xfrm.removeAttribute("flipH");
+      if (flip.includes("v")) xfrm.setAttribute("flipV", "1"); else xfrm.removeAttribute("flipV");
+    }
+  }
+  if (border !== null) {
+    for (const c of Array.from(spPr.children)) if (c.localName === "ln") spPr.removeChild(c);
+    const b = parsePictureBorder(border);
+    if (b) {
+      const ln = ctx.doc.createElementNS(A_NS, "a:ln");
+      ln.setAttribute("w", String(Math.round(b.pt * 12700)));
+      const fill = ctx.doc.createElementNS(A_NS, "a:solidFill");
+      const clr = ctx.doc.createElementNS(A_NS, "a:srgbClr");
+      clr.setAttribute("val", b.color.slice(1).toUpperCase());
+      fill.appendChild(clr);
+      ln.appendChild(fill);
+      // a:ln comes after the geometry and fill, before effects and extensions.
+      const next = Array.from(spPr.children).find((c) => ["effectLst", "effectDag", "scene3d", "sp3d", "extLst"].includes(c.localName));
+      spPr.insertBefore(ln, next ?? null);
+    }
+  }
 }
 
 /** A caps setting from an element's own style: on, explicitly off, else inherited. */
@@ -534,6 +575,16 @@ function pageBreakRun(ctx: DocxCtx): Element {
 }
 
 /** Re-parse a passthrough fragment (stored in data-docx-xml) into the output document. */
+// w:tblPr children in schema order, for putting a property in its place.
+const TBLPR_ORDER = ["w:tblStyle", "w:tblpPr", "w:tblOverlap", "w:bidiVisual", "w:tblStyleRowBandSize", "w:tblStyleColBandSize", "w:tblW", "w:jc", "w:tblCellSpacing", "w:tblInd", "w:tblBorders", "w:shd", "w:tblLayout", "w:tblCellMar", "w:tblLook", "w:tblCaption", "w:tblDescription", "w:tblPrChange"];
+/** Replace (or add, in schema order) one child of a w:tblPr. */
+function setTblPr(_ctx: DocxCtx, tblPr: Element, el: Element): void {
+  for (const old of Array.from(tblPr.children)) if (old.tagName === el.tagName) tblPr.removeChild(old);
+  const at = TBLPR_ORDER.indexOf(el.tagName);
+  const next = Array.from(tblPr.children).find((c) => TBLPR_ORDER.indexOf(c.tagName) > at);
+  tblPr.insertBefore(el, next ?? null);
+}
+
 function importPassthrough(ctx: DocxCtx, xml: string): Element | null {
   try {
     const frag = new DOMParser().parseFromString(xml, "application/xml");
@@ -545,6 +596,7 @@ function importPassthrough(ctx: DocxCtx, xml: string): Element | null {
 }
 
 const NS_MC = "http://schemas.openxmlformats.org/markup-compatibility/2006";
+const NS_M = "http://schemas.openxmlformats.org/officeDocument/2006/math";
 const NS_WPS = "http://schemas.microsoft.com/office/word/2010/wordprocessingShape";
 const NS_WPG = "http://schemas.microsoft.com/office/word/2010/wordprocessingGroup";
 const NS_A = "http://schemas.openxmlformats.org/drawingml/2006/main";
@@ -584,6 +636,43 @@ function setShapePaint(spPr: Element, look: ReturnType<typeof shapeLookOf>): voi
   else ln.appendChild(a("a:noFill"));
   for (const c of keep) ln.appendChild(c);
   spPr.insertBefore(ln, after);
+}
+
+/** A shape's rotation, fill transparency, dashes, text insets and vertical anchor, from its
+ *  box's and text body's CSS, onto its wps:spPr and wps:bodyPr. */
+function applyShapeExtras(spPr: Element, bodyPr: Element | undefined, el: HTMLElement): void {
+  const box = el.querySelector<HTMLElement>(":scope > .docx-shape-box");
+  if (!box) return;
+  const doc = spPr.ownerDocument;
+  const kidOf = (p: Element | undefined, name: string) => Array.from(p?.children ?? []).find((c) => c.localName === name);
+  const deg = Number(/rotate\(\s*(-?[\d.]+)deg/.exec(box.style.transform)?.[1]) || 0;
+  const xfrm = kidOf(spPr, "xfrm");
+  const rot = Math.round(((deg % 360) + 360) % 360 * 60000);
+  if (xfrm) { if (rot) xfrm.setAttribute("rot", String(rot)); else xfrm.removeAttribute("rot"); }
+  const clr = kidOf(kidOf(spPr, "solidFill"), "srgbClr");
+  const a = /rgba\([^)]*,\s*([\d.]+)\s*\)/.exec(box.style.backgroundColor)?.[1];
+  if (clr) {
+    for (const c of Array.from(clr.children)) if (c.localName === "alpha") c.remove();
+    if (a !== undefined && Number(a) < 1) { const al = doc.createElementNS(NS_A, "a:alpha"); al.setAttribute("val", String(Math.round(Number(a) * 100000))); clr.appendChild(al); }
+  }
+  const ln = kidOf(spPr, "ln");
+  if (ln) {
+    for (const c of Array.from(ln.children)) if (c.localName === "prstDash" || c.localName === "custDash") c.remove();
+    const st = box.style.borderTopStyle;
+    if (st === "dashed" || st === "dotted") {
+      const d = doc.createElementNS(NS_A, "a:prstDash");
+      d.setAttribute("val", st === "dashed" ? "dash" : "sysDot");
+      const after = Array.from(ln.children).find((c) => !/^(noFill|solidFill|gradFill|pattFill)$/.test(c.localName)) ?? null;
+      ln.insertBefore(d, after);
+    }
+  }
+  const body = box.querySelector<HTMLElement>(":scope > .docx-shape-body");
+  if (bodyPr && body) {
+    const pad = [body.style.paddingTop, body.style.paddingRight, body.style.paddingBottom, body.style.paddingLeft].map((v) => parseFloat(v));
+    ["tIns", "rIns", "bIns", "lIns"].forEach((k, i) => { if (Number.isFinite(pad[i]!)) bodyPr.setAttribute(k, String(Math.round((pad[i]! * PX_EMU) / 360) * 360)); }); // on a 0.01 mm grid
+    const jc = body.style.justifyContent;
+    bodyPr.setAttribute("anchor", jc === "center" ? "ctr" : jc === "flex-end" ? "b" : "t");
+  }
 }
 
 /** Rebuild a w:txbxContent from an edited text box body. */
@@ -644,6 +733,7 @@ function shapeRun(ctx: DocxCtx, el: HTMLElement): Element | null {
       const aExt = spPr?.getElementsByTagNameNS(NS_A, "xfrm")[0]?.getElementsByTagNameNS(NS_A, "ext")[0];
       if (aExt && look.w && look.h) { aExt.setAttribute("cx", String(look.w)); aExt.setAttribute("cy", String(look.h)); }
       if (spPr) setShapePaint(spPr, look);
+      if (spPr) applyShapeExtras(spPr, Array.from(sps[0]!.children).find((c) => c.localName === "bodyPr"), el);
     } else if (sps.length > 1) {
       // A group: its new size goes on the group (its members keep their child coordinates, which
       // Word stretches to it); each member box carries its own look, in the members' order.
@@ -845,6 +935,7 @@ function newShapeRun(ctx: DocxCtx, el: HTMLElement, body: Element | undefined): 
   if (!run) return null;
   const spPr = run.getElementsByTagNameNS(NS_WPS, "spPr")[0];
   if (spPr) setShapePaint(spPr, look);
+  if (spPr) applyShapeExtras(spPr, run.getElementsByTagNameNS(NS_WPS, "bodyPr")[0], el);
   const adj = shapeAdjust(el);
   if (spPr && adj) setAvLst(spPr, adj);
   const ln = spPr?.getElementsByTagNameNS(NS_A, "ln")[0];
@@ -1035,7 +1126,10 @@ function appendInline(ctx: DocxCtx, node: Node, parent: Element, f: Fmt, del = f
       const stash0 = el.getAttribute("data-docx-xml");
       const math = el.querySelector("math");
       const xml = stash0 ?? (math ? mathmlToOmml(math) : null);
-      if (xml) { const node = importPassthrough(ctx, xml); if (node) parent.appendChild(node); }
+      // An equation on its own line goes in an m:oMathPara.
+      const display = math?.getAttribute("display") === "block";
+      const node = xml ? importPassthrough(ctx, display ? `<m:oMathPara xmlns:m="${NS_M}">${xml}</m:oMathPara>` : xml) : null;
+      if (node) parent.appendChild(node);
       continue;
     }
     if (tag === "span" && el.classList.contains("rdoc-field")) {
@@ -1563,6 +1657,21 @@ function buildNewTable(ctx: DocxCtx, tableEl: HTMLElement): Element {
     tblPr.appendChild(ind);
   }
 
+  // Width and alignment set in the table properties popover.
+  if (tableEl.hasAttribute("data-rdoc-tprops")) {
+    const css = (tableEl as HTMLElement).style.width;
+    const w = ctx.doc.createElementNS(W, "w:tblW");
+    if (css.endsWith("%")) { w.setAttributeNS(W, "w:w", String(Math.round(parseFloat(css) * 50))); w.setAttributeNS(W, "w:type", "pct"); }
+    else if (parseFloat(css) > 0) { w.setAttributeNS(W, "w:w", String(Math.round(parseFloat(css) * 15))); w.setAttributeNS(W, "w:type", "dxa"); }
+    else { w.setAttributeNS(W, "w:w", "0"); w.setAttributeNS(W, "w:type", "auto"); }
+    setTblPr(ctx, tblPr, w);
+    const al = tableEl.getAttribute("data-rdoc-talign");
+    const jc = ctx.doc.createElementNS(W, "w:jc");
+    jc.setAttributeNS(W, "w:val", al === "center" ? "center" : "right");
+    if (al === "center" || al === "right") setTblPr(ctx, tblPr, jc);
+    else for (const old of Array.from(tblPr.getElementsByTagName("w:jc"))) old.parentNode?.removeChild(old);
+  }
+
   // Column widths from a <colgroup> (px) take precedence: it only exists once a column was
   // dragged to resize, so untouched tables keep their preserved grid.
   const cgEl = tableEl.querySelector(":scope > colgroup");
@@ -1865,7 +1974,6 @@ function appendBlockInner(ctx: DocxCtx, body: Element, node: Node): void {
 /** Emit a table of contents as a complex TOC field: the begin/instr/separate lead the first
     entry paragraph, the cached entries follow, and the end closes the last. Word can update it. */
 function appendTOC(ctx: DocxCtx, body: Element, el: HTMLElement): void {
-  const switches = el.getAttribute("data-field-instr"); // a TOC read from the file keeps its switches
   const fldChar = (type: string): Element => {
     const r = ctx.doc.createElementNS(W, "w:r");
     const fc = ctx.doc.createElementNS(W, "w:fldChar");
@@ -1877,7 +1985,7 @@ function appendTOC(ctx: DocxCtx, body: Element, el: HTMLElement): void {
     const r = ctx.doc.createElementNS(W, "w:r");
     const it = ctx.doc.createElementNS(W, "w:instrText");
     it.setAttribute("xml:space", "preserve");
-    it.textContent = switches ? ` ${switches} ` : ' TOC \\o "1-3" \\h \\z \\u ';
+    it.textContent = tocInstr(el);
     r.appendChild(it);
     return r;
   };
@@ -1890,7 +1998,7 @@ function appendTOC(ctx: DocxCtx, body: Element, el: HTMLElement): void {
   }
   rows.forEach((row, i) => {
     const p = ctx.doc.createElementNS(W, "w:p");
-    const lvl = /toc-h([1-3])/.exec(row.className)?.[1] ?? "1";
+    const lvl = /toc-h([1-9])/.exec(row.className)?.[1] ?? "1";
     const pPr = ctx.doc.createElementNS(W, "w:pPr");
     const st = ctx.doc.createElementNS(W, "w:pStyle");
     st.setAttributeNS(W, "w:val", `TOC${lvl}`);
@@ -1898,11 +2006,16 @@ function appendTOC(ctx: DocxCtx, body: Element, el: HTMLElement): void {
     p.appendChild(pPr);
     if (i === 0) p.append(fldChar("begin"), instr(), fldChar("separate"));
     p.appendChild(makeRun(ctx, row.querySelector(".docx-field-toc-text")?.textContent ?? "", FMT0));
-    const tab = ctx.doc.createElementNS(W, "w:r");
-    tab.appendChild(ctx.doc.createElementNS(W, "w:tab"));
-    p.appendChild(tab);
     const page = row.querySelector(".docx-field-toc-page")?.textContent ?? "";
-    if (page) p.appendChild(makeRun(ctx, page, FMT0));
+    if (page) {
+      // A leader chosen in the editor: a tab to the right margin with that leader (w:ptab).
+      const tab = ctx.doc.createElementNS(W, "w:r");
+      const leader = tocEdited(el) ? tocOptions(el).leader : null;
+      const tabEl = ctx.doc.createElementNS(W, leader ? "w:ptab" : "w:tab");
+      if (leader) { tabEl.setAttributeNS(W, "w:relativeTo", "margin"); tabEl.setAttributeNS(W, "w:alignment", "right"); tabEl.setAttributeNS(W, "w:leader", leader); }
+      tab.appendChild(tabEl);
+      p.append(tab, makeRun(ctx, page, FMT0));
+    }
     if (i === rows.length - 1) p.appendChild(fldChar("end"));
     body.appendChild(p);
   });

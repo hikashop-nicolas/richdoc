@@ -119,3 +119,80 @@ describe("image bar position", { timeout: 30000 }, () => {
     host.remove();
   });
 });
+
+describe("image bar from the keyboard", { timeout: 30000 }, () => {
+  it("selects a picture with Shift+arrow, reaches the bar with Alt+F10 and says what is on", async () => {
+    const f = FORMATS[0];
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    const ed = f.open(host, await withPicture(f, ' data-rdoc-wrap="square" data-rdoc-align="left"'));
+    const doc = host.querySelector<HTMLElement>(".docxedit-doc")!;
+    const img = doc.querySelector<HTMLImageElement>("img")!;
+    const text = img.previousSibling as Text;
+    doc.focus();
+    const r = document.createRange();
+    r.setStart(text, text.length);
+    r.collapse(true);
+    getSelection()!.removeAllRanges();
+    getSelection()!.addRange(r);
+    doc.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", shiftKey: true, bubbles: true }));
+    expect(img.classList.contains("sel")).toBe(true);
+    const bar = host.querySelector<HTMLElement>('.docxedit-imgbar[aria-label="Picture (Alt+F10)"]')!;
+    expect(bar.getAttribute("role")).toBe("toolbar");
+    expect(bar.hidden).toBe(false);
+    const square = bar.querySelector<HTMLButtonElement>('button[aria-label="Square"]') ?? Array.from(bar.querySelectorAll("button")).find((b) => b.classList.contains("is-on"))!;
+    expect(square.getAttribute("aria-pressed")).toBe("true");
+    doc.dispatchEvent(new KeyboardEvent("keydown", { key: "F10", altKey: true, bubbles: true }));
+    expect(bar.contains(document.activeElement)).toBe(true);
+    let back = false;
+    doc.focus = () => { back = true; }; // a div is not focusable in jsdom
+    (document.activeElement as HTMLElement).dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    expect(back).toBe(true);
+    doc.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    expect(img.classList.contains("sel")).toBe(false);
+    ed.destroy();
+    host.remove();
+  });
+});
+
+describe("picture rotation, flip and border", { timeout: 30000 }, () => {
+  for (const f of FORMATS) {
+    it(`turns, flips and frames a picture, saved in ${f.name}`, async () => {
+      const m = mount(f, await withPicture(f));
+      const rot = m.btn("Rotate or flip"), border = m.btn("Picture border");
+      if (f.name === "doc") {
+        expect(rot).toBeUndefined();
+        expect(border).toBeUndefined();
+        m.done();
+        return;
+      }
+      expect(rot.hidden).toBe(false);
+      rot.click();
+      const panelBtn = (label: string) => m.host.querySelector<HTMLButtonElement>(`.rdoc-pop button[aria-label="${label}"]`)!;
+      expect(panelBtn("Rotate right 90°").hidden).toBe(f.name !== "docx");
+      if (f.name === "docx") panelBtn("Rotate right 90°").click();
+      panelBtn("Flip horizontally").click();
+      border.click();
+      const pop = m.host.querySelector<HTMLElement>('.rdoc-pop[aria-label="Picture border"]')!;
+      const w = pop.querySelector<HTMLSelectElement>("select")!;
+      w.value = "2.25";
+      w.dispatchEvent(new Event("change"));
+      const other = pop.querySelector<HTMLInputElement>('input[type="color"]')!;
+      other.value = "#ff0000";
+      other.dispatchEvent(new Event("input"));
+      expect(m.img.getAttribute("data-rdoc-border")).toBe("2.25pt #ff0000");
+      expect(m.img.style.transform).toContain("scale(-1, 1)");
+      const out = await m.savedImg();
+      expect(out.getAttribute("data-rdoc-flip")).toBe("h");
+      expect(out.getAttribute("data-rdoc-border")).toBe("2.25pt #ff0000");
+      if (f.name === "docx") expect(out.getAttribute("data-rdoc-rot")).toBe("90");
+      // Taken off again: the border goes, the flip is undone.
+      pop.querySelector<HTMLButtonElement>('button[aria-label="No border"]')!.click();
+      panelBtn("Flip horizontally").click();
+      const back = await m.savedImg();
+      expect(back.hasAttribute("data-rdoc-border")).toBe(false);
+      expect(back.hasAttribute("data-rdoc-flip")).toBe(false);
+      m.done();
+    });
+  }
+});

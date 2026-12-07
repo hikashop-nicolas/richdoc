@@ -1,5 +1,6 @@
 // docx READ: parse a .docx archive into editable HTML, header/footer, comments, fonts and
 // page geometry. Pure XML -> HTML; the write half lives in ./write.
+import { pictureLookAttrs, withStyle } from "../../core/picture-look";
 import { strFromU8, unzipSync } from "fflate";
 import { t } from "../../core/i18n";
 import { bytesToBase64, imageLayoutAttrs, placeholderPictureUrl } from "../../core/util";
@@ -225,6 +226,22 @@ function croppedUrl(dataUrl: string, l: number, t: number, r: number, b: number,
 }
 
 /** Render an image-bearing run (w:drawing / w:pict) to an <img>, preserving the run. */
+/** A DrawingML picture's rotation, flip and plain line (pic:spPr), as the editor's attributes. */
+function picLook(run: Element): { attrs: string; css: string } {
+  const spPr = run.getElementsByTagName("pic:spPr")[0];
+  const xfrm = kid(spPr, "a:xfrm");
+  const on = (v: string | null | undefined) => v === "1" || v === "true";
+  const rot = (Number(xfrm?.getAttribute("rot")) || 0) / 60000;
+  const flip = (on(xfrm?.getAttribute("flipH")) ? "h" : "") + (on(xfrm?.getAttribute("flipV")) ? "v" : "");
+  // Only a plain solid line in an RGB colour is offered for editing; any other stays as read.
+  const ln = kid(spPr, "a:ln");
+  const srgb = kid(kid(ln, "a:solidFill"), "a:srgbClr");
+  const clr = srgb?.getAttribute("val");
+  const pt = Math.round(((Number(ln?.getAttribute("w")) || 9525) / 12700) * 100) / 100;
+  const plain = !!ln && !!clr && /^[0-9a-f]{6}$/i.test(clr) && !kid(ln, "a:prstDash") && !kid(srgb, "a:alpha");
+  return pictureLookAttrs(rot, flip, plain ? { pt, color: `#${clr!.toLowerCase()}` } : null);
+}
+
 function imageHtml(run: Element, ctx: RenderCtx): string {
   // SmartArt: the drawing Word saved beside the diagram, shown as a picture (run kept verbatim).
   const gd = run.getElementsByTagName("a:graphicData")[0];
@@ -324,8 +341,9 @@ function imageHtml(run: Element, ctx: RenderCtx): string {
   const [cl, ct, cr, cb] = ["l", "t", "r", "b"].map(cut) as [number, number, number, number];
   const src = (cl || ct || cr || cb) && 100 - cl - cr > 0 && 100 - ct - cb > 0 ? croppedUrl(dataUrl, cl, ct, cr, cb, wpx, cy) : dataUrl;
   const cropAttr = src !== dataUrl ? ` data-rdoc-crop="${[cl, ct, cr, cb].join(",")}"` : "";
+  const look = picLook(run);
   // A floating (anchored) image: its wrap mode + position (lay) render it out of line for the bar.
-  return `<img src="${escapeAttr(src)}" alt="${escapeAttr(altText)}" contenteditable="false"${pass}${dims}${lay}${linkAttr}${vml}${cropAttr}>`;
+  return `<img src="${escapeAttr(src)}" alt="${escapeAttr(altText)}" contenteditable="false"${pass}${dims}${withStyle(lay, look.css)}${look.attrs}${linkAttr}${vml}${cropAttr}>`;
 }
 
 const hasDrawing = (run: Element): boolean =>
@@ -729,7 +747,11 @@ function tableHtml(tbl: Element, ctxIn: RenderCtx): string {
   const indStyle = tStyle.length ? ` style="${tStyle.join(";")}"` : "";
   const tsAttr = ts?.pCss ? ` data-rdoc-tstyle="${escapeAttr(kid(tblPr, "w:tblStyle")!.getAttribute("w:val")!)}"` : "";
   const floatAttr = float ? ` data-rdoc-float="${float.side}"` : "";
-  return `<table class="docx-table" contenteditable="false"${floatAttr}${passthroughAttr(tbl)}${indStyle}${tsAttr}${propAttr("tblpr", tblPr)}${propAttr("tblgrid", tblGrid)}>${rows}</table>`;
+  // Table alignment on the page (w:jc center / right; end and start in strict files).
+  const tjc = kid(tblPr, "w:jc")?.getAttribute("w:val");
+  const talign = tjc === "center" ? "center" : tjc === "right" || tjc === "end" ? "right" : "";
+  const taAttr = talign ? ` data-rdoc-talign="${talign}"` : "";
+  return `<table class="docx-table" contenteditable="false"${floatAttr}${passthroughAttr(tbl)}${indStyle}${tsAttr}${taAttr}${propAttr("tblpr", tblPr)}${propAttr("tblgrid", tblGrid)}>${rows}</table>`;
 }
 
 // ---------------------------------------------------------------------------
@@ -1167,9 +1189,10 @@ function visibleText(root: Element): string {
 }
 // An equation (m:oMath): rendered as MathML, with the original OMML kept in data-docx-xml so an
 // un-edited equation rewrites verbatim. If conversion fails, fall back to opaque passthrough.
-function eqHtml(oMath: Element): string {
+function eqHtml(oMath: Element, display = false): string {
   let mathml = "";
   try { mathml = ommlToMathml(oMath); } catch { /* fall through to passthrough */ }
+  if (display) mathml = mathml.replace('display="inline"', 'display="block"'); // an equation on its own line (oMathPara)
   if (!mathml) return inlinePassthrough(oMath);
   return `<span class="docx-eq" data-rdoc-eq contenteditable="false"${passthroughAttr(oMath)}>${mathml}</span>`;
 }
@@ -1316,7 +1339,7 @@ function inlineChildren(p: Element, ctx: RenderCtx): { html: string; lead: strin
     } else if (el.localName === "oMath") {
       html += eqHtml(el);
     } else if (el.localName === "oMathPara") {
-      for (const om of Array.from(el.children)) if (om.localName === "oMath") html += eqHtml(om);
+      for (const om of Array.from(el.children)) if (om.localName === "oMath") html += eqHtml(om, true);
     } else if (!/Pr$/.test(el.localName)) {
       // A container's own properties (pPr, smartTagPr, ...) are not content. Anything else (content controls, moves, unknown fields, ...) -> preserve.
       html += inlinePassthrough(el);
@@ -1602,7 +1625,7 @@ function tocHtml(paras: Element[], instr: string, extra: string): string {
     const page = cut >= 0 ? text.slice(cut + 1).trim() : "";
     const label = (cut >= 0 ? text.slice(0, cut) : text).replace(/\t/g, " ").trim();
     const style = kid(kid(p, "w:pPr"), "w:pStyle")?.getAttribute("w:val") ?? "";
-    const lvl = Math.min(3, Math.max(1, Number(/(\d)\s*$/.exec(style)?.[1] ?? 1)));
+    const lvl = Math.min(6, Math.max(1, Number(/(\d)\s*$/.exec(style)?.[1] ?? 1)));
     rows += `<div class="docx-field-toc-row toc-h${lvl}"><span class="docx-field-toc-text">${escapeHtml(label)}</span><span class="docx-field-toc-page">${escapeHtml(page)}</span></div>`;
   }
   return `<div class="docx-field-toc" contenteditable="false" data-field="TOC" data-field-instr="${escapeAttr(instr)}" data-rdoc-toc-notitle${extra}>${rows}</div>`;
