@@ -155,6 +155,7 @@ class Builder {
         const no = el.getAttribute("notation") ?? "";
         const body = k.length === 1 ? k[0] : el;
         const inner = k.length === 1 ? unwrap(k[0]) : undefined;
+        if (no === "longdiv") { out.push(tmpl(SEL.LDIV, 0, [this.longdivSlot(el)])); return; }
         if (/\btop\b/.test(no) || /\bbottom\b/.test(no) || no === "underline" || no === "overline") {
           const sel = /\btop\b|overline/.test(no) ? SEL.OBAR : SEL.UBAR;
           const dbl = inner?.localName === "menclose" && inner.getAttribute("notation") === no;
@@ -204,10 +205,24 @@ class Builder {
     return tmpl(1, 0, [line(items), ch(22, "("), ch(22, ")")]); // both sides empty: plain grouping
   }
 
+  // The dividend of a long division sign (temml adds an empty mrow after it).
+  longdivSlot(menclose: Element): MtefLine | null {
+    const k = kids(menclose).filter((c) => !(c.localName === "mrow" && !c.children.length && !text(c).trim()));
+    return k.length === 1 ? this.slot(k[0]) : k.length ? line(this.seq(k)) : null;
+  }
+
+  // A long division with its quotient over it (mover, or msup as temml writes \overset), or null.
+  longdivOver(base: Element | undefined, over: Element | undefined): MtefTmpl | null {
+    if (base?.localName !== "menclose" || base.getAttribute("notation") !== "longdiv" || !over) return null;
+    return tmpl(SEL.LDIV, 1, [this.longdivSlot(base), this.slot(over)]);
+  }
+
   scripts(el: Element, out: MtefObj[]): void {
     const n = el.localName;
     const k = kids(el);
     const base = unwrap(k[0]);
+    const ld = n === "msup" ? this.longdivOver(base, k[1]) : null;
+    if (ld) { out.push(ld); return; }
     // A limit-style name (lim, max ...) with a subscript: the LIM template.
     if (base && (base.localName === "mi" || base.localName === "mo") && FUNCS.has(text(base).trim()) && n === "msub") {
       out.push(tmpl(SEL.LIM, 1, [line(tokenChars(base).map((c) => ({ ...c, tf: TF.FUNCTION }))), this.slot(k[1]), null]));
@@ -232,6 +247,8 @@ class Builder {
     const base = unwrap(k[0]);
     const under = n === "mover" ? undefined : k[1];
     const over = n === "munder" ? undefined : n === "mover" ? k[1] : k[2];
+    const ld = n === "mover" ? this.longdivOver(base, over) : null;
+    if (ld) { out.push(ld); return; }
     const overTok = unwrap(over), underTok = unwrap(under);
     const overMark = overTok?.localName === "mo" ? text(overTok).trim() : "";
     const underMark = underTok?.localName === "mo" ? text(underTok).trim() : "";

@@ -48,6 +48,7 @@ describe("mathml -> mtef", () => {
     "\\oint_C F", "\\left(a+b\\right)^2", "\\left|x\\right|", "\\alpha\\le\\beta\\ne\\Gamma", "\\sin x+\\cos y", "\\hat{x}+\\bar{y}+\\vec{v}",
     "\\begin{pmatrix}a&b\\\\c&d\\end{pmatrix}", "\\lim_{x\\to 0}\\frac{\\sin x}{x}", "\\text{if } x>0", "\\overline{ab}", "\\underbrace{a+b}_{n}",
     "\\overbrace{x+y}^{k}", "f'(x)", "\\mathbf{v}\\cdot\\mathbf{w}", "12.5\\times 10^{-3}", "\\infty", "\\xrightarrow{f}", "\\overrightarrow{AB}",
+    "\\longdiv{144}", "\\overset{12}{\\longdiv{144}}",
   ];
   it("reads back everything it writes, and writes that again unchanged", () => {
     for (const l of LATEX) {
@@ -58,6 +59,18 @@ describe("mathml -> mtef", () => {
       expect(ml, l).not.toBeNull();
       expect(Array.from(writeMtef(mathmlToMtefModel(parse(ml!)))), l).toEqual(Array.from(bytes));
     }
+  });
+});
+
+describe("long division", () => {
+  it("writes and reads the long division template, with its quotient", async () => {
+    const { mathmlToLatex } = await import("../../core/feature/mathml-latex");
+    expect(records("\\longdiv{144}").slice(0, 5)).toEqual([0x0a, 0x01, 0x03, 0x28, 0x00]); // LDIV, no quotient
+    const withQ = writeMtef(mathmlToMtefModel(math("\\overset{12}{\\longdiv{144}}")));
+    expect(Array.from(withQ.subarray(5, 10))).toEqual([0x0a, 0x01, 0x03, 0x28, 0x01]);
+    const ml = mtefModelToMathml(parseMtef(withQ)!)!;
+    expect(ml).toContain('<mover><menclose notation="longdiv"><mn>144</mn></menclose><mn>12</mn></mover>');
+    expect(mathmlToLatex(parse(ml))).toBe("\\overset{12}{\\longdiv{144}}");
   });
 });
 

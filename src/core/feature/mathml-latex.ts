@@ -150,11 +150,13 @@ function nodeLatex(el: Element): string {
       const labeled = k[0] ? braceInner(k[0]) : null; // \overbrace{body}^{label}
       if (labeled) return `${labeled[0]}{${arg(labeled[1])}}^{${arg(k[1])}}`;
       const over = k[1];
+      if (k[0]?.localName === "menclose" && k[0].getAttribute("notation") === "longdiv") return `\\overset{${arg(k[1])}}{${nodeLatex(k[0])}}`; // a quotient over a long division
       const cmd = over && over.localName === "mo" ? ACCENT[(over.textContent ?? "").trim()] : undefined;
       return cmd ? `${cmd}{${arg(k[0])}}` : `${base(k[0])}^{${arg(k[1])}}`;
     }
     case "menclose": {
       const notation = el.getAttribute("notation") ?? "";
+      if (notation === "longdiv") return `\\longdiv{${k.map(nodeLatex).join("")}}`;
       const cmd = notation.includes("bottom") || notation === "underline" ? "\\underline" : "\\overline";
       return `${cmd}{${k.map(nodeLatex).join("")}}`;
     }
