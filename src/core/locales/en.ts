@@ -360,6 +360,11 @@ const dict: Dict = {
   chartLegend_top: "Top",
   chartLegend_left: "Left",
   chartLegend_bottom: "Bottom",
+  chartSeriesN: "Series {n}",
+  chartSampleShare: "Share",
+  chartNotSupported: "{type} (not supported yet)",
+  chartKindSurface: "Surface chart",
+  chartKindOther: "Chart",
   // Shape gallery names (Insert > Shape tooltips).
   shp_line: "Line",
   shp_arrowLine: "Line Arrow",

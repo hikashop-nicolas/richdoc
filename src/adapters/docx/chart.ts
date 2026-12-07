@@ -12,7 +12,9 @@
  * DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT
  * OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE. */
 // Chart parts (c:chartSpace) drawn from their cached data as an SVG in points: bar, column, line,
-// area, pie, doughnut, scatter and radar; other types draw a placeholder. Text widths are estimated.
+// area, pie, doughnut, scatter and radar; 3-D types as their 2-D look, bubble as sized markers, stock
+// as high-low lines. Surface charts draw a placeholder. Text widths are estimated.
+import { t as tr } from "../../core/i18n";
 import { drawingColor } from "./fonts";
 
 // ---- limits (hostile input yields a smaller chart, never a hang) ----
@@ -391,7 +393,11 @@ export function categoryText(v: number, code: string, step: number, date1904: bo
 type Kind = "bar" | "line" | "area" | "pie" | "doughnut" | "scatter" | "radar";
 type Grouping = "clustered" | "stacked" | "percent";
 type Pos = "r" | "l" | "t" | "b";
-const KINDS: Record<string, Kind> = { "c:barChart": "bar", "c:lineChart": "line", "c:areaChart": "area", "c:pieChart": "pie", "c:doughnutChart": "doughnut", "c:scatterChart": "scatter", "c:radarChart": "radar" };
+const KINDS: Record<string, Kind> = {
+  "c:barChart": "bar", "c:lineChart": "line", "c:areaChart": "area", "c:pieChart": "pie", "c:doughnutChart": "doughnut", "c:scatterChart": "scatter", "c:radarChart": "radar",
+  // Drawn as their 2-D equivalent: 3-D types flat, pie of pie as one pie, bubbles on a scatter, stock as lines.
+  "c:bar3DChart": "bar", "c:line3DChart": "line", "c:area3DChart": "area", "c:pie3DChart": "pie", "c:ofPieChart": "pie", "c:bubbleChart": "scatter", "c:stockChart": "line",
+};
 const kindOf = (name: string): Kind | undefined => (Object.prototype.hasOwnProperty.call(KINDS, name) ? KINDS[name] : undefined);
 
 interface DataLabel { x: number; y: number; text: string; inside: boolean }
@@ -409,7 +415,12 @@ interface Series {
   xFmt?: string;
   labels?: boolean;
   raw: (number | null)[];
+  /** Bubble sizes (bubble charts only). */
+  sizes: (number | null)[];
+  /** False when its marker symbol is "none". */
+  marker: boolean;
 }
+interface Stock { hiLow?: Rgb; upDown: boolean; up: Rgb; down: Rgb }
 interface Chart {
   kind: Kind;
   horizontal: boolean;
@@ -433,6 +444,8 @@ interface Chart {
   valFmt: string;
   date1904: boolean;
   plotBorder?: Rgb;
+  bubble?: { scale: number; area: boolean };
+  stock?: Stock;
 }
 
 const resize = <T>(a: T[], n: number, v: T): T[] => { const out = a.slice(0, n); while (out.length < n) out.push(v); return out; };
@@ -447,7 +460,7 @@ function pointColour(c: Chart, j: number, i: number): Rgb {
 }
 function legendEntries(c: Chart): [string, Rgb][] {
   if (c.kind === "pie" || c.kind === "doughnut") return c.cats.map((s, i) => [s || String(i + 1), pointColour(c, 0, i)]);
-  return c.series.map((s, j) => [s.name || `Series ${j + 1}`, seriesColour(c, j)]);
+  return c.series.map((s, j) => [s.name || tr("chartSeriesN", { n: j + 1 }), seriesColour(c, j)]);
 }
 
 // ---- colours ----
@@ -480,9 +493,10 @@ function parseChart(space: Element, theme: Theme): Chart | undefined {
   if (!chart || !plot || !ty) return undefined;
   const kind = kindOf(ty.tagName)!;
   const scatter = kind === "scatter";
+  const isBubble = ty.tagName === "c:bubbleChart";
   const d1904 = child(space, "c:date1904");
   const date1904 = !!d1904 && (attr(d1904, "val") === undefined || truthy(attr(d1904, "val")!));
-  let series = readSeries(ty, scatter, theme);
+  let series = readSeries(ty, scatter, theme, isBubble);
   if (!series.length) return undefined;
   const catEl = children(ty, "c:ser").map((s) => child(s, "c:cat")).find((c) => c);
   let cats = catEl ? labels(catEl, MAX_POINTS, date1904) : [];
@@ -500,6 +514,7 @@ function parseChart(space: Element, theme: Theme): Chart | undefined {
   for (const s of series) {
     s.values = resize(s.values, n, null);
     s.xs = resize(s.xs, n, null);
+    if (isBubble) s.sizes = resize(s.sizes, n, null);
     s.labels = s.labels ?? typeLabels ?? false;
     if (s.labels) s.raw = s.values.slice();
   }
@@ -531,14 +546,28 @@ function parseChart(space: Element, theme: Theme): Chart | undefined {
     valFmt,
     date1904,
     plotBorder: fillColour(child(child(plot, "c:spPr"), "a:ln"), theme),
+    bubble: isBubble ? { scale: clamp(num("c:bubbleScale") ?? 100, 0, 300) / 100, area: valOf(ty, "c:sizeRepresents") !== "w" } : undefined,
+    stock: ty.tagName === "c:stockChart" ? stockOf(ty, theme) : undefined,
   };
 }
 
-function readSeries(ty: Element, scatter: boolean, theme: Theme): Series[] {
+/** High-low lines and up-down bars of a stock chart (open, high, low, close series). */
+function stockOf(ty: Element, theme: Theme): Stock {
+  const hl = child(ty, "c:hiLowLines");
+  const ud = child(ty, "c:upDownBars");
+  return {
+    hiLow: hl ? fillColour(child(child(hl, "c:spPr"), "a:ln"), theme) ?? BLACK : undefined,
+    upDown: !!ud,
+    up: fillColour(child(child(ud, "c:upBars"), "c:spPr"), theme) ?? WHITE,
+    down: fillColour(child(child(ud, "c:downBars"), "c:spPr"), theme) ?? BLACK,
+  };
+}
+
+function readSeries(ty: Element, scatter: boolean, theme: Theme, bubble = false): Series[] {
   let budget = MAX_CELLS;
   const out: Series[] = [];
   for (const ser of children(ty, "c:ser").slice(0, MAX_SERIES)) {
-    const s = parseSeries(ser, scatter, theme, Math.min(budget, MAX_POINTS));
+    const s = parseSeries(ser, scatter, theme, Math.min(budget, MAX_POINTS), bubble);
     budget = Math.max(0, budget - Math.max(s.values.length, s.xs.length));
     out.push(s);
   }
@@ -596,7 +625,7 @@ function textSize(space: Element): number {
   return sz === undefined ? FONT : clamp(sz / 100, 6, 24);
 }
 
-function parseSeries(ser: Element, scatter: boolean, theme: Theme, cap: number): Series {
+function parseSeries(ser: Element, scatter: boolean, theme: Theme, cap: number, bubble: boolean): Series {
   const v = find(child(ser, "c:tx"), "c:v");
   const name = v ? label(ownText(v).trim()) : "";
   const idx = parseUint(valOf(ser, "c:idx")?.trim(), 4_294_967_295);
@@ -615,7 +644,9 @@ function parseSeries(ser: Element, scatter: boolean, theme: Theme, cap: number):
     const i = int(valOf(dpt, "c:idx"));
     if (i !== undefined && i >= 0 && i < points.length) points[i] = fillColour(child(dpt, "c:spPr"), theme);
   }
-  return { name, idx, color, lineW, line, values, xs, points, fmt, xFmt, labels: showValues(child(ser, "c:dLbls")), raw: [] };
+  const sizes = bubble ? numbers(child(ser, "c:bubbleSize"), cap)[0] : [];
+  const markOn = valOf(child(ser, "c:marker"), "c:symbol") !== "none";
+  return { name, idx, color, lineW, line, values, xs, points, fmt, xFmt, labels: showValues(child(ser, "c:dLbls")), raw: [], sizes, marker: markOn };
 }
 
 /** Category labels of a c:cat (string or number cache), capped; numbers in their format code. */
@@ -1041,8 +1072,12 @@ function bars(out: Item[], c: Chart, g: Frame, lbls: DataLabel[]) {
   });
 }
 
-/** Line series; stacked ones are drawn at the running total of the series up to them. */
+const MARKER = 6;
+const dot = (out: Item[], q: [number, number], color: Rgb, d = MARKER, ring?: Rgb) => out.push({ k: "shape", rect: [q[0] - d / 2, q[1] - d / 2, d, d], ellipse: true, fill: color, stroke: ring, sw: ring ? 0.75 : 0 });
+
+/** Line series; stacked ones are drawn at the running total of the series up to them. A series without a line shows its markers. */
 function lines(out: Item[], c: Chart, g: Frame, lbls: DataLabel[]) {
+  if (c.stock) stockMarks(out, c, c.stock, g);
   const total = new Array<number>(g.n).fill(0);
   c.series.forEach((s, j) => {
     if (!hasValues(s)) return;
@@ -1055,8 +1090,23 @@ function lines(out: Item[], c: Chart, g: Frame, lbls: DataLabel[]) {
       p.push([g.catX(i), g.val(y)]);
     }
     p.forEach((q, i) => { const t = labelOf(s, i); if (q && t !== undefined) lbls.push({ x: q[0], y: q[1], text: t, inside: false }); });
-    stroke(out, runs(p), seriesColour(c, j), s.lineW);
+    if (s.line) stroke(out, runs(p), seriesColour(c, j), s.lineW);
+    else if (s.marker) for (const q of p) if (q) dot(out, q, seriesColour(c, j));
   });
+}
+
+/** A stock chart's high-low line per category and, with open and close series, its up-down bar. */
+function stockMarks(out: Item[], c: Chart, st: Stock, g: Frame) {
+  const ss = c.series;
+  const w = g.band() / 2.5;
+  for (let i = 0; i < g.n; i++) {
+    const vs = ss.map((s) => s.values[i]).filter((v): v is number => v !== null && v !== undefined);
+    const x = g.catX(i);
+    if (st.hiLow && vs.length >= 2) stroke(out, seg(x, g.val(Math.max(...vs)), x, g.val(Math.min(...vs))), st.hiLow, 0.75);
+    const o = ss.length >= 4 ? ss[0]!.values[i] ?? null : null, cl = ss.length >= 4 ? ss[ss.length - 1]!.values[i] ?? null : null;
+    if (!st.upDown || o === null || cl === null) continue;
+    out.push({ k: "path", segs: rectSegs(x - w / 2, g.val(Math.max(o, cl)), x + w / 2, g.val(Math.min(o, cl))), fill: cl >= o ? st.up : st.down, stroke: BLACK, sw: 0.75 });
+  }
 }
 
 function areas(out: Item[], c: Chart, g: Frame, lbls: DataLabel[]) {
@@ -1073,9 +1123,11 @@ function areas(out: Item[], c: Chart, g: Frame, lbls: DataLabel[]) {
   });
 }
 
-/** Scatter series as lines, or as small markers when the series has no line. */
+/** Scatter series as lines, or as small markers when the series has no line; bubbles sized by their values. */
 function drawScatter(out: Item[], c: Chart, g: Frame, lbls: DataLabel[]) {
-  const MARKER = 6;
+  // The largest bubble spans a quarter of the plot's smaller side at 100% scale.
+  const biggest = c.series.reduce<number>((m, s) => s.sizes.reduce<number>((n, v) => Math.max(n, Math.abs(v ?? 0)), m), 0);
+  const maxD = Math.min(g.plot.w, g.plot.h) / 4 * (c.bubble?.scale ?? 1);
   c.series.forEach((s, j) => {
     const n = Math.min(s.xs.length, s.values.length);
     const p: ([number, number] | undefined)[] = [];
@@ -1084,8 +1136,15 @@ function drawScatter(out: Item[], c: Chart, g: Frame, lbls: DataLabel[]) {
       p.push(x !== null && x !== undefined && y !== null && y !== undefined ? [g.scatX(x), g.val(y)] : undefined);
     }
     p.forEach((q, i) => { const t = labelOf(s, i); if (q && t !== undefined) lbls.push({ x: q[0], y: q[1] - MARKER / 2, text: t, inside: false }); });
+    if (c.bubble) {
+      p.forEach((q, i) => {
+        const k = biggest > 0 ? Math.abs(s.sizes[i] ?? 0) / biggest : 0;
+        if (q && k > 0) dot(out, q, pointColour(c, j, i), maxD * (c.bubble!.area ? Math.sqrt(k) : k), WHITE);
+      });
+      return;
+    }
     if (s.line) { stroke(out, runs(p), seriesColour(c, j), s.lineW); return; }
-    for (const q of p) if (q) out.push({ k: "shape", rect: [q[0] - MARKER / 2, q[1] - MARKER / 2, MARKER, MARKER], ellipse: true, fill: seriesColour(c, j), sw: 0 });
+    for (const q of p) if (q) dot(out, q, seriesColour(c, j));
   });
 }
 
@@ -1250,17 +1309,7 @@ function titleBlock(out: Item[], t: string, area: Rect): Rect {
   return { ...area, y: area.y + lh + PAD, h: Math.max(1, area.h - lh - PAD) };
 }
 
-const UNSUPPORTED: Record<string, string> = {
-  "c:stockChart": "Stock chart",
-  "c:bubbleChart": "Bubble chart",
-  "c:surfaceChart": "Surface chart",
-  "c:surface3DChart": "Surface chart",
-  "c:ofPieChart": "Pie of pie chart",
-  "c:bar3DChart": "3-D bar chart",
-  "c:line3DChart": "3-D line chart",
-  "c:area3DChart": "3-D area chart",
-  "c:pie3DChart": "3-D pie chart",
-};
+const UNSUPPORTED: Record<string, string> = { "c:surfaceChart": "chartKindSurface", "c:surface3DChart": "chartKindSurface" };
 
 /** A chart of only unsupported types: its frame, title and a line naming the type. */
 function placeholder(out: Item[], space: Element, theme: Theme, w: number, h: number) {
@@ -1276,12 +1325,20 @@ function placeholder(out: Item[], space: Element, theme: Theme, w: number, h: nu
   if (t !== undefined) area = titleBlock(out, t, area);
   const size = textSize(space);
   const lh = size * LINE;
-  const msg = `${Object.prototype.hasOwnProperty.call(UNSUPPORTED, ty.tagName) ? UNSUPPORTED[ty.tagName] : "Chart"} (not supported yet)`;
+  const kind = tr(Object.prototype.hasOwnProperty.call(UNSUPPORTED, ty.tagName) ? UNSUPPORTED[ty.tagName]! : "chartKindOther");
+  const msg = tr("chartNotSupported", { type: kind });
   text(out, { x: area.x, y: area.y + Math.max(0, (area.h - lh) / 2), w: area.w, h: lh }, clipText(msg, area.w, size), size, "center", false);
 }
 
+/** A subtitle line under the title, smaller and not bold. */
+function subtitleBlock(out: Item[], t: string, area: Rect, size: number): Rect {
+  const lh = size * LINE;
+  text(out, { x: area.x, y: area.y, w: area.w, h: lh }, clipText(label(t), area.w, size), size, "center", false);
+  return { ...area, y: area.y + lh + PAD, h: Math.max(1, area.h - lh - PAD) };
+}
+
 /** Items for a chart space sized `w` x `h` points: a placeholder for unsupported types, empty when nothing draws. */
-function chartItems(space: Element, theme: Theme, w: number, h: number): Item[] {
+function chartItems(space: Element, theme: Theme, w: number, h: number, subtitle?: string): Item[] {
   const out: Item[] = [];
   if (!(Number.isFinite(w) && Number.isFinite(h) && w > 0 && h > 0)) return out;
   const c = parseChart(space, theme);
@@ -1289,6 +1346,7 @@ function chartItems(space: Element, theme: Theme, w: number, h: number): Item[] 
   backdrop(out, space, theme, w, h);
   let area: Rect = { x: PAD, y: PAD, w: Math.max(1, w - 2 * PAD), h: Math.max(1, h - 2 * PAD) };
   if (c.title !== undefined) area = titleBlock(out, c.title, area);
+  if (subtitle?.trim()) area = subtitleBlock(out, subtitle.trim(), area, c.textSize + 2);
   if (c.legend) {
     // Word lists bar series in drawing order: reversed for clustered bars and vertically listed stacked columns.
     const vertical = c.legend === "l" || c.legend === "r";
@@ -1352,12 +1410,13 @@ export function parseChartXml(xml: string): Element | undefined {
 /**
  * A chart part (c:chartSpace XML) drawn as a standalone SVG document `widthPt` x `heightPt` points,
  * in the theme `colors` (dk1, lt1, ..., accent1..6 as RRGGBB). Undefined when there is nothing to draw.
+ * `opts.subtitle` adds a line under the title (odt charts have subtitles, docx ones do not).
  */
-export function chartToSvg(chartXml: string, colors: Record<string, string>, widthPt = DEFAULT_W, heightPt = DEFAULT_H): string | undefined {
+export function chartToSvg(chartXml: string, colors: Record<string, string>, widthPt = DEFAULT_W, heightPt = DEFAULT_H, opts?: { subtitle?: string }): string | undefined {
   try {
     const space = parseChartXml(chartXml);
     if (!space) return undefined;
-    const items = chartItems(space, themeOf(colors ?? {}), widthPt, heightPt);
+    const items = chartItems(space, themeOf(colors ?? {}), widthPt, heightPt, typeof opts?.subtitle === "string" ? opts.subtitle : undefined);
     if (!items.length) return undefined;
     const body = items.map(itemSvg).join("");
     return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${num(widthPt)} ${num(heightPt)}" width="${num(widthPt)}pt" height="${num(heightPt)}pt" preserveAspectRatio="none" font-family="Calibri, Carlito, Arial, sans-serif" xml:space="preserve">${body}</svg>`;
