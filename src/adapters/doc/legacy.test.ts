@@ -155,15 +155,19 @@ describe("Word 6 comments, lists and revisions", () => {
 
   it("numbers autonumbered paragraphs and restarts a broken run", () => {
     const num = [13, 10, ...anld6(0, "", ".")], bul = [13, 11, ...anld6(23, "\xb7", "")];
-    const parts = docToParts(ww6Doc({
+    const src = ww6Doc({
       text: ascii("One\rTwo\rPlain\rThree\rDot\r"), ccpText: 24,
       paras: [{ len: 4, papx: num }, { len: 4, papx: num }, { len: 6, papx: [] }, { len: 6, papx: num }, { len: 4, papx: bul }],
-    }));
+    });
+    const parts = docToParts(src);
     const doc = new DOMParser().parseFromString(parts.body, "text/html");
     const labels = Array.from(doc.querySelectorAll("li, p"), (e) => `${(e as HTMLElement).style.listStyleType.replace(/['"]/g, "")}${e.textContent}`);
     expect(labels).toEqual(["1. One", "2. Two", "Plain", "1. Three", "\u2022 Dot"]);
     expect(doc.querySelectorAll("ol").length).toBe(2);
     expect(doc.querySelectorAll("ul").length).toBe(1);
+    // Saved as Word 97, each run keeps its own numbering.
+    const back = new DOMParser().parseFromString(docToHtml(htmlToDoc(parts.body, undefined, undefined, undefined, undefined, { source: src })), "text/html");
+    expect(Array.from(back.querySelectorAll("li"), (e) => `${(e as HTMLElement).style.listStyleType.replace(/['"]/g, "")}${e.textContent}`)).toEqual(["1. One", "2. Two", "1. Three", "\u2022 Dot"]);
   });
 
   it("names the author of a tracked insertion", () => {

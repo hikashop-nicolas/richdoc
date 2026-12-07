@@ -956,7 +956,8 @@ function parseHtml(bodyHtml: string, txbx = false): Para[] {
         // A paragraph read from a .doc list keeps that list and level (data-doc-ilfo / -ilvl).
         const srcIlfo = Number(child.getAttribute("data-doc-ilfo")) || 0;
         const srcIlvl = Math.min(8, Math.max(0, Number(child.getAttribute("data-doc-ilvl")) || 0));
-        const listInfo = srcIlfo > 0 ? { ordered: list?.ordered ?? true, ilvl: srcIlvl, ilfo: srcIlfo, ...styleOf(child) }
+        // def: the tree's own list, used when the source has no list table (a Word 6 file).
+        const listInfo = srcIlfo > 0 ? { ordered: list?.ordered ?? true, ilvl: srcIlvl, ilfo: srcIlfo, def: list?.def, ...styleOf(child) }
           : tag === "li" && list ? { ordered: list.ordered, ilvl: Math.min(8, list.depth), def: list.def } : undefined;
         const indent = tag === "li" && !srcIlfo ? 360 * ((list?.depth ?? 0) + 1) : 0;
         // A section-boundary paragraph: its mark is a section break (0x0C) and it carries the
