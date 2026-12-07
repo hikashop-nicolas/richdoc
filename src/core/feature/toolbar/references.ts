@@ -5,6 +5,7 @@
 // the toolbar creates the buttons that call them.
 import { t } from "../../i18n";
 import { makeDialogAccessible } from "../dialog-a11y";
+import { askText, caretRect } from "../popover";
 import { applyCaption, topBlock, captionText, captionAfter, type CaptionKind } from "../caption";
 
 export interface ReferencesDeps {
@@ -36,11 +37,12 @@ export function setupReferences(deps: ReferencesDeps) {
   };
   // Insert a bookmark: a point at the caret, or a range wrapping the selection (a start marker at the
   // selection start + an end marker at its end, so the spanned text stays referenceable).
-  const insertBookmark = (): void => {
+  const insertBookmark = async (): Promise<void> => {
     captureSel();
-    const name = (window.prompt(t("bookmarkPrompt")) || "").trim();
-    if (!name) return;
+    const name = ((await askText(wrap, { label: t("bookmarkPrompt"), okLabel: t("apply"), cancelLabel: t("cancel"), anchor: caretRect() })) || "").trim();
+    getActiveEl().focus({ preventScroll: true });
     restoreSel();
+    if (!name) return;
     const sel = window.getSelection();
     if (!sel || !sel.rangeCount) return;
     const range = sel.getRangeAt(0);

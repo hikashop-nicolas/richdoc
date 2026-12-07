@@ -1086,7 +1086,7 @@ function inlineToHtml(p: Element, ctx: RenderCtx): string {
       const info = infoFieldKind(instr);
       if (ref) html += xrefHtml(ref.name, ref.fmt, el.textContent ?? "");
       else if (seq) html += seqFieldHtml(seq, el.textContent ?? "");
-      else if (info) html += infoFieldHtml(info, el.textContent ?? "");
+      else if (info) html += infoFieldHtml(info, el.textContent ?? "", instr);
       else html += inlinePassthrough(el); // an unmodeled simple field stays as-is
     } else if (el.tagName === "w:sdt" && sdtFieldHtml(el)) {
       html += sdtFieldHtml(el);
@@ -1427,7 +1427,7 @@ function finishField(field: FieldState): string {
   const seq = parseSeqInstr(field.instr);
   if (seq) return seqFieldHtml(seq, field.result);
   const info = infoFieldKind(field.instr);
-  if (info) return infoFieldHtml(info, field.result);
+  if (info) return infoFieldHtml(info, field.result, field.instr);
   return field.raw; // TOC / unknown: keep the original runs
 }
 // --- form fields ---------------------------------------------------------------------------
@@ -1505,8 +1505,11 @@ function infoFieldKind(instr: string): "PAGE" | "NUMPAGES" | "DATE" | "TIME" | "
     if (new RegExp(`^${k}(\\s|\\\\|$)`).test(t)) return k;
   return null;
 }
-function infoFieldHtml(kind: string, cached: string): string {
-  return `<span class="docx-field" data-field="${kind}" contenteditable="false">${escapeHtml(cached)}</span>`;
+function infoFieldHtml(kind: string, cached: string, instr = ""): string {
+  // The instruction's switches (date pattern, number format) ride along for the writer.
+  const sw = instr.trim().replace(/^\S+\s*/, "").trim();
+  const fa = sw.startsWith("\\") ? ` data-field-fmt="${escapeAttr(sw)}"` : "";
+  return `<span class="docx-field" data-field="${kind}"${fa} contenteditable="false">${escapeHtml(cached)}</span>`;
 }
 
 // Footnote / endnote bodies from word/footnotes.xml or endnotes.xml, keyed by id (skipping the

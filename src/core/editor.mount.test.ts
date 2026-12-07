@@ -21,6 +21,15 @@ beforeAll(() => {
   if (!Range.prototype.getClientRects) Range.prototype.getClientRects = () => Object.assign([], { item: () => null }) as unknown as DOMRectList;
 });
 
+/** Answer the one-line question panel that replaced window.prompt. */
+async function answerAsk(host: HTMLElement, text: string): Promise<void> {
+  const input = host.querySelector<HTMLInputElement>(".rdoc-ask input");
+  if (!input) throw new Error("no question panel");
+  input.value = text;
+  input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+  await new Promise((r) => setTimeout(r, 0));
+}
+
 const DOCX = zipSync({
   "[Content_Types].xml": strToU8("<Types/>"),
   "_rels/.rels": strToU8("<Relationships/>"),
@@ -1089,7 +1098,7 @@ describe("shared engine mount", () => {
     host.remove();
   });
 
-  it("keyboard shortcuts: Ctrl+Shift+F adds furigana, Ctrl+Shift+Enter inserts a section break (docx)", () => {
+  it("keyboard shortcuts: Ctrl+Shift+F adds furigana, Ctrl+Shift+Enter inserts a section break (docx)", async () => {
     const doc = `<?xml version="1.0"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>` +
       "<w:p><w:r><w:t>漢字テスト</w:t></w:r></w:p></w:body></w:document>";
     const docx = zipSync({
@@ -1106,8 +1115,9 @@ describe("shared engine mount", () => {
     const tn = region.querySelector("p")!.firstChild!;
     const r = document.createRange(); r.setStart(tn, 0); r.setEnd(tn, 2);
     const sel = getSelection()!; sel.removeAllRanges(); sel.addRange(r);
-    const orig = window.prompt; window.prompt = () => "かんじ";
+    const orig = window.prompt; window.prompt = () => { throw new Error("native prompt"); };
     try { region.dispatchEvent(new KeyboardEvent("keydown", { key: "F", ctrlKey: true, shiftKey: true, bubbles: true, cancelable: true })); } finally { window.prompt = orig; }
+    await answerAsk(host, "かんじ");
     expect(host.querySelector("ruby")).toBeTruthy();
     // Ctrl+Shift+Enter -> a section break (the doc lays out as sections).
     const p = region.querySelector("p")!;
@@ -1136,10 +1146,11 @@ describe("shared engine mount", () => {
     const r = document.createRange(); r.setStart(tn, 0); r.setEnd(tn, 2);
     const sel = getSelection()!; sel.removeAllRanges(); sel.addRange(r);
     const orig = window.prompt;
-    window.prompt = () => "かんじ";
+    window.prompt = () => { throw new Error("native prompt"); };
     try {
       ([...host.querySelectorAll(".docxedit-insert-item")].find((b) => b.getAttribute("aria-label") === "Furigana") as HTMLElement).click();
     } finally { window.prompt = orig; }
+    await answerAsk(host, "かんじ");
     const ruby = host.querySelector(".docxedit-doc ruby");
     expect(ruby).toBeTruthy();
     expect(ruby!.querySelector("rt")?.textContent).toBe("かんじ");

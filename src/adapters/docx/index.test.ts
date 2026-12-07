@@ -1757,7 +1757,7 @@ describe("list fidelity: nesting and ordered/bullet", () => {
     const xml = strFromU8(unzipSync(htmlToDocx(html, makeDocx(doc)))["word/document.xml"]);
     expect(xml).toMatch(/w:instr=" PAGE "/);
     expect(xml).toMatch(/w:instr=" NUMPAGES "/);
-    expect(xml).toMatch(/w:instr=" DATE "/);
+    expect(xml).toMatch(/w:instr=" DATE \\@ &quot;M\/d\/yyyy&quot; "/); // the date format is kept
   });
 
   it("reads complex (fldChar) REF/PAGEREF and SEQ fields, not just fldSimple", () => {

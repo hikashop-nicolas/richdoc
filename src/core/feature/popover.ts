@@ -142,3 +142,75 @@ export function colorChooser(opts: { noneLabel: string; otherLabel: string; onPi
     },
   };
 }
+
+export interface AskOptions {
+  label: string;
+  value?: string;
+  okLabel: string;
+  cancelLabel: string;
+  /** Screen rectangle to show the panel under (the caret, a button). */
+  anchor?: DOMRect | null;
+}
+
+/** A small panel asking for one line of text, in place of window.prompt. Resolves with the
+    text on OK or Enter, null on Cancel, Escape or a press elsewhere. */
+export function askText(wrap: HTMLElement, o: AskOptions): Promise<string | null> {
+  return new Promise((resolve) => {
+    const el = document.createElement("div");
+    el.className = "rdoc-pop rdoc-ask";
+    el.setAttribute("role", "dialog");
+    el.setAttribute("aria-label", o.label);
+    const body = document.createElement("div");
+    body.className = "rdoc-pop-body";
+    const lab = document.createElement("label");
+    lab.className = "rdoc-ask-label";
+    lab.textContent = o.label;
+    const input = document.createElement("input");
+    input.className = "docxedit-name-input";
+    input.value = o.value ?? "";
+    lab.appendChild(input);
+    const row = document.createElement("div");
+    row.className = "rdoc-pop-row docxedit-dialog-actions";
+    const mk = (text: string, primary: boolean) => {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = primary ? "docxedit-menu-item docxedit-dialog-primary" : "docxedit-menu-item";
+      b.textContent = text;
+      return b;
+    };
+    const cancel = mk(o.cancelLabel, false), ok = mk(o.okLabel, true);
+    row.append(cancel, ok);
+    body.append(lab, row);
+    el.appendChild(body);
+    wrap.appendChild(el);
+    const done = (v: string | null) => {
+      document.removeEventListener("pointerdown", onDown, true);
+      el.remove();
+      resolve(v);
+    };
+    const onDown = (e: PointerEvent) => { if (!el.contains(e.target as Node)) done(null); };
+    document.addEventListener("pointerdown", onDown, true);
+    ok.addEventListener("click", () => done(input.value));
+    cancel.addEventListener("click", () => done(null));
+    el.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); done(null); }
+      else if (e.key === "Enter" && e.target === input) { e.preventDefault(); done(input.value); }
+    });
+    const wr = wrap.getBoundingClientRect();
+    const a = o.anchor && (o.anchor.width || o.anchor.height || o.anchor.top) ? o.anchor : null;
+    fitX(el, wrap, a ? a.left - wr.left : 40);
+    el.style.top = `${Math.max(4, (a ? a.bottom - wr.top : 40) + 6)}px`;
+    input.focus();
+    input.select();
+  });
+}
+
+/** The caret's screen rectangle, or null when there is no selection. */
+export function caretRect(): DOMRect | null {
+  const sel = window.getSelection();
+  if (!sel || !sel.rangeCount) return null;
+  const r = sel.getRangeAt(0);
+  if (typeof r.getClientRects !== "function") return null; // jsdom
+  const rects = r.getClientRects();
+  return rects.length ? rects[rects.length - 1]! : r.getBoundingClientRect();
+}

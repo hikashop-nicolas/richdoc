@@ -8,6 +8,7 @@ import { strFromU8, strToU8, unzipSync, zipSync, type AsyncZippable } from "ffla
 import { zipAsync } from "../../core/zip";
 import { serializeXml } from "../../core/xml-ns";
 import { firstFontFamily, fontSizeToHalfPt, toHex6, imageLayoutFromEl, blockBorders, parseCssBorder } from "../../core/util";
+import { datePatternOf, numFmtOf } from "../../core/fieldfmt";
 import type { BlockBorderSide } from "../../core/util";
 import type { FloatRef, ImageLayout, NewStyle, Note, PageBorder, PageGeometry } from "../../core/types";
 import { NS, fmtKey, FMT0, ODF_ALIGN, importPassthrough, IMG_MIME, equivalentStyleName, odtTableRows } from "./shared";
@@ -244,6 +245,58 @@ interface OdfCtx {
   changes: { id: string; type: "insertion" | "deletion"; author: string; date: string; deleted?: string }[]; // tracked changes to emit
   notesById?: Map<string, Note>; // footnote/endnote bodies, to rebuild inline text:note from refs
   forms?: Element | null; // office:forms as read (form controls), made when a new control needs it
+}
+
+/** A page number or count in the "\\*" format of a field, as style:num-format. */
+function setNumFormat(e: Element, fmt: string | null): void {
+  const nf = numFmtOf(fmt);
+  const v = nf === "lowerRoman" ? "i" : nf === "upperRoman" ? "I" : nf === "lowerLetter" ? "a" : nf === "upperLetter" ? "A" : nf === "decimal" ? "1" : null;
+  if (v) e.setAttributeNS(NS.style, "style:num-format", v);
+}
+
+/** A date or time data style for a Word pattern in the automatic styles; returns its name. */
+function dataStyle(ctx: OdfCtx, pattern: string, time: boolean): string {
+  const key = `data:${time ? "t" : "d"}:${pattern}`;
+  const had = ctx.created.get(key);
+  if (had) return had;
+  const N = "urn:oasis:names:tc:opendocument:xmlns:datastyle:1.0";
+  const taken = new Set(Array.from(ctx.auto.children).map((c) => c.getAttribute("style:name")));
+  let i = 1;
+  while (taken.has(`N_rdoc${i}`)) i++;
+  const name = `N_rdoc${i}`;
+  const st = ctx.doc.createElementNS(N, time ? "number:time-style" : "number:date-style");
+  st.setAttributeNS(NS.style, "style:name", name);
+  const part = (tag: string, long?: boolean, textual?: boolean) => {
+    const c = ctx.doc.createElementNS(N, `number:${tag}`);
+    if (long) c.setAttributeNS(N, "number:style", "long");
+    if (textual) c.setAttributeNS(N, "number:textual", "true");
+    st.appendChild(c);
+  };
+  const text = (v: string) => {
+    const last = st.lastElementChild;
+    if (last?.localName === "text") last.textContent += v;
+    else { const c = ctx.doc.createElementNS(N, "number:text"); c.textContent = v; st.appendChild(c); }
+  };
+  let rest = pattern;
+  const re = /^('[^']*'|yyyy|yy|MMMM|MMM|MM|M|dddd|ddd|dd|d|HH|H|hh|h|mm|m|ss|s|AM\/PM|am\/pm)/;
+  while (rest) {
+    const m = re.exec(rest);
+    if (!m) { text(rest[0]!); rest = rest.slice(1); continue; }
+    const tok = m[1]!;
+    rest = rest.slice(tok.length);
+    if (tok.startsWith("'")) text(tok.slice(1, -1));
+    else if (/^y/.test(tok)) part("year", tok === "yyyy");
+    else if (/^M/.test(tok)) part("month", tok.length === 2 || tok.length === 4, tok.length >= 3);
+    else if (tok === "dddd" || tok === "ddd") part("day-of-week", tok === "dddd");
+    else if (/^d/.test(tok)) part("day", tok === "dd");
+    else if (/^[Hh]/.test(tok)) part("hours", tok.length === 2);
+    else if (/^m/.test(tok) && !/\//.test(tok)) part("minutes", tok === "mm");
+    else if (/^s/.test(tok)) part("seconds", tok === "ss");
+    else part("am-pm");
+  }
+  ctx.auto.appendChild(st);
+  ctx.created.set(key, name);
+  return name;
 }
 
 // --- form fields ---------------------------------------------------------------------------
@@ -724,13 +777,16 @@ function htmlInlineToOdf(node: Node, parent: Element, f: Fmt, ctx: OdfCtx, rprSt
     }
     if (el.classList.contains("docx-field")) {
       const k = el.getAttribute("data-field");
+      const fmt = el.getAttribute("data-field-fmt");
       if (k === "PAGE") {
         const e = ctx.doc.createElementNS(NS.text, "text:page-number");
         e.setAttributeNS(NS.text, "text:select-page", "current");
+        setNumFormat(e, fmt);
         e.appendChild(ctx.doc.createTextNode(el.textContent || "1"));
         parent.appendChild(e);
       } else if (k === "NUMPAGES") {
         const e = ctx.doc.createElementNS(NS.text, "text:page-count");
+        setNumFormat(e, fmt);
         e.appendChild(ctx.doc.createTextNode(el.textContent || "1"));
         parent.appendChild(e);
       } else if (k === "seq") {
@@ -749,6 +805,10 @@ function htmlInlineToOdf(node: Node, parent: Element, f: Fmt, ctx: OdfCtx, rprSt
         // What the document asked for; a field inserted in-editor carries nothing and gets
         // the full name, which is what the insert action means.
         if (k === "FILENAME") e.setAttributeNS(NS.text, "text:display", el.getAttribute("data-field-display") || "name-and-extension");
+        const pat = datePatternOf(fmt);
+        // The document's own data style when the format is the one read with it.
+        const own = el.getAttribute("data-odt-ds");
+        if (pat && (k === "DATE" || k === "TIME")) e.setAttributeNS(NS.style, "style:data-style-name", own && el.getAttribute("data-odt-ds-fmt") === fmt ? own : dataStyle(ctx, pat, k === "TIME"));
         e.appendChild(ctx.doc.createTextNode(el.textContent || ""));
         parent.appendChild(e);
       } else if (el.textContent) {

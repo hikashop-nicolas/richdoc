@@ -786,7 +786,11 @@ function renderNoteBody(
         pendingOle = { instr, id: sep.picOffset >>> 0, pics: [] };
         suppressResult = true;
       } else if (skipLeadField) suppressResult = true; // the framed lead field: drop its result outright
-      else if (k === "PAGE" || k === "NUMPAGES") { flushRun(); runHtml += `<span class="docx-field" data-field="${k}" contenteditable="false"></span>`; suppressResult = true; }
+      else if (k === "PAGE" || k === "NUMPAGES") {
+        flushRun();
+        runHtml += `<span class="docx-field" data-field="${k}"${fmtAttr(instr)} contenteditable="false"></span>`;
+        suppressResult = true;
+      }
       else if (isInfoField(k)) {
         flushRun();
         // Carry the instruction's formatting switch. A bare " TIME " leaves the format to
@@ -1784,6 +1788,11 @@ function rubyFromEq(instr: string): { base: string; reading: string } | null {
 }
 
 /** The part of a field instruction after its name: the format switches, if any. */
+/** A field's switches as a data-field-fmt attribute, or "". */
+function fmtAttr(instr: string): string {
+  const fmt = fieldSwitches(instr);
+  return fmt ? ` data-field-fmt="${fmt.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/"/g, "&quot;")}"` : "";
+}
 function fieldSwitches(instr: string): string {
   const rest = instr.trim().replace(/^\S+\s*/, "").trim();
   return rest.startsWith("\\") ? rest : "";
@@ -2149,12 +2158,12 @@ function buildHtml(
         anchorOpen = true;
       } else if (kind === "PAGE" || kind === "NUMPAGES") {
         // A live field the engine recomputes; drop the stale cached result.
-        runHtml += `<span class="docx-field" data-field="${kind}" contenteditable="false">`;
+        runHtml += `<span class="docx-field" data-field="${kind}"${fmtAttr(instr)} contenteditable="false">`;
         fieldClose = "</span>";
         suppressResult = true;
       } else if (isInfoField(kind)) {
         // An information field: keep the cached snapshot inside the span (not recomputed).
-        runHtml += `<span class="docx-field" data-field="${kind}" contenteditable="false">`;
+        runHtml += `<span class="docx-field" data-field="${kind}"${fmtAttr(instr)} contenteditable="false">`;
         fieldClose = "</span>";
       } else if (kind === "TOC") {
         // The engine's decorateFields rebuilds a TOC's rows live from the document's headings,

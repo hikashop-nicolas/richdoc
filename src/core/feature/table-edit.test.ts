@@ -101,6 +101,44 @@ describe("table bar", () => {
       m.done();
     });
 
+    it(`inserts a table inside a cell in ${f.name}`, { timeout: 30000 }, async () => {
+      const m = mount(f);
+      m.caretIn("B2");
+      m.btn("Insert table in this cell").click();
+      const inner = m.cell("B2").querySelector("table")!;
+      expect(inner).toBeTruthy();
+      expect(inner.rows).toHaveLength(2);
+      // The caret lands in the new table's first cell.
+      expect(inner.rows[0]!.cells[0]!.contains(window.getSelection()!.anchorNode)).toBe(true);
+      const out = new DOMParser().parseFromString(f.read(await m.ed.getBytes()), "text/html");
+      const outer = out.querySelector("table")!;
+      const b2 = Array.from(outer.querySelectorAll("td")).find((td) => td.textContent?.startsWith("B2"))!;
+      const nested = b2.querySelector("table")!;
+      expect(nested).toBeTruthy();
+      expect(nested.rows).toHaveLength(2);
+      expect(nested.rows[0]!.cells).toHaveLength(2);
+      expect(outer.rows).toHaveLength(2);
+      m.done();
+    });
+
+    it(`asks for a caption in a panel, not a native prompt, in ${f.name}`, { timeout: 30000 }, async () => {
+      const m = mount(f);
+      const orig = window.prompt;
+      window.prompt = () => { throw new Error("native prompt"); };
+      try {
+        m.caretIn("A1");
+        m.btn("Add / edit caption").click();
+      } finally { window.prompt = orig; }
+      const input = m.host.querySelector<HTMLInputElement>(".rdoc-ask input")!;
+      expect(input).toBeTruthy();
+      input.value = "Prices";
+      input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+      await new Promise((r) => setTimeout(r, 0));
+      expect(m.host.querySelector(".rdoc-ask")).toBeNull();
+      expect(m.doc.querySelector('[data-rdoc-caption="table"]')?.textContent).toContain("Prices");
+      m.done();
+    });
+
     it(`deletes a row, a column and the table in ${f.name}`, async () => {
       const m = mount(f);
       m.caretIn("B2");

@@ -1,0 +1,167 @@
+import { beforeAll, describe, expect, it } from "vitest";
+import { strFromU8, strToU8, unzipSync, zipSync } from "fflate";
+import { createDocxAdapter, createDocxEditor } from "../../adapters/docx/index";
+import { createOdtAdapter, createOdtEditor } from "../../adapters/odt/index";
+import { createDocAdapter, createDocEditor, htmlToDoc } from "../../adapters/doc/index";
+import type { RichDoc } from "../types";
+import { formatDateTime, datePatternOf, numFmtOf } from "../fieldfmt";
+import { withFormat } from "./field-bar";
+
+beforeAll(() => {
+  const g = globalThis as unknown as { ResizeObserver?: unknown };
+  g.ResizeObserver ??= class { observe() {} unobserve() {} disconnect() {} };
+  const zero = () => ({ x: 0, y: 0, top: 0, left: 0, right: 0, bottom: 0, width: 0, height: 0, toJSON() {} }) as DOMRect;
+  if (!Range.prototype.getBoundingClientRect) Range.prototype.getBoundingClientRect = zero;
+  if (!Range.prototype.getClientRects) Range.prototype.getClientRects = () => Object.assign([], { item: () => null }) as unknown as DOMRectList;
+});
+
+const NOW = "2026-03-05T14:07:09";
+const W = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"';
+const docx = (body: string) => zipSync({
+  "[Content_Types].xml": strToU8('<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"/>'),
+  "_rels/.rels": strToU8("<Relationships/>"),
+  "word/document.xml": strToU8(`<?xml version="1.0"?><w:document ${W}><w:body>${body}</w:body></w:document>`),
+  "word/_rels/document.xml.rels": strToU8('<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"></Relationships>'),
+});
+const ODT_NS = 'xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0" xmlns:style="urn:oasis:names:tc:opendocument:xmlns:style:1.0" xmlns:fo="urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0" xmlns:number="urn:oasis:names:tc:opendocument:xmlns:datastyle:1.0"';
+const odt = (body: string, auto = "") => zipSync({
+  mimetype: [strToU8("application/vnd.oasis.opendocument.text"), { level: 0 }],
+  "content.xml": strToU8(`<?xml version="1.0"?><office:document-content ${ODT_NS}><office:automatic-styles>${auto}</office:automatic-styles><office:body><office:text>${body}</office:text></office:body></office:document-content>`),
+});
+
+const FORMATS = [
+  { name: "docx", bytes: docx("<w:p><w:r><w:t>Body text</w:t></w:r></w:p>"), open: createDocxEditor, read: (b: Uint8Array) => createDocxAdapter(b).read() as RichDoc },
+  { name: "odt", bytes: odt("<text:p>Body text</text:p>"), open: createOdtEditor, read: (b: Uint8Array) => createOdtAdapter(b).read() as RichDoc },
+  { name: "doc", bytes: htmlToDoc("<p>Body text</p>"), open: createDocEditor, read: (b: Uint8Array) => createDocAdapter(b).read() as RichDoc },
+] as const;
+
+function mount(f: (typeof FORMATS)[number]) {
+  const host = document.createElement("div");
+  document.body.appendChild(host);
+  const ed = f.open(host, f.bytes, { now: NOW, author: "Ann", fileName: "report.docx" });
+  const doc = host.querySelector(".docxedit-doc") as HTMLElement;
+  const caretInBody = () => {
+    const p = doc.querySelector("p")!;
+    const r = document.createRange();
+    r.setStart(p.firstChild!, 4);
+    r.collapse(true);
+    getSelection()!.removeAllRanges();
+    getSelection()!.addRange(r);
+  };
+  const menu = host.querySelector<HTMLElement>(".docxedit-insert-menu")!;
+  const insert = (label: string) => Array.from(menu.querySelectorAll<HTMLButtonElement>("button")).find((b) => b.getAttribute("aria-label") === label)!.click();
+  const bar = host.querySelector<HTMLElement>(".rdoc-docfieldbar")!;
+  const barBtn = (label: string) => Array.from(bar.querySelectorAll<HTMLButtonElement>("button")).find((b) => b.getAttribute("aria-label") === label)!;
+  const fmtItem = (text: string) => Array.from(host.querySelectorAll<HTMLButtonElement>('.rdoc-pop[aria-label="Field format"] button')).find((b) => b.textContent === text)!;
+  const field = (k: string) => doc.querySelector<HTMLElement>(`.docx-field[data-field="${k}"]`)!;
+  const done = () => { ed.destroy(); host.remove(); };
+  return { ed, host, doc, caretInBody, insert, bar, barBtn, fmtItem, field, done };
+}
+
+describe("field format helpers", () => {
+  it("formats dates and times in Word patterns", () => {
+    const d = new Date(NOW);
+    expect(formatDateTime(d, "dd/MM/yyyy")).toBe("05/03/2026");
+    expect(formatDateTime(d, "dddd d MMMM yyyy")).toBe("Thursday 5 March 2026");
+    expect(formatDateTime(d, "h:mm am/pm")).toBe("2:07 pm");
+    expect(formatDateTime(d, "HH:mm:ss")).toBe("14:07:09");
+    expect(formatDateTime(d, "'Week of' d")).toBe("Week of 5");
+  });
+  it("reads and replaces switches", () => {
+    expect(datePatternOf('\\@ "d MMMM yyyy" \\* MERGEFORMAT')).toBe("d MMMM yyyy");
+    expect(numFmtOf("\\* roman")).toBe("lowerRoman");
+    expect(withFormat('\\@ "dd/MM/yyyy" \\* MERGEFORMAT', '\\@ "yyyy-MM-dd"')).toBe('\\@ "yyyy-MM-dd" \\* MERGEFORMAT');
+    expect(withFormat("\\* ROMAN", "")).toBe("");
+  });
+});
+
+describe.each(FORMATS)("field bar ($name)", (f) => {
+  it("changes a date's format and keeps it on save", { timeout: 30000 }, async () => {
+    const m = mount(f);
+    m.caretInBody();
+    m.insert("Date");
+    const date = m.field("DATE");
+    date.click();
+    expect(m.bar.hidden).toBe(false);
+    expect(m.barBtn("Update field").hidden).toBe(false);
+    m.barBtn("Field format").click();
+    m.fmtItem("2026-03-05").click();
+    expect(date.getAttribute("data-field-fmt")).toBe('\\@ "yyyy-MM-dd"');
+    expect(date.textContent).toBe("2026-03-05");
+    const back = f.read(await m.ed.getBytes());
+    expect(back.body).toMatch(/data-field="DATE"[^>]*data-field-fmt="\\@ &quot;yyyy-MM-dd&quot;"|data-field-fmt="\\@ &quot;yyyy-MM-dd&quot;"[^>]*data-field="DATE"/);
+    m.done();
+  });
+
+  it("formats a page number in roman numerals and keeps it on save", { timeout: 30000 }, async () => {
+    const m = mount(f);
+    m.caretInBody();
+    m.insert("Page number");
+    const page = m.field("PAGE");
+    page.click();
+    expect(m.barBtn("Update field").hidden).toBe(true);
+    m.barBtn("Field format").click();
+    m.fmtItem("i, ii, iii").click();
+    expect(numFmtOf(page.getAttribute("data-field-fmt"))).toBe("lowerRoman");
+    const back = f.read(await m.ed.getBytes());
+    const tmp = document.createElement("div");
+    tmp.innerHTML = back.body;
+    expect(numFmtOf(tmp.querySelector('.docx-field[data-field="PAGE"]')!.getAttribute("data-field-fmt"))).toBe("lowerRoman");
+    m.done();
+  });
+
+  it("updates, turns into text and deletes fields", { timeout: 30000 }, async () => {
+    const m = mount(f);
+    m.caretInBody();
+    m.insert("Author");
+    const author = m.field("AUTHOR");
+    author.textContent = "Old";
+    author.click();
+    m.barBtn("Update field").click();
+    expect(author.textContent).toBe("Ann");
+    m.barBtn("Convert to text").click();
+    expect(m.doc.querySelector('.docx-field[data-field="AUTHOR"]')).toBeNull();
+    expect(m.doc.textContent).toContain("Ann");
+    expect(m.bar.hidden).toBe(true);
+    m.caretInBody();
+    m.insert("Time");
+    m.field("TIME").click();
+    m.barBtn("Delete field").click();
+    expect(m.doc.querySelector(".docx-field")).toBeNull();
+    const back = f.read(await m.ed.getBytes());
+    expect(back.body).not.toContain("docx-field");
+    expect(back.body).toContain("Ann");
+    m.done();
+  });
+});
+
+describe("field formats read from files", () => {
+  it("docx: a date switch is kept through a save", async () => {
+    const bytes = docx('<w:p><w:fldSimple w:instr=" DATE \\@ &quot;d MMMM yyyy&quot; "><w:r><w:t>5 March 2026</w:t></w:r></w:fldSimple></w:p>');
+    const html = (createDocxAdapter(bytes).read() as RichDoc).body;
+    expect(html).toContain('data-field-fmt="\\@ &quot;d MMMM yyyy&quot;"');
+    const host = document.createElement("div");
+    const ed = createDocxEditor(host, bytes);
+    const xml = strFromU8(unzipSync(await ed.getBytes())["word/document.xml"]!);
+    expect(xml).toContain('w:instr=" DATE \\@ &quot;d MMMM yyyy&quot; "');
+    ed.destroy();
+  });
+
+  it("odt: a page number format and a date data style are read and written", async () => {
+    const auto = '<number:date-style style:name="N1"><number:day number:style="long"/><number:text>.</number:text><number:month number:style="long"/><number:text>.</number:text><number:year number:style="long"/></number:date-style>';
+    const bytes = odt('<text:p><text:page-number style:num-format="I" text:select-page="current">I</text:page-number> <text:date style:data-style-name="N1">05.03.2026</text:date></text:p>', auto);
+    const html = (createOdtAdapter(bytes).read() as RichDoc).body;
+    expect(html).toContain('data-field-fmt="\\* ROMAN"');
+    expect(html).toContain('data-field-fmt="\\@ &quot;dd.MM.yyyy&quot;"');
+    const host = document.createElement("div");
+    const ed = createOdtEditor(host, bytes);
+    const out = await ed.getBytes();
+    const xml = strFromU8(unzipSync(out)["content.xml"]!);
+    expect(xml).toMatch(/<text:page-number[^>]*style:num-format="I"/);
+    expect(xml).toMatch(/<text:date[^>]*style:data-style-name="N1"/);
+    expect(xml).toContain("number:date-style");
+    // Read back: the same pattern.
+    expect((createOdtAdapter(out).read() as RichDoc).body).toContain('data-field-fmt="\\@ &quot;dd.MM.yyyy&quot;"');
+    ed.destroy();
+  });
+});

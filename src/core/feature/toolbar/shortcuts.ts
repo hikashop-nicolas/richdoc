@@ -17,7 +17,7 @@ export interface ShortcutDeps {
   mark: () => void;
   syncToolbarState: () => void;
   insertLink: () => void;
-  insertFurigana: () => void;
+  insertFurigana: () => void | Promise<void>;
   insertSectionBreak: (() => void) | null;
   /** Demote (1) or promote (-1) a list item, as the indent buttons do. */
   listIndent: (li: HTMLElement, dir: 1 | -1) => void;

@@ -5,11 +5,13 @@
 import { t } from "../i18n";
 import { renumberLists } from "../listnum";
 import { labelStyledLists } from "../liststyle";
+import { numFmtOf } from "../fieldfmt";
+import { formatPageNumber } from "../util";
 
 export interface FieldsDeps {
   doc: HTMLElement; // the editable body
   scheduleReflow: () => void; // a TOC rebuild can change page heights; settle pagination once more
-  formatPage: (n: number) => string; // render a 1-based page number per the page-number restart/format
+  formatPage: (n: number, fmt?: string) => string; // a 1-based page number per the restart/format, or the field's own format
 }
 
 export function setupFields(deps: FieldsDeps) {
@@ -53,9 +55,9 @@ export function setupFields(deps: FieldsDeps) {
     const pageAt = (el: HTMLElement) => (pageStep > 0 ? Math.max(1, Math.floor(el.offsetTop / pageStep) + 1) : 1);
     renumberLists(doc); // list items read from a file show their live number
     labelStyledLists(doc); // and lists styled in the editor their chosen labels
-    for (const f of Array.from(doc.querySelectorAll<HTMLElement>('.docx-field[data-field="NUMPAGES"]'))) f.textContent = String(cardCount);
+    for (const f of Array.from(doc.querySelectorAll<HTMLElement>('.docx-field[data-field="NUMPAGES"]'))) f.textContent = formatPageNumber(cardCount, numFmtOf(f.getAttribute("data-field-fmt")));
     for (const f of Array.from(doc.querySelectorAll<HTMLElement>('.docx-field[data-field="PAGE"]')))
-      f.textContent = formatPage(vertical ? 1 : pageAt(f));
+      f.textContent = formatPage(vertical ? 1 : pageAt(f), numFmtOf(f.getAttribute("data-field-fmt")));
     // Caption numbers: number each sequence (data-seq) on its own, in document order.
     const seqCounts = new Map<string, number>();
     for (const s of Array.from(doc.querySelectorAll<HTMLElement>('.docx-field[data-field="seq"]'))) {

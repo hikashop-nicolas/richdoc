@@ -1,0 +1,71 @@
+// Field formats as Word writes them in a field instruction: "\@ pattern" for a date or time,
+// "\* roman" and friends for a number. Every adapter stores them as data-field-fmt.
+
+/** The page number format token (as formatPageNumber takes) a "\*" switch asks for. */
+export function numFmtOf(sw: string | null | undefined): string | undefined {
+  const m = /\\\*\s*(\w+)/.exec(sw ?? "");
+  if (!m) return undefined;
+  const v = m[1]!;
+  if (v === "roman") return "lowerRoman";
+  if (v === "ROMAN") return "upperRoman";
+  if (v === "alphabetic") return "lowerLetter";
+  if (v === "ALPHABETIC") return "upperLetter";
+  if (/^arabic$/i.test(v)) return "decimal";
+  return undefined;
+}
+
+/** The "\*" switch for a page number format token. */
+export function numSwitch(fmt: string): string {
+  return { lowerRoman: "\\* roman", upperRoman: "\\* ROMAN", lowerLetter: "\\* alphabetic", upperLetter: "\\* ALPHABETIC" }[fmt] ?? "\\* Arabic";
+}
+
+/** The date/time pattern of a "\@" switch, quoted or not. */
+export function datePatternOf(sw: string | null | undefined): string | undefined {
+  const m = /\\@\s*(?:"([^"]*)"|(\S+))/.exec(sw ?? "");
+  return m ? (m[1] ?? m[2]) : undefined;
+}
+
+/** The "\@" switch for a date/time pattern. */
+export function dateSwitch(pattern: string): string {
+  return `\\@ "${pattern}"`;
+}
+
+const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+const DAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+
+/** A date shown in a Word date/time pattern: M for month, m for minute, H 24h, h 12h,
+ *  AM/PM or am/pm, 'quoted' literal text. */
+export function formatDateTime(d: Date, pattern: string): string {
+  const pad = (v: number) => String(v).padStart(2, "0");
+  const h12 = d.getHours() % 12 || 12;
+  return pattern.replace(/'[^']*'|yyyy|yy|MMMM|MMM|MM|M|dddd|ddd|dd|d|HH|H|hh|h|mm|m|ss|s|AM\/PM|am\/pm/g, (tok) => {
+    switch (tok) {
+      case "yyyy": return String(d.getFullYear());
+      case "yy": return pad(d.getFullYear() % 100);
+      case "MMMM": return MONTHS[d.getMonth()]!;
+      case "MMM": return MONTHS[d.getMonth()]!.slice(0, 3);
+      case "MM": return pad(d.getMonth() + 1);
+      case "M": return String(d.getMonth() + 1);
+      case "dddd": return DAYS[d.getDay()]!;
+      case "ddd": return DAYS[d.getDay()]!.slice(0, 3);
+      case "dd": return pad(d.getDate());
+      case "d": return String(d.getDate());
+      case "HH": return pad(d.getHours());
+      case "H": return String(d.getHours());
+      case "hh": return pad(h12);
+      case "h": return String(h12);
+      case "mm": return pad(d.getMinutes());
+      case "m": return String(d.getMinutes());
+      case "ss": return pad(d.getSeconds());
+      case "s": return String(d.getSeconds());
+      case "AM/PM": return d.getHours() < 12 ? "AM" : "PM";
+      case "am/pm": return d.getHours() < 12 ? "am" : "pm";
+      default: return tok.slice(1, -1);
+    }
+  });
+}
+
+/** Date patterns offered by the field bar, then time patterns. */
+export const DATE_PATTERNS = ["dd/MM/yyyy", "MM/dd/yyyy", "yyyy-MM-dd", "d MMMM yyyy", "MMMM d, yyyy", "dddd d MMMM yyyy"];
+export const TIME_PATTERNS = ["HH:mm", "HH:mm:ss", "h:mm am/pm"];
+export const NUM_FORMATS = ["decimal", "lowerRoman", "upperRoman", "lowerLetter", "upperLetter"];
