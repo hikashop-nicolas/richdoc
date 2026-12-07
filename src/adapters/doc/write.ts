@@ -855,7 +855,7 @@ function paraProps(el: HTMLElement): Partial<Para> {
   if (mr && mr > 0) out.rightTw = mr;
   const lh = st.lineHeight.trim();
   if (/^[\d.]+$/.test(lh) && parseFloat(lh) > 0) out.line = { dya: Math.round(parseFloat(lh) * 240), mult: true };
-  else if (/^[\d.]+(px|pt)$/.test(lh)) { const v = tw(lh) ?? 0; if (v > 0) out.line = { dya: el.getAttribute("data-rdoc-linerule") === "atLeast" ? v : -v, mult: false }; }
+  else if (/^[\d.]+(px|pt)$/.test(lh)) { const v = tw(lh) ?? 0; if (v > 0) out.line = { dya: el.getAttribute("data-rdoc-line-rule") === "atLeast" ? v : -v, mult: false }; }
   else if (/^[\d.]+%$/.test(lh)) out.line = { dya: Math.round(parseFloat(lh) * 2.4), mult: true };
   const bg = st.backgroundColor ? parseColor(st.backgroundColor) : undefined;
   if (bg !== undefined) out.shd = [bg & 0xff, (bg >>> 8) & 0xff, (bg >>> 16) & 0xff].map((x) => x.toString(16).padStart(2, "0")).join("");

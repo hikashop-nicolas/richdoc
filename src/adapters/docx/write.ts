@@ -10,7 +10,7 @@ import { toHex6, fontSizeToHalfPt, firstFontFamily, imageLayoutFromEl, blockBord
 import type { DocDefaultsEdit, ImageLayout, NewStyle, Note, PageBorder, PageGeometry } from "../../core/types";
 import { readDocDefaults, readThemeFonts, rFontsLatin } from "./fonts";
 import type { ThemeFonts } from "./fonts";
-import { W, R, PKG, REL_HYPERLINK, NS_DECLS, FMT0, HL_BY_HEX, JC_BY_ALIGN } from "./shared";
+import { W, R, PKG, REL_HYPERLINK, NS_DECLS, FMT0, HL_BY_HEX, JC_BY_ALIGN, MAX_TABLE_DEPTH, cutDeepTables } from "./shared";
 import type { Fmt } from "./shared";
 import { EMU_PER_PX, makeContainer, vmlLayoutKey, wrapElement, writeVmlLayout } from "./image-layout";
 import { mathmlToOmml } from "./omml";
@@ -34,6 +34,26 @@ interface DocxCtx {
   orderedBaseUsed?: boolean; // the base ordered numId has been claimed by the first plain list
   files: Record<string, Uint8Array>; // the archive, so new media/content-types can be added
   sectionBandHtml?: Map<string, string>; // section header/footer key -> HTML, for minting new parts
+  headingIds?: Map<number, string>; // heading level -> the package's style id for it (lazy)
+}
+
+/** The style id for heading level n: HeadingN, else the style named "heading n" (a localised
+    Word file's Berschrift1, Titre1, ...), else HeadingN anyway. */
+function headingStyleId(ctx: DocxCtx, n: number): string {
+  if (!ctx.headingIds) {
+    ctx.headingIds = new Map();
+    const xml = ctx.files["word/styles.xml"];
+    const doc = xml ? new DOMParser().parseFromString(strFromU8(xml), "application/xml") : null;
+    const ids = new Set<string>();
+    for (const st of Array.from(doc?.getElementsByTagName("w:style") ?? [])) {
+      const id = st.getAttribute("w:styleId") ?? "";
+      ids.add(id);
+      const m = /^heading\s*([1-9])$/i.exec(Array.from(st.children).find((c) => c.tagName === "w:name")?.getAttribute("w:val") ?? "");
+      if (m && id && !ctx.headingIds.has(Number(m[1]))) ctx.headingIds.set(Number(m[1]), id);
+    }
+    for (let l = 1; l <= 9; l++) if (ids.has(`Heading${l}`)) ctx.headingIds.set(l, `Heading${l}`);
+  }
+  return ctx.headingIds.get(n) ?? `Heading${n}`;
 }
 
 function addHyperlinkRel(ctx: DocxCtx, target: string): string | null {
@@ -1188,7 +1208,9 @@ function wTabsEl(doc: Document, tabStops: string | null): Element | null {
 }
 function makeParagraph(ctx: DocxCtx, src: HTMLElement, opts: { heading?: number; listLevel?: number; listNumId?: string }): Element {
   const p = ctx.doc.createElementNS(W, "w:p");
-  const jc = JC_BY_ALIGN[src.style.textAlign || ""];
+  const rtl = (src.getAttribute("dir") || "").toLowerCase() === "rtl";
+  // In a right-to-left paragraph Word's left / right mean start / end.
+  const jc = rtl ? ({ left: "right", right: "left" } as Record<string, string>)[src.style.textAlign] ?? JC_BY_ALIGN[src.style.textAlign || ""] : JC_BY_ALIGN[src.style.textAlign || ""];
   const indentPx = parseFloat(src.style.marginLeft) || 0;
   const rightPx = parseFloat(src.style.marginRight) || 0;
   const firstPx = parseFloat(src.style.textIndent) || 0; // > 0 first line, < 0 hanging
@@ -1218,11 +1240,15 @@ function makeParagraph(ctx: DocxCtx, src: HTMLElement, opts: { heading?: number;
   const borders = blockBorders(src); // paragraph borders -> w:pBdr
   const pprStash = src.getAttribute("data-docx-ppr"); // unmodeled original pPr content to merge back
   const pbb = keepsPageBreakBefore(src) || src.getAttribute("data-rdoc-pbb") === "1"; // "1": set in the Paragraph popover
-  if (pbb || opts.heading || namedStyle || opts.listNumId || jc || revPara || sectXml || regenSect || tabStops || shadeHex || borders.length || indentPx > 0 || rightPx > 0 || firstPx || lineHeight > 0 || lhFixed || hasBefore || hasAfter || pprStash || flags.some(([, v]) => v)) {
+  // A heading still at its level as read keeps its own style (a localised one, or none when its
+  // outline level made it a heading); otherwise HeadingN.
+  const hKept = !!opts.heading && src.getAttribute("data-docx-hlevel") === String(opts.heading) && src.hasAttribute("data-docx-hstyle");
+  const headingStyle = opts.heading ? (hKept ? src.getAttribute("data-docx-hstyle") || "" : headingStyleId(ctx, opts.heading)) : "";
+  if (pbb || opts.heading || namedStyle || opts.listNumId || jc || revPara || sectXml || regenSect || tabStops || shadeHex || borders.length || indentPx > 0 || rightPx > 0 || firstPx || rtl || lineHeight > 0 || lhFixed || hasBefore || hasAfter || pprStash || flags.some(([, v]) => v)) {
     const pPr = ctx.doc.createElementNS(W, "w:pPr");
-    if (opts.heading || namedStyle) {
+    if (headingStyle || namedStyle) {
       const st = ctx.doc.createElementNS(W, "w:pStyle");
-      st.setAttributeNS(W, "w:val", opts.heading ? `Heading${opts.heading}` : namedStyle!);
+      st.setAttributeNS(W, "w:val", headingStyle || namedStyle!);
       pPr.appendChild(st);
     }
     // An item numbered by its paragraph style, still at the style's list and level: the style
@@ -1259,6 +1285,7 @@ function makeParagraph(ctx: DocxCtx, src: HTMLElement, opts: { heading?: number;
     }
     const tabsEl = wTabsEl(ctx.doc, tabStops);
     if (tabsEl) pPr.appendChild(tabsEl);
+    if (rtl) pPr.appendChild(ctx.doc.createElementNS(W, "w:bidi"));
     // schema order: w:spacing and w:ind come before w:jc; line + before/after share one element
     if (lineHeight > 0 || lhFixed || hasBefore || hasAfter) {
       const sp = ctx.doc.createElementNS(W, "w:spacing");
@@ -1308,7 +1335,7 @@ function makeParagraph(ctx: DocxCtx, src: HTMLElement, opts: { heading?: number;
       if (v === "0") e.setAttributeNS(W, "w:val", "0");
       insertInOrder(pPr, e, PPR_ORDER);
     }
-    if (pprStash) mergePPr(ctx, pPr, pprStash, pEdited);
+    if (pprStash) mergePPr(ctx, pPr, pprStash, { edited: pEdited, list: !!opts.listNumId, outline: !src.hasAttribute("data-docx-hlevel") || src.getAttribute("data-docx-hlevel") === String(opts.heading ?? 0) });
     if (pbb) insertInOrder(pPr, ctx.doc.createElementNS(W, "w:pageBreakBefore"), PPR_ORDER);
     p.appendChild(pPr);
   }
@@ -1343,7 +1370,7 @@ const PEDIT_PPR_W = new Set(["w:keepNext", "w:keepLines", "w:widowControl"]);
     schema position. For w:spacing/w:ind only the unmodeled attributes are carried over
     (exact/atLeast line rules, first-line and hanging indents, ...); the DOM wins on the
     modeled ones so removals stick. */
-function mergePPr(ctx: DocxCtx, pPr: Element, stashXml: string, edited = false): void {
+function mergePPr(ctx: DocxCtx, pPr: Element, stashXml: string, keep: { edited?: boolean; list?: boolean; outline?: boolean } = {}): void {
   const base = importPassthrough(ctx, stashXml);
   if (!base || base.tagName !== "w:pPr") return;
   for (const c of Array.from(base.children)) {
@@ -1370,7 +1397,11 @@ function mergePPr(ctx: DocxCtx, pPr: Element, stashXml: string, edited = false):
       continue;
     }
     if (MODELED_PPR_W.has(tag)) continue;
-    if (edited) {
+    // Direction is the DOM's dir attribute; only an explicit "off" over a style's is kept.
+    if (tag === "w:bidi" && !/^(0|false|off)$/i.test(c.getAttribute("w:val") ?? "1")) continue;
+    // A heading's outline level goes when the block is no longer that heading.
+    if (tag === "w:outlineLvl" && keep.outline === false) continue;
+    if (keep.edited) {
       // Set in the paragraph popover: the DOM owns indents, line rule and the flow flags.
       if (PEDIT_PPR_W.has(tag)) continue;
       for (const a of tag === "w:ind" ? ["w:right", "w:end", "w:firstLine", "w:hanging", "w:firstLineChars", "w:hangingChars", "w:rightChars", "w:endChars"] : tag === "w:spacing" ? ["w:line", "w:lineRule"] : []) c.removeAttribute(a);
@@ -1379,19 +1410,18 @@ function mergePPr(ctx: DocxCtx, pPr: Element, stashXml: string, edited = false):
       const built = Array.from(pPr.children).find((x) => x.tagName === tag);
       // A modeled value the DOM still shows as read keeps its exact twips (px rounding drift);
       // a zero or negative indent the DOM cannot show is kept while the DOM sets none.
-      for (const a of tag === "w:spacing" ? ["w:before", "w:after"] : ["w:left", "w:start"]) {
+      const modeled = tag === "w:spacing" ? ["w:before", "w:after", "w:line"] : ["w:left", "w:start", "w:right", "w:end", ...(keep.list ? [] : ["w:firstLine", "w:hanging"])];
+      for (const a of modeled) {
         const orig = c.getAttribute(a);
         if (orig === null) continue;
-        const name = a === "w:start" ? "w:left" : a;
+        if (a === "w:line" && !(Number(orig) > 0)) continue; // a zero line the DOM cannot show
+        const name = a === "w:start" ? "w:left" : a === "w:end" ? "w:right" : a;
         const now = built?.getAttribute(name);
-        if (now != null && now === String(Math.round(Math.round(Number(orig) / 15) * 15))) built!.setAttributeNS(W, name, orig);
-        else if (now == null && tag === "w:ind" && Number(orig) <= 0 && !built?.getAttribute("w:left")) continue; // keep it
+        if (now != null && Math.abs(Number(now) - Number(orig)) <= 7) built!.setAttributeNS(W, name, orig);
+        else if (now == null && tag === "w:ind" && Number(orig) <= 0 && !built?.getAttribute(name) && !(name === "w:firstLine" && built?.getAttribute("w:hanging")) && !(name === "w:hanging" && built?.getAttribute("w:firstLine"))) continue; // keep it
         c.removeAttribute(a);
       }
-      if (tag === "w:spacing" && (c.getAttribute("w:lineRule") ?? "auto") === "auto") {
-        c.removeAttribute("w:line");
-        c.removeAttribute("w:lineRule");
-      }
+      if (tag === "w:spacing" && !c.hasAttribute("w:line")) c.removeAttribute("w:lineRule");
       if (!c.attributes.length) continue;
       let target = Array.from(pPr.children).find((x) => x.tagName === tag);
       if (!target) {
@@ -1522,7 +1552,8 @@ function buildNewTable(ctx: DocxCtx, tableEl: HTMLElement): Element {
   tbl.appendChild(tblPr);
 
   // Table indent (dragging the table's outer-left edge) -> w:tblInd.
-  const indentPx = parseFloat((tableEl as HTMLElement).style.marginLeft) || 0;
+  // A floating table's margins are its distance from the text, not an indent.
+  const indentPx = tableEl.hasAttribute("data-rdoc-float") ? 0 : parseFloat((tableEl as HTMLElement).style.marginLeft) || 0;
   const oldInd = tblPr.getElementsByTagName("w:tblInd")[0];
   if (oldInd) oldInd.parentNode?.removeChild(oldInd);
   if (indentPx > 0) {
@@ -1646,7 +1677,9 @@ function buildNewTable(ctx: DocxCtx, tableEl: HTMLElement): Element {
     // The row's own properties are kept; its height and header flag come from the DOM.
     const trPr = importEl(tr.getAttribute("data-docx-trpr"), "w:trPr") ?? ctx.doc.createElementNS(W, "w:trPr");
     const rh = parseFloat((tr as HTMLElement).style.height);
-    if (rh > 0) {
+    const oldH = Array.from(trPr.children).find((c) => c.tagName === "w:trHeight");
+    // A height still as read keeps its twips and rule (exact stays exact).
+    if (rh > 0 && !(oldH && Math.abs(Number(oldH.getAttribute("w:val")) / 15 - rh) < 1)) {
       for (const o of Array.from(trPr.getElementsByTagName("w:trHeight"))) o.parentNode?.removeChild(o);
       const th = ctx.doc.createElementNS(W, "w:trHeight");
       th.setAttributeNS(W, "w:val", String(Math.round(rh * 15))); // px -> twips
@@ -1795,6 +1828,12 @@ function appendBlockInner(ctx: DocxCtx, body: Element, node: Node): void {
     appendTOC(ctx, body, el);
     return;
   }
+  const raw = el.getAttribute("data-docx-raw");
+  if (raw !== null) {
+    // An over-deep table kept as text: a marker now, spliced back in after the last serialize.
+    body.appendChild(ctx.doc.createComment(`rdoc-raw:${rawBlocks.push(raw) - 1}`));
+    return;
+  }
   const stash = el.getAttribute("data-docx-xml");
   if (stash) {
     // A passthrough block (a preserved element we do not model): re-emit it verbatim.
@@ -1818,7 +1857,9 @@ function appendBlockInner(ctx: DocxCtx, body: Element, node: Node): void {
     return;
   }
   const hm = /^h([1-6])$/.exec(tag);
-  body.appendChild(makeParagraph(ctx, el, hm ? { heading: Number(hm[1]) } : {}));
+  // h6 stands for levels 6-9 (data-rdoc-level), the levels Word has.
+  const deep = hm?.[1] === "6" ? Number(el.getAttribute("data-rdoc-level")) : 0;
+  body.appendChild(makeParagraph(ctx, el, hm ? { heading: deep >= 6 && deep <= 9 ? deep : Number(hm[1]) } : {}));
 }
 
 /** Emit a table of contents as a complex TOC field: the begin/instr/separate lead the first
@@ -2066,7 +2107,8 @@ function dedupeRevisionIds(doc: Document): void {
 function rebuildPart(files: Record<string, Uint8Array>, partPath: string, html: string, bandHtml?: Map<string, string>): void {
   const xml = files[partPath];
   if (!xml) return;
-  const doc = new DOMParser().parseFromString(strFromU8(xml), "application/xml");
+  // Over-deep tables are cut first (the browser refuses very deep XML); the body comes from the HTML.
+  const doc = new DOMParser().parseFromString(cutDeepTables(strFromU8(xml), MAX_TABLE_DEPTH).xml, "application/xml");
   const isBody = /document\.xml$/.test(partPath);
   const container = isBody ? doc.getElementsByTagName("w:body")[0] : doc.documentElement;
   if (!container) {
@@ -2747,7 +2789,7 @@ function addNewStyles(files: Record<string, Uint8Array>, styles: NewStyle[]): vo
   }
   // The style properties the dialog owns; on edit only these are re-derived, so the long tail
   // (tabs, keepNext, outline level, small caps, ...) the dialog does not model is preserved.
-  const PPR_MODELED = new Set(["w:spacing", "w:ind", "w:jc", "w:shd", "w:pBdr", "w:tabs"]);
+  const PPR_MODELED = new Set(["w:spacing", "w:ind", "w:jc", "w:shd", "w:pBdr", "w:tabs", "w:bidi"]);
   const SIDES = ["top", "right", "bottom", "left"] as const;
   const RPR_MODELED = new Set(["w:rFonts", "w:b", "w:i", "w:u", "w:strike", "w:color", "w:sz", "w:shd"]);
   const directChild = (parent: Element, tag: string): Element | undefined => Array.from(parent.children).find((c) => c.tagName === tag);
@@ -2777,24 +2819,34 @@ function addNewStyles(files: Record<string, Uint8Array>, styles: NewStyle[]): vo
     if (s.kind === "paragraph") {
       const hasBorder = SIDES.some((s) => parseCssBorder(c[`border-${s}`]));
       const styleTabs = wTabsEl(doc, c["--rdoc-tabstops"] ?? null);
-      const hasPara = !!(c["margin-top"] || c["margin-bottom"] || c["line-height"] || c["margin-left"] || JC_BY_ALIGN[c["text-align"] ?? ""] || /^[0-9a-f]{6}$/i.test((c["background-color"] ?? "").replace(/^#/, "")) || hasBorder || styleTabs);
+      const hasPara = !!(c["margin-top"] || c["margin-bottom"] || c["line-height"] || c["margin-left"] || c["margin-right"] || c["text-indent"] || c["direction"] || JC_BY_ALIGN[c["text-align"] ?? ""] || /^[0-9a-f]{6}$/i.test((c["background-color"] ?? "").replace(/^#/, "")) || hasBorder || styleTabs);
       let pPr = directChild(st, "w:pPr");
       if (pPr || hasPara) {
         if (!pPr) { pPr = el("w:pPr"); st.insertBefore(pPr, st.firstChild); }
         for (const ch of Array.from(pPr.children)) if (PPR_MODELED.has(ch.tagName)) pPr.removeChild(ch); // re-derive only the modeled props
-        if (c["margin-top"] || c["margin-bottom"] || c["line-height"]) {
+        if (c["direction"] === "rtl") pPr.appendChild(el("w:bidi"));
+        const lh = (c["line-height"] ?? "").trim();
+        if (c["margin-top"] || c["margin-bottom"] || lh) {
           const sp = el("w:spacing");
           if (c["margin-top"]) sp.setAttributeNS(W, "w:before", String(Math.round(parseFloat(c["margin-top"]) * 15)));
           if (c["margin-bottom"]) sp.setAttributeNS(W, "w:after", String(Math.round(parseFloat(c["margin-bottom"]) * 15)));
-          if (c["line-height"]) {
-            sp.setAttributeNS(W, "w:line", String(Math.round(parseFloat(c["line-height"]) * 240)));
+          if (/^[\d.]+px$/.test(lh)) {
+            // An exact or at-least line height (--rdoc-line-rule) in px.
+            sp.setAttributeNS(W, "w:line", String(Math.round(parseFloat(lh) * 15)));
+            sp.setAttributeNS(W, "w:lineRule", c["--rdoc-line-rule"] === "atLeast" ? "atLeast" : "exact");
+          } else if (parseFloat(lh) > 0) {
+            sp.setAttributeNS(W, "w:line", String(Math.round(parseFloat(lh) * 240)));
             sp.setAttributeNS(W, "w:lineRule", "auto");
           }
           pPr.appendChild(sp);
         }
-        if (c["margin-left"]) {
+        const ti = parseFloat(c["text-indent"] ?? "") || 0;
+        if (c["margin-left"] || c["margin-right"] || ti) {
           const ind = el("w:ind");
-          ind.setAttributeNS(W, "w:left", String(Math.round(parseFloat(c["margin-left"]) * 15)));
+          if (c["margin-left"]) ind.setAttributeNS(W, "w:left", String(Math.round(parseFloat(c["margin-left"]) * 15)));
+          if (c["margin-right"]) ind.setAttributeNS(W, "w:right", String(Math.round(parseFloat(c["margin-right"]) * 15)));
+          if (ti > 0) ind.setAttributeNS(W, "w:firstLine", String(Math.round(ti * 15)));
+          else if (ti < 0) ind.setAttributeNS(W, "w:hanging", String(Math.round(-ti * 15)));
           pPr.appendChild(ind);
         }
         const jc = JC_BY_ALIGN[c["text-align"] ?? ""];
@@ -2815,6 +2867,9 @@ function addNewStyles(files: Record<string, Uint8Array>, styles: NewStyle[]): vo
         const pbg = (c["background-color"] ?? "").replace(/^#/, "");
         if (/^[0-9a-f]{6}$/i.test(pbg)) shd(pPr, pbg); // paragraph shading
         if (styleTabs) pPr.appendChild(styleTabs); // tab stops as part of the style
+        // Schema order (Word refuses a pPr out of order); unknown children keep their place at the end.
+        const rank = (e: Element) => { const i = PPR_ORDER.indexOf(e.tagName); return i < 0 ? PPR_ORDER.length : i; };
+        for (const ch of Array.from(pPr.children).sort((x, y) => rank(x) - rank(y))) pPr.appendChild(ch);
         if (!pPr.childNodes.length) st.removeChild(pPr); // edited down to nothing
       }
     }
@@ -2931,6 +2986,7 @@ function applyDocDefaults(files: Record<string, Uint8Array>, want: DocDefaultsEd
 // worker). Splitting this from the zip lets htmlToDocx and htmlToDocxAsync share it.
 function buildDocxFiles(html: string, original: Uint8Array, parts?: { path: string; html: string }[], opts?: DocxOpts): Record<string, Uint8Array> {
   const files = unzipSync(original);
+  rawBlocks = [];
   // Per-section header/footer HTML by key, so buildSectPr can mint a new part for an unlinked
   // section while rebuilding the body.
   const bandHtml = new Map<string, string>();
@@ -2958,8 +3014,15 @@ function buildDocxFiles(html: string, original: Uint8Array, parts?: { path: stri
   applyDone(files, opts?.done ?? new Map());
   applyDeletedComments(files, opts?.deletedComments ?? []);
   if (opts?.pageGeometry) { applyPageMargins(files, opts.pageGeometry); applyHFVariants(files, opts.pageGeometry, hfVariants); }
+  if (rawBlocks.length && files["word/document.xml"]) {
+    const raws = rawBlocks;
+    files["word/document.xml"] = strToU8(strFromU8(files["word/document.xml"]).replace(/<!--rdoc-raw:(\d+)-->/g, (m, i: string) => raws[Number(i)] ?? m));
+  }
+  rawBlocks = [];
   return files;
 }
+// Over-deep tables of the body being written, kept as text (see cutDeepTables).
+let rawBlocks: string[] = [];
 
 export function htmlToDocx(html: string, original: Uint8Array, parts?: { path: string; html: string }[], opts?: DocxOpts): Uint8Array {
   return zipSync(buildDocxFiles(html, original, parts, opts));

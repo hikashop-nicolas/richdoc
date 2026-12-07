@@ -585,10 +585,26 @@
 }
 .docxedit-react-pop button { background: none; border: 0; font-size: 18px; cursor: pointer; padding: 3px 5px; border-radius: 6px; }
 .docxedit-react-pop button:hover { background: #eef0ff; }
+/* At-least line spacing: the block's line height is a floor, a taller run's own line wins. */
+.docxedit-doc [data-rdoc-line-rule="atLeast"] * { line-height: normal; }
+/* A list item's marker hangs on its own: a paragraph style's first-line indent does not apply. */
+.docxedit-doc li[data-rdoc-style] { text-indent: 0; }
+/* A first-line indent is the paragraph's own: inline boxes inside (pictures, text boxes) do not inherit it. */
+.docxedit-doc :is(p, h1, h2, h3, h4, h5, h6, li) * { text-indent: 0; }
 /* Tracked changes (suggestion mode) */
 .docx-ins { color: #0a7d28; text-decoration: underline; }
 .docx-del { color: #b3261e; text-decoration: line-through; }
 .docx-rpr-change { border-bottom: 2px dotted #b25b00; }
+/* Moved text (w:moveFrom / w:moveTo), as Word marks it: green, doubled. */
+.docx-del[data-docx-move] { color: #2e7d32; text-decoration: line-through double; }
+.docx-ins[data-docx-move] { color: #2e7d32; text-decoration: underline double; }
+/* A paragraph whose properties changed: a change bar in the left margin. */
+[data-rev-ppr] { box-shadow: -10px 0 0 -8px #b25b00; }
+/* A floating table's offset from the text above it belongs to its first page only. */
+.docxedit-pagespacer + .docx-table[data-rdoc-float][data-rdoc-tsplit] { margin-top: 0 !important; }
+/* Inserted / deleted table rows and cells. */
+.docx-table tr.docx-row-ins > td, .docx-table td.docx-cell-ins { background-color: rgba(10, 125, 40, .12); }
+.docx-table tr.docx-row-del > td, .docx-table td.docx-cell-del { background-color: rgba(179, 38, 30, .12); text-decoration: line-through; }
 .docx-para-ins::after { content: "¶"; color: #0a7d28; margin-left: 1px; }
 .docx-para-del::after { content: "¶"; color: #b3261e; margin-left: 1px; text-decoration: line-through; }
 .docxedit-change-pop {

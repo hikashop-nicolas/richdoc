@@ -2332,7 +2332,7 @@ function paraLook(pp: ParaProps | undefined): { css: string[]; attr: string } {
     if (pp.line.mult) { if (pp.line.dya !== 240) css.push(`line-height:${Math.round((pp.line.dya / 240) * 100) / 100}`); }
     else {
       css.push(`line-height:${Math.round(Math.abs(pp.line.dya) / 15 * 100) / 100}px`);
-      if (pp.line.dya > 0) attr += ' data-rdoc-linerule="atLeast"';
+      if (pp.line.dya > 0) attr += ' data-rdoc-line-rule="atLeast"';
     }
   }
   if (pp.shd) css.push(`background-color:${pp.shd}`);
