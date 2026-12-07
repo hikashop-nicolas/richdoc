@@ -1972,3 +1972,16 @@ describe("table bar properties", () => {
     expect(strFromU8(unzipSync(plain)["word/document.xml"])).not.toContain("tblHeader");
   });
 });
+
+describe("authored equations", () => {
+  it("names the math font on every math run, and the text after an inline equation stays its own run", () => {
+    const eq = '<span class="docx-eq" data-rdoc-eq contenteditable="false"><math><mi>E</mi><mo>=</mo><mi>m</mi><msup><mi>c</mi><mn>2</mn></msup></math></span>';
+    const xml = strFromU8(unzipSync(htmlToDocx(`<p>inline ${eq} here.</p>`, makeDocx()))["word/document.xml"]!);
+    const runs = xml.match(/<m:r>.*?<\/m:r>/g)!;
+    expect(runs.length).toBe(5);
+    for (const r of runs) expect(r).toContain('<w:rFonts w:ascii="Cambria Math" w:hAnsi="Cambria Math"/>');
+    expect(xml).toMatch(/<\/m:oMath><w:r><w:t xml:space="preserve"> here\.<\/w:t><\/w:r><\/w:p>/);
+    // It reads back as the same equation.
+    expect(docxToHtml(htmlToDocx(`<p>inline ${eq} here.</p>`, makeDocx()))).toContain("<msup><mi>c</mi><mn>2</mn></msup>");
+  });
+});
