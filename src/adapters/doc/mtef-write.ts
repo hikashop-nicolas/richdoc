@@ -1,8 +1,4 @@
-// Write presentation MathML as an MS Equation 3.0 object: MathML -> the MTEF tree of mtef.ts ->
-// an MTEF v3 record stream (per Design Science's published MTEF v3 description) wrapped in the
-// "Equation Native" OLE header, plus the OLE storage Word and LibreOffice expect around it.
-// Every MathML construct maps to something: what MTEF has no template for degrades to its
-// characters in line, so the writer never fails.
+// MathML -> the MTEF tree of mtef.ts -> an MTEF v3 "Equation Native" stream and its Equation 3.0 storage; never fails.
 import type { CfbInput, CfbStorage } from "./cfb";
 import { BIGOPS, REC, SEL, TF, type MtefChar, type MtefLine, type MtefObj, type MtefTmpl } from "./mtef";
 
@@ -344,8 +340,7 @@ class Out {
   u16(v: number): void { this.u8(v); this.u8(v >> 8); }
 }
 
-/** Serialize MTEF objects as an MTEF v3 stream (5-byte header, records). Sizes follow the layout
-    Equation Editor uses: full size in lines, sub size in scripts and limits, sym size for large operators. */
+/** Serialize MTEF objects as an MTEF v3 stream, with Equation Editor's sizes (full, sub, sym). */
 export function writeMtef(objs: MtefObj[]): Uint8Array {
   const o = new Out();
   [3, 1, 1, 3, 0].forEach((v) => o.u8(v)); // MTEF v3, Windows, Equation Editor, 3.0
@@ -438,8 +433,7 @@ function compObj(): Uint8Array {
   return Uint8Array.from(parts);
 }
 
-/** A complete Equation 3.0 object storage (ObjectPool/_id) for `native`, or `base` with its
-    Equation Native stream replaced when the object already exists. */
+/** A new Equation 3.0 storage (ObjectPool/_id) for `native`, or `base` with only Equation Native swapped. */
 export function equationStorage(id: number, native: Uint8Array, base?: CfbStorage | null): CfbStorage {
   if (base) {
     const children = base.children.map((c) => ("children" in c || c.name !== "Equation Native" ? c : { name: c.name, data: native }));

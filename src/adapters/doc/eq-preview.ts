@@ -1,9 +1,4 @@
-// The preview picture of an Equation 3.0 object: the MTEF tree laid out as boxes and drawn into an
-// EMF metafile (text in Unicode EXTTEXTOUTW records, rules and fences as polylines). Word and
-// LibreOffice show this picture until the object is opened. EMF rather than WMF: WMF text is
-// 8-bit, so Greek letters and operators would need the Symbol font's private encoding, while EMF
-// stores them as Unicode; LibreOffice itself writes EMF previews for these objects. Metrics are
-// estimates for a Times-like font, so the picture is close to, not identical with, a rendering.
+// Equation 3.0 preview: the MTEF tree laid out and drawn as EMF (Unicode text, unlike 8-bit WMF); metrics approximate.
 import { BIGOPS, EMBELL_OVER, EMBELL_PRIME, FENCES, SEL, TF, type MtefChar, type MtefLine, type MtefObj, type MtefTmpl } from "./mtef";
 
 const EM = 240; // 12pt in twips, Equation Editor's full size
@@ -321,9 +316,7 @@ class Layout {
   pad(b: Box, x: number): Box { return { ...b, w: b.w + x * 2, ops: shift(b.ops, x, 0) }; }
 }
 
-// ---------------------------------------------------------------------------
 // EMF writer (one twip per device unit)
-// ---------------------------------------------------------------------------
 
 class Emf {
   recs: Uint8Array[] = [];

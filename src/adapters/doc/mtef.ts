@@ -1,11 +1,4 @@
-// Decode an MS Equation 3.0 object (the "Equation Native" OLE stream of a binary .doc) into
-// presentation MathML. The format is MTEF v3 (MathType Equation Format) as published by Design
-// Science: a 28-byte OLE header, a 5-byte MTEF header, then a record stream. The records are first
-// read into a small tree (MtefLine / MtefObj below), which the MTEF writer (mtef-write.ts) also
-// builds, so whatever is read here can be written back. To honour "never emit wrong math",
-// anything outside the understood subset (an unknown record or template, a private-use character
-// whose meaning is font specific) aborts the whole parse and returns null, so the reader shows the
-// object's own preview instead of a fabricated formula.
+// Equation 3.0 "Equation Native" (MTEF v3) -> a record tree (shared with mtef-write.ts) -> MathML; anything not understood returns null.
 
 // Record types (low nibble of the tag byte); the high nibble carries option flags.
 export const REC = { END: 0, LINE: 1, CHAR: 2, TMPL: 3, PILE: 4, MATRIX: 5, EMBELL: 6, RULER: 7, FONT: 8, SIZE: 9, FULL: 10, SUB: 11, SUB2: 12, SYM: 13, SUBSYM: 14 } as const;
@@ -193,8 +186,7 @@ export function parseMtef(m: Uint8Array): MtefObj[] | null {
   }
 }
 
-/** Decode the "Equation Native" stream to a MathML string, or null if it is not a parseable
-    MTEF v3 equation within the understood subset. */
+/** Decode the "Equation Native" stream to MathML, or null outside the understood MTEF v3 subset. */
 export function mtefToMathml(eq: Uint8Array): string | null {
   const m = mtefBytes(eq);
   const objs = m && parseMtef(m);
@@ -272,8 +264,7 @@ const wrap = (nodes: string[]): string => (nodes.length === 1 ? nodes[0] : `<mro
 const slotOf = (l: MtefLine | null | undefined): string => (l && l.items.length ? wrap(renderList(l.items)) : "<mrow></mrow>");
 const hasItems = (l: MtefLine | null | undefined): boolean => !!l && l.items.length > 0;
 
-// A line's objects as MathML nodes: characters grouped into tokens, a script attached to the node
-// before it, a large operator followed by its main slot.
+// A line's objects as MathML nodes: tokens grouped, scripts on the previous node, big ops before their main slot.
 function renderList(objs: MtefObj[]): string[] {
   const out: string[] = [];
   let run: { kind: string; text: string } | null = null;
