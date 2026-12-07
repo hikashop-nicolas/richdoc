@@ -1,6 +1,7 @@
 // docx WRITE: rebuild a .docx archive from edited HTML, preserving every untouched part.
 // Pure HTML -> XML (body, header/footer, comments, reactions, replies, page margins); the
 // read half lives in ./read.
+import { tocEdited, tocInstr, tocOptions } from "../../core/toc";
 import { galleryPreset, setAvLst, shapeAdjust } from "./shape-hooks";
 import { strFromU8, strToU8, unzipSync, zipSync } from "fflate";
 import { zipAsync } from "../../core/zip";
@@ -1704,7 +1705,7 @@ function appendTOC(ctx: DocxCtx, body: Element, el: HTMLElement): void {
     const r = ctx.doc.createElementNS(W, "w:r");
     const it = ctx.doc.createElementNS(W, "w:instrText");
     it.setAttribute("xml:space", "preserve");
-    it.textContent = ' TOC \\o "1-3" \\h \\z \\u ';
+    it.textContent = tocInstr(el);
     r.appendChild(it);
     return r;
   };
@@ -1717,7 +1718,7 @@ function appendTOC(ctx: DocxCtx, body: Element, el: HTMLElement): void {
   }
   rows.forEach((row, i) => {
     const p = ctx.doc.createElementNS(W, "w:p");
-    const lvl = /toc-h([1-3])/.exec(row.className)?.[1] ?? "1";
+    const lvl = /toc-h([1-9])/.exec(row.className)?.[1] ?? "1";
     const pPr = ctx.doc.createElementNS(W, "w:pPr");
     const st = ctx.doc.createElementNS(W, "w:pStyle");
     st.setAttributeNS(W, "w:val", `TOC${lvl}`);
@@ -1725,11 +1726,16 @@ function appendTOC(ctx: DocxCtx, body: Element, el: HTMLElement): void {
     p.appendChild(pPr);
     if (i === 0) p.append(fldChar("begin"), instr(), fldChar("separate"));
     p.appendChild(makeRun(ctx, row.querySelector(".docx-field-toc-text")?.textContent ?? "", FMT0));
-    const tab = ctx.doc.createElementNS(W, "w:r");
-    tab.appendChild(ctx.doc.createElementNS(W, "w:tab"));
-    p.appendChild(tab);
     const page = row.querySelector(".docx-field-toc-page")?.textContent ?? "";
-    if (page) p.appendChild(makeRun(ctx, page, FMT0));
+    if (page) {
+      // A leader chosen in the editor: a tab to the right margin with that leader (w:ptab).
+      const tab = ctx.doc.createElementNS(W, "w:r");
+      const leader = tocEdited(el) ? tocOptions(el).leader : null;
+      const tabEl = ctx.doc.createElementNS(W, leader ? "w:ptab" : "w:tab");
+      if (leader) { tabEl.setAttributeNS(W, "w:relativeTo", "margin"); tabEl.setAttributeNS(W, "w:alignment", "right"); tabEl.setAttributeNS(W, "w:leader", leader); }
+      tab.appendChild(tabEl);
+      p.append(tab, makeRun(ctx, page, FMT0));
+    }
     if (i === rows.length - 1) p.appendChild(fldChar("end"));
     body.appendChild(p);
   });

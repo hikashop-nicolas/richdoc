@@ -546,6 +546,10 @@
 .docx-field-toc-page { order: 2; flex: 0 0 auto; color: #555; font-variant-numeric: tabular-nums; }
 .docx-field-toc-row.toc-h2 { padding-left: 16px; }
 .docx-field-toc-row.toc-h3 { padding-left: 32px; }
+.docx-field-toc-row.toc-h4 { padding-left: 48px; }
+.docx-field-toc-row.toc-h5 { padding-left: 64px; }
+.docx-field-toc-row.toc-h6 { padding-left: 80px; }
+.docx-field-toc[data-toc-leader="none"] .docx-field-toc-row::after, .docx-field-toc[data-toc-nopages] .docx-field-toc-row::after { border-bottom-color: transparent; }
 
 .docx-pagebreak { display: block; height: 0; margin: 20px 0; border-top: 2px dashed #b9b9b9; position: relative; user-select: none; }
 .docx-pagebreak[data-docx-pagebreak="manual"]::after {

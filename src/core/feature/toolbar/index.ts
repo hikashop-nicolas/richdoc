@@ -55,13 +55,14 @@ export interface ToolbarDeps {
   insertChart?: () => void; // insert a chart and open its dialog
   insertFormField?: (kind: FieldKind) => void; // insert a form field / content control
   editBand?: (kind: "header" | "footer") => void; // go to (or start) the header / footer
+  updateAllFields?: () => void; // recompute every field (F9)
 }
 
 export function setupToolbar(deps: ToolbarDeps) {
   const {
     toolbar, wrap, doc, regions, caps, options, parts, adapter, getActiveEl, mark, undo, redo, positionCards,
     addThreadCard, setActiveComment, allocId, freshParaId, insertImage, styleBar,
-    newStyles, newStyleCss, vertical, insertSectionBreak, insertNote, insertShape, shapeGallery, shapeTextBox = true, insertChart, editBand, insertFormField,
+    newStyles, newStyleCss, vertical, insertSectionBreak, insertNote, insertShape, shapeGallery, shapeTextBox = true, insertChart, editBand, insertFormField, updateAllFields,
   } = deps;
 
   // An element counts as an editing host when it is inside the body/header/footer regions, or
@@ -1285,6 +1286,7 @@ export function setupToolbar(deps: ToolbarDeps) {
         [fieldIcon, t("fieldTime"), () => insertInfoField("TIME", fieldNow().toLocaleTimeString())],
         [fieldIcon, t("fieldAuthor"), () => insertInfoField("AUTHOR", options.author || t("fieldAuthor"))],
         [fieldIcon, t("fieldFileName"), () => insertInfoField("FILENAME", options.fileName || t("fieldFileName"))],
+        updateAllFields && [fieldIcon, t("fieldUpdateAll"), updateAllFields],
       ] : []],
     ];
     for (const [title, entries] of sections) {

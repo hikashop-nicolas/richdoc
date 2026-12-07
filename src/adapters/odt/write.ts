@@ -1,6 +1,7 @@
 // odt WRITE: rebuild an .odt archive from edited HTML, preserving every untouched part.
 // Pure HTML -> XML (body, styles, header/footer, comments, tracked changes, page margins);
 // the read half lives in ./read.
+import { tocEdited, tocOptions } from "../../core/toc";
 import { fieldOf, textOf, type FieldInfo } from "../../core/feature/form-fields";
 import { ARROW_MARKER, applyGeometry, editOf, editedGraphicStyle, editedTextStyle, hasLook, type OdtShapeEdit } from "./shape-edit";
 import { isShapeTag } from "./shapes";
@@ -1389,7 +1390,28 @@ function buildOdtToc(el: HTMLElement, ctx: OdfCtx): Element {
   const toc = ctx.doc.createElementNS(NS.text, "text:table-of-content");
   toc.setAttributeNS(NS.text, "text:name", `TOC${++odtTocSeq}`);
   const source = ctx.doc.createElementNS(NS.text, "text:table-of-content-source");
-  source.setAttributeNS(NS.text, "text:outline-level", "3");
+  const o = tocOptions(el);
+  source.setAttributeNS(NS.text, "text:outline-level", String(o.levels));
+  // An entry per level: its text, then the leader tab and page number, linked when asked.
+  if (tocEdited(el)) {
+    for (let l = 1; l <= o.levels; l++) {
+      const tpl = ctx.doc.createElementNS(NS.text, "text:table-of-content-entry-template");
+      tpl.setAttributeNS(NS.text, "text:outline-level", String(l));
+      tpl.setAttributeNS(NS.text, "text:style-name", `Contents_20_${l}`);
+      const add = (tag: string) => tpl.appendChild(ctx.doc.createElementNS(NS.text, tag));
+      if (o.links) add("text:index-entry-link-start");
+      add("text:index-entry-chapter");
+      add("text:index-entry-text");
+      if (o.pages) {
+        const tab = add("text:index-entry-tab-stop");
+        tab.setAttributeNS(NS.style, "style:type", "right");
+        tab.setAttributeNS(NS.style, "style:leader-char", o.leader === "none" ? " " : ".");
+        add("text:index-entry-page-number");
+      }
+      if (o.links) add("text:index-entry-link-end");
+      source.appendChild(tpl);
+    }
+  }
   toc.appendChild(source);
   const idx = ctx.doc.createElementNS(NS.text, "text:index-body");
   const title = el.querySelector(".docx-field-toc-title")?.textContent;

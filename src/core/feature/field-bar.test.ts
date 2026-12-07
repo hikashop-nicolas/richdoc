@@ -228,3 +228,62 @@ describe("field formats read from files", () => {
     ed.destroy();
   });
 });
+
+describe.each(FORMATS)("table of contents options ($name)", (f) => {
+  it("lists the chosen levels without page numbers, and keeps the options on save", { timeout: 30000 }, async () => {
+    const m = mount(f);
+    const p = m.doc.querySelector("p")!;
+    p.insertAdjacentHTML("afterend", "<h1>One</h1><p>a</p><h2>Two</h2><p>b</p>");
+    m.caretInBody();
+    m.insert("Table of contents");
+    await new Promise((r) => setTimeout(r, 60));
+    const toc = m.doc.querySelector<HTMLElement>(".docx-field-toc")!;
+    toc.click();
+    expect(m.barBtn("Table of contents options").hidden).toBe(false);
+    m.barBtn("Table of contents options").click();
+    const pop = m.host.querySelector<HTMLElement>('.rdoc-pop[aria-label="Table of contents options"]')!;
+    const [levels] = Array.from(pop.querySelectorAll("select"));
+    const [pages, links] = Array.from(pop.querySelectorAll<HTMLInputElement>('input[type="checkbox"]'));
+    expect(levels!.value).toBe("3");
+    expect(pages!.checked).toBe(true);
+    levels!.value = "1";
+    levels!.dispatchEvent(new Event("change"));
+    pages!.checked = false;
+    pages!.dispatchEvent(new Event("change"));
+    links!.checked = false;
+    links!.dispatchEvent(new Event("change"));
+    await new Promise((r) => setTimeout(r, 400));
+    expect(Array.from(toc.querySelectorAll(".docx-field-toc-text")).map((e) => e.textContent)).toEqual(["One"]);
+    expect(toc.querySelector(".docx-field-toc-page")!.textContent).toBe("");
+    const bytes = await m.ed.getBytes();
+    if (f.name === "odt") {
+      const xml = strFromU8(unzipSync(bytes)["content.xml"]!);
+      expect(xml).toContain('text:outline-level="1"');
+      expect(xml).not.toContain("index-entry-page-number");
+      expect(xml).not.toContain("index-entry-link-start");
+    } else if (f.name === "docx") {
+      const xml = strFromU8(unzipSync(bytes)["word/document.xml"]!);
+      expect(xml).toContain('TOC \\o "1-1" \\z \\u \\n');
+    } else {
+      const text = new TextDecoder("latin1").decode(bytes) + new TextDecoder("utf-16le").decode(bytes) + new TextDecoder("utf-16le").decode(bytes.subarray(1));
+      expect(text).toContain('TOC \\o "1-1" \\z \\u \\n');
+    }
+    m.done();
+  });
+});
+
+describe("update all fields", () => {
+  it("F9 and Insert > Fields refresh dates and times", { timeout: 30000 }, () => {
+    const m = mount(FORMATS[0]);
+    m.caretInBody();
+    m.insert("Date");
+    const date = m.field("DATE");
+    date.textContent = "old";
+    m.doc.dispatchEvent(new KeyboardEvent("keydown", { key: "F9", bubbles: true }));
+    expect(date.textContent).not.toBe("old");
+    date.textContent = "old";
+    m.insert("Update all fields (F9)");
+    expect(date.textContent).not.toBe("old");
+    m.done();
+  });
+});

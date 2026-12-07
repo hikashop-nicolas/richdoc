@@ -2,6 +2,7 @@
 // page-number / page-count fields, caption sequence numbers, cross-reference text (heading / bookmark
 // / caption text, page number, or above/below), and the table-of-contents rebuild. Pure DOM over the
 // editable body; the only outward effect is asking for one more reflow when a TOC's height changed.
+import { tocOptions } from "../toc";
 import { t } from "../i18n";
 import { renumberLists } from "../listnum";
 import { labelStyledLists } from "../liststyle";
@@ -90,9 +91,12 @@ export function setupFields(deps: FieldsDeps) {
       const frags = gid ? Array.from(doc.querySelectorAll<HTMLElement>(`.docx-field-toc[data-rdoc-tsplit="${gid}"]`)) : [first];
       frags.forEach((f) => seenToc.add(f));
       const toc = frags[0]!;
-      const headings = Array.from(doc.querySelectorAll<HTMLElement>("h1,h2,h3")).filter((h) => !h.closest(".docx-field-toc"));
-      const pageOf = (el: HTMLElement) => (vertical ? "" : String(pageAt(el)));
-      const sig = `${cardCount}|` + headings.map((h) => `${h.tagName}:${h.textContent}:${pageOf(h)}`).join("|");
+      // The headings the TOC's levels take in, with or without their page numbers.
+      const opts = tocOptions(toc);
+      const sel = Array.from({ length: Math.min(6, opts.levels) }, (_, k) => `h${k + 1}`).join(",");
+      const headings = Array.from(doc.querySelectorAll<HTMLElement>(sel)).filter((h) => !h.closest(".docx-field-toc"));
+      const pageOf = (el: HTMLElement) => (vertical || !opts.pages ? "" : String(pageAt(el)));
+      const sig = `${cardCount}|${opts.levels}|${opts.pages}|` + headings.map((h) => `${h.tagName}:${h.textContent}:${pageOf(h)}`).join("|");
       if (tocSig.get(toc) === sig) continue; // unchanged: don't rebuild (and keep any page split)
       tocSig.set(toc, sig);
       needReflow = true;

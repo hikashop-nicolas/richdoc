@@ -3,6 +3,7 @@
 // serialize and comment markers come from an Adapter (see core/types.ts). docx is the
 // reference adapter; odt reuses this same engine.
 
+import { tocOptions } from "./toc";
 import { t, getLocale } from "./i18n";
 import { numFmtOf } from "./fieldfmt";
 import { formatPageNumber, firstFontFamily, fontSizeToHalfPt } from "./util";
@@ -2196,7 +2197,8 @@ export function createRichEditor(container: HTMLElement, adapter: Adapter, optio
     const row = (e.target as HTMLElement).closest?.(".docx-field-toc-row") as HTMLElement | null;
     if (!row || !row.parentElement) return;
     const i = Array.from(row.parentElement.querySelectorAll(".docx-field-toc-row")).indexOf(row);
-    const headings = Array.from(doc.querySelectorAll<HTMLElement>("h1,h2,h3")).filter((h) => !h.closest(".docx-field-toc"));
+    const levels = Math.min(6, tocOptions(row.closest(".docx-field-toc") ?? row).levels);
+    const headings = Array.from(doc.querySelectorAll<HTMLElement>(Array.from({ length: levels }, (_, k) => `h${k + 1}`).join(","))).filter((h) => !h.closest(".docx-field-toc"));
     headings[i]?.scrollIntoView({ block: "center", behavior: "smooth" });
   });
 
@@ -2249,6 +2251,7 @@ export function createRichEditor(container: HTMLElement, adapter: Adapter, optio
     insertChart: chartEdit?.insert,
     insertFormField: caps.formFields?.length ? formFields.insert : undefined,
     editBand: paginated && caps.headerFooter ? (kind) => editBand(kind) : undefined,
+    updateAllFields: () => fieldBar.updateAll(),
   });
   // Find/replace lives at the right end of the top toolbar (its own margin
   // pushes it past the layout-managed items; the overflow logic ignores it).
