@@ -273,10 +273,12 @@ function readAnnotation(an: Element): { author: string; date: string; text: stri
 }
 
 /** The clickable reference marker for a comment, carrying its metadata for save + panel. */
-function commentRef(name: string, m: { author: string; date: string; text: string; resolved: boolean }): string {
+function commentRef(name: string, m: { author: string; date: string; text: string; resolved: boolean }, an?: Element): string {
   const meta = m.author ? `${m.author}${m.date ? " – " + m.date.slice(0, 10) : ""}` : "";
+  // The body as read (lists, styled paragraphs), written back while its text is unchanged.
+  const keep = an && Array.from(an.children).some((c) => (c.tagName === "text:p" ? c.attributes.length > 0 || c.children.length > 0 : !/^(dc|meta):/.test(c.tagName))) ? ` data-odt-annot="${escapeAttr(serializePassthrough(an))}"` : "";
   return (
-    `<span class="docx-comment-ref" contenteditable="false" data-comment-id="${escapeAttr(name)}" data-comment-paraid="${escapeAttr(name)}"` +
+    `<span class="docx-comment-ref" contenteditable="false"${keep} data-comment-id="${escapeAttr(name)}" data-comment-paraid="${escapeAttr(name)}"` +
     ` data-comment-author="${escapeAttr(m.author)}" data-comment-date="${escapeAttr(m.date)}" data-comment-text="${escapeAttr(m.text)}"` +
     `${m.resolved ? ' data-comment-resolved="1"' : ""} data-comment-meta="${escapeAttr(meta)}"` +
     ` title="${escapeAttr(meta ? meta + ": " + m.text : m.text)}">\u{1F4AC}</span>`
@@ -956,7 +958,7 @@ function inlineToHtml(el: Element, ctx: RCtx): string {
         const name = child.getAttribute("office:name") ?? `c${ctx.threads.length}`;
         const m = readAnnotation(child);
         ctx.threads.push({ id: name, author: m.author, date: m.date, text: m.text, reactions: [], paraId: name, replies: [], resolved: m.resolved });
-        html += commentRef(name, m);
+        html += commentRef(name, m, child);
         if (ctx.rangedNames.has(name)) {
           ctx.openComment.add(name);
           html += `<span class="docx-comment" data-comment-id="${escapeAttr(name)}">`;
@@ -1097,8 +1099,10 @@ function inlineToHtml(el: Element, ctx: RCtx): string {
 
 function listToHtml(el: Element, ctx: RCtx, level = 1, styleName = ""): string {
   // A nested text:list usually omits the style-name; inherit the outer one to resolve the level.
-  const style = el.getAttribute("text:style-name") || styleName;
+  const own = el.getAttribute("text:style-name");
+  const style = own || styleName;
   const ordered = ctx.listStyles.get(style)?.[level - 1] ?? false;
+  const isItem = (c: Element) => c.tagName === "text:list-item";
   // A top-level ordered list starts at its style's start-value, or continues the previous list
   // when text:continue-numbering / continue-list is set (the odt equivalent of restart/continue).
   let startAttr = "";
@@ -1106,29 +1110,45 @@ function listToHtml(el: Element, ctx: RCtx, level = 1, styleName = ""): string {
     const cont = el.getAttribute("text:continue-numbering") === "true" || el.hasAttribute("text:continue-list");
     const explicit = ctx.listStarts.get(style) ?? 1;
     const start = cont ? ctx.listRun.last + 1 : explicit;
-    const count = Array.from(el.children).filter((c) => c.tagName === "text:list-item").length;
+    const count = Array.from(el.children).filter(isItem).length;
     ctx.listRun.last = start - 1 + count;
     if (start > 1) startAttr = ` start="${start}"`;
   }
   let items = "";
   for (const li of Array.from(el.children)) {
-    if (li.tagName !== "text:list-item") continue;
+    const header = li.tagName === "text:list-header";
+    if (!isItem(li) && !header) continue;
+    const kids = Array.from(li.children);
+    const blocks = kids.filter((c) => c.tagName !== "text:list");
+    // One plain paragraph stays inline in the item; anything more is written as blocks.
+    const inline = blocks.length === 0 || (blocks.length === 1 && blocks[0]!.tagName === "text:p");
     let inner = "";
-    for (const block of Array.from(li.children)) {
+    let pstyle = "";
+    for (const block of kids) {
       if (block.tagName === "text:list") inner += listToHtml(block, ctx, level + 1, style);
-      else {
+      else if (inline) {
         ctx.script.script = leadingScript(block.textContent ?? "");
-        inner += inlineToHtml(block, ctx);
-      }
+        pstyle = block.getAttribute("text:style-name") ?? "";
+        const [html, boxes] = withHoist(ctx, () => inlineToHtml(block, ctx));
+        inner += boxes + html;
+      } else inner += blockToHtml(block, ctx);
     }
-    items += `<li>${inner || "<br>"}</li>`;
+    let attrs = pstyle ? ` data-odt-pstyle="${escapeAttr(pstyle)}"` : "";
+    if (!inline) attrs += " data-odt-blocks";
+    if (header) attrs +=  ' data-odt-header style="list-style-type:none;counter-increment:list-item 0"';
+    items += `<li${attrs}>${inner || "<br>"}</li>`;
   }
   const tag = ordered ? "ol" : "ul";
   // The level's format and label, when not the usual one, shown and saved as an editor list style.
   const spec = ctx.listSpecs?.get(style)?.[level - 1];
   const plain = spec && defaultLevel(ordered, level - 1);
   const specAttr = spec && (spec.fmt === "bullet") === !ordered && !(plain!.fmt === spec.fmt && plain!.text === spec.text) ? ` data-rdoc-lfmt="${spec.fmt}" data-rdoc-ltext="${escapeAttr(spec.text)}"` : "";
-  return `<${tag}${startAttr}${specAttr}>${items}</${tag}>`;
+  // The list style as read, reused on save while the list's kind and label are unchanged.
+  let keep = ` data-odt-lsig="${escapeAttr(specAttr ? `${tag}|${spec!.fmt}|${spec!.text}` : `${tag}||`)}"`;
+  if (own) keep += ` data-odt-list="${escapeAttr(own)}"`;
+  const extra = Array.from(el.attributes).filter((a) => a.name !== "text:style-name").map((a) => [a.name, a.value]);
+  if (level === 1 && extra.length) keep += ` data-odt-lattrs="${escapeAttr(JSON.stringify(extra))}"`;
+  return `<${tag}${startAttr}${specAttr}${keep}>${items}</${tag}>`;
 }
 
 /** Render a table:table to an editable HTML table (cells editable, structure locked and
@@ -1219,7 +1239,10 @@ function blockToHtml(el: Element, ctx: RCtx): string {
   const namedAttr = (): string => {
     const sn = el.getAttribute("text:style-name") ?? "";
     const eff = ctx.namedStyles.has(sn) ? sn : ctx.namedStyles.has(ctx.autoParent.get(sn) ?? "") ? ctx.autoParent.get(sn)! : "";
-    return eff ? ` data-rdoc-style="${escapeAttr(eff)}"` : "";
+    if (eff) return ` data-rdoc-style="${escapeAttr(eff)}"`;
+    // A style kept out of the picker (headings, "extra" class): carried for the writer only.
+    const hidden = ctx.autoParent.get(sn) ?? (ctx.autoParas?.has(sn) ? "" : sn);
+    return hidden ? ` data-odt-pstyle="${escapeAttr(hidden)}"` : "";
   };
   // A section break: fo:break-before/after or a new page master on this paragraph's style (the
   // odt equivalent of a docx w:sectPr). Stash the break carried by the paragraph's *own*
@@ -1269,12 +1292,63 @@ function blockToHtml(el: Element, ctx: RCtx): string {
     case "draw:frame":
       // A text box anchored to the page sits in the body itself, placed from the page.
       return textBoxHtml(el, ctx, "block") ?? blockPass(el);
+    case "text:section":
+      return sectionHtml(el, ctx);
+    case "text:table-of-content":
+    case "text:alphabetical-index":
+    case "text:illustration-index":
+    case "text:table-index":
+    case "text:object-index":
+    case "text:user-index":
+    case "text:bibliography":
+      return indexHtml(el, ctx);
     default:
       // A page-anchored shape sits in the body itself: drawn from the page's corner.
       if (isShapeTag(el.tagName)) return shapeHtml(el, ctx.shapes, "block") ?? blockPass(el);
       // Tables, tracked-changes, sequence-decls, sections, ... preserved verbatim.
       return blockPass(el);
   }
+}
+
+// Sections and indexes stay flat in the body so pages break inside them: an empty marker opens
+// and closes each one, and the writer nests the blocks between them back into the element.
+let wrapSeq = 0;
+// Section bounds as a faint line and index bodies on a faint ground, on screen only (as LibreOffice).
+const WRAP_CSS = "@media screen{.docxedit-doc .rdoc-odt-wrap{height:0;margin:0;padding:0;border-top:1px dotted rgba(128,128,128,.45)}.docxedit-doc [data-odt-inidx]{background-color:rgba(128,128,128,.08)}}@media print{.docxedit-doc .rdoc-odt-wrap{display:none}}\n";
+const wrapOpen = (kind: string, id: string, xml: string, label: string): string =>
+  `<div class="rdoc-odt-wrap" contenteditable="false" data-odt-wrap="${kind}" data-odt-wrap-open="${escapeAttr(id)}" data-odt-wrap-xml="${escapeAttr(xml)}" title="${escapeAttr(label)}"></div>`;
+const wrapClose = (kind: string, id: string): string => `<div class="rdoc-odt-wrap" contenteditable="false" data-odt-wrap="${kind}" data-odt-wrap-close="${escapeAttr(id)}"></div>`;
+
+/** A text:section: its blocks, editable, between markers carrying the section element. */
+function sectionHtml(el: Element, ctx: RCtx): string {
+  const shell = el.cloneNode(false) as Element;
+  let inner = "";
+  for (const c of Array.from(el.children)) {
+    if (c.tagName === "text:section-source" || c.tagName === "office:dde-source") shell.appendChild(c.cloneNode(true));
+    else inner += blockToHtml(c, ctx);
+  }
+  const id = `s${++wrapSeq}`;
+  return wrapOpen("section", id, serializePassthrough(shell), el.getAttribute("text:name") ?? "") + inner + wrapClose("section", id);
+}
+
+/** An index (table of contents, bibliography, ...): its body shown as read-only paragraphs, the
+    element kept whole for the save (LibreOffice regenerates the body on update). */
+function indexHtml(el: Element, ctx: RCtx): string {
+  const body = Array.from(el.children).find((c) => c.tagName === "text:index-body");
+  if (!body) return blockPass(el);
+  let inner = "";
+  for (const c of Array.from(body.children)) {
+    if (c.tagName === "text:index-title") for (const t of Array.from(c.children)) inner += blockToHtml(t, ctx);
+    else inner += blockToHtml(c, ctx);
+  }
+  const tpl = document.createElement("template");
+  tpl.innerHTML = inner;
+  for (const k of Array.from(tpl.content.children)) {
+    k.setAttribute("contenteditable", "false");
+    k.setAttribute("data-odt-inidx", "");
+  }
+  const id = `i${++wrapSeq}`;
+  return wrapOpen("index", id, serializePassthrough(el), el.getAttribute("text:name") ?? "") + tpl.innerHTML + wrapClose("index", id);
 }
 
 /** Header/footer HTML, read from the master page in styles.xml. */
@@ -1371,7 +1445,7 @@ export function odtToParts(bytes: Uint8Array, preunzipped?: Record<string, Uint8
   const defs = readOdtDefaults(files["styles.xml"], fontFaces);
   const fontDefaults = { defaultFont: defs.font, defaultFontEastAsia: defs.eaFont, defaultSizeHalfPt: defs.sizePt ? Math.round(defs.sizePt * 2) : undefined, fontFaces };
   const ps = readOdtStyles(files["styles.xml"], fontFaces);
-  const styleCss = odtBaseCss(defs) + ps.css;
+  const styleCss = odtBaseCss(defs) + ps.css + WRAP_CSS;
   if (!content || !doc) return { body: "", comments: [], header, footer, page, styleCss, ...fontDefaults };
   const body = doc.getElementsByTagName("office:text")[0];
   if (!body) return { body: "", comments: [], header, footer, page, styleCss, ...fontDefaults };

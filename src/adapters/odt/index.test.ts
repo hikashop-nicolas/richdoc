@@ -16,6 +16,9 @@ const CONTENT = `<?xml version="1.0" encoding="UTF-8"?>
  </office:body>
 </office:document-content>`;
 
+/** HTML without the list attributes kept for the writer. */
+const bareLists = (h: string): string => h.replace(/ data-odt-l(sig|ist|attrs)="[^"]*"/g, "");
+
 function makeOdt(content = CONTENT): Uint8Array {
   return zipSync({
     mimetype: [strToU8("application/vnd.oasis.opendocument.text"), { level: 0 }],
@@ -214,7 +217,7 @@ describe("odt formatting (colour, font, size, alignment)", () => {
     expect(xml).toContain('fo:font-family="Arial"');
     expect(xml).toContain('fo:font-size="18pt"');
     // re-read: the inline styles come back
-    const back = odtToHtml(out);
+    const back = bareLists(odtToHtml(out));
     expect(back).toContain("color:#FF0000");
     expect(back).toContain("background-color:#FFFF00");
     expect(back).toContain("font-size:18pt");
@@ -226,7 +229,7 @@ describe("odt formatting (colour, font, size, alignment)", () => {
     const xml = strFromU8(unzipSync(out)["content.xml"]);
     expect(xml).toContain('fo:text-align="center"');
     expect(xml).toContain('fo:text-align="end"');
-    const back = odtToHtml(out);
+    const back = bareLists(odtToHtml(out));
     expect(back).toContain("text-align:center");
     expect(back).toContain("text-align:right");
   });
@@ -422,7 +425,7 @@ describe("odt ordered-list numbering", () => {
       `<office:automatic-styles>${numStyle("L1", 4)}</office:automatic-styles><office:body><office:text>` +
       `<text:list text:style-name="L1">${item("a")}${item("b")}</text:list>` +
       "</office:text></office:body></office:document-content>";
-    expect(odtToHtml(makeOdt(content))).toContain('<ol start="4"><li>a</li><li>b</li></ol>');
+    expect(bareLists(odtToHtml(makeOdt(content)))).toContain('<ol start="4"><li>a</li><li>b</li></ol>');
   });
 
   it("reads continue-numbering as a continued <ol start>", () => {
@@ -432,7 +435,7 @@ describe("odt ordered-list numbering", () => {
       "<text:p>gap</text:p>" +
       `<text:list text:style-name="L1" text:continue-numbering="true">${item("c")}</text:list>` +
       "</office:text></office:body></office:document-content>";
-    const html = odtToHtml(makeOdt(content));
+    const html = bareLists(odtToHtml(makeOdt(content)));
     expect(html).toContain("<ol><li>a</li><li>b</li></ol>"); // first list starts at 1
     expect(html).toContain('<ol start="3"><li>c</li></ol>'); // continues after two items
   });
@@ -924,7 +927,7 @@ describe("odt list fidelity: nesting and ordered/bullet", () => {
   it("round-trips a nested list, preserving ordered/bullet kind at each level", () => {
     const html = "<ol><li>top<ul><li>sub</li></ul></li></ol>";
     const out = htmlToOdt(html, makeOdt());
-    const back = odtToHtml(out);
+    const back = bareLists(odtToHtml(out));
     // outer ordered, inner unordered, no flattening or duplication
     expect(back).toMatch(/<ol>[\s\S]*<ul>[\s\S]*sub[\s\S]*<\/ul>[\s\S]*<\/ol>/);
     // "sub" appears exactly once (not duplicated inline + as a nested item)

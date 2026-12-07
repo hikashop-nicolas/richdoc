@@ -47,3 +47,95 @@ describe("odt heading levels", () => {
     expect(xml).toContain('<text:h text:outline-level="3">Four</text:h>');
   });
 });
+
+describe("odt lists", () => {
+  const src = odt(
+    '<text:list text:style-name="L1" xml:id="list1">' +
+      '<text:list-header><text:p text:style-name="P2">Header</text:p></text:list-header>' +
+      '<text:list-item><text:p text:style-name="P2">One</text:p><text:p text:style-name="P2">One more</text:p></text:list-item>' +
+      '<text:list-item><text:h text:outline-level="2">Heading item</text:h></text:list-item>' +
+      '<text:list-item><text:p text:style-name="P2">Two</text:p><text:list><text:list-item><text:p>Sub</text:p></text:list-item></text:list></text:list-item>' +
+      "</text:list>",
+    '<text:list-style style:name="L1"><text:list-level-style-number text:level="1" style:num-format="1" style:num-suffix="."/><text:list-level-style-bullet text:level="2" text:bullet-char="•"/></text:list-style>' +
+      '<style:style style:name="P2" style:family="paragraph" style:parent-style-name="List_20_Body"/>',
+  );
+
+  it("reads headers, multi-paragraph items and headings in items", () => {
+    const html = odtToHtml(src);
+    expect(html).toMatch(/<li data-odt-pstyle="P2" data-odt-header[^>]*>Header<\/li>/);
+    expect(html).toMatch(/<li data-odt-blocks><p[^>]*>One<\/p><p[^>]*>One more<\/p><\/li>/);
+    expect(html).toMatch(/<li data-odt-blocks><h2[^>]*>Heading item<\/h2><\/li>/);
+  });
+
+  it("saves the list as read after an edit elsewhere in it", () => {
+    const xml = save(odtToHtml(src).replace(">Two<", ">Two edited<"), src);
+    expect(xml).toContain('<text:list text:style-name="L1" xml:id="list1">');
+    expect(xml).toContain('<text:list-header><text:p text:style-name="P2">Header</text:p></text:list-header>');
+    expect(xml).toMatch(/<text:list-item><text:p text:style-name="[^"]+">One<\/text:p><text:p text:style-name="[^"]+">One more<\/text:p><\/text:list-item>/);
+    expect(xml).toContain('<text:list-item><text:h text:outline-level="2">Heading item</text:h></text:list-item>');
+    // The sublist inherits the list style, as read.
+    expect(xml).toContain('<text:p text:style-name="P2">Two edited</text:p><text:list><text:list-item><text:p>Sub</text:p>');
+  });
+
+  it("uses a new list style once the list kind changes", () => {
+    const html = odtToHtml(src).replace(/<ol([^>]*)>/, "<ul$1>").replace(/<\/ol>(?![\s\S]*<\/ol>)/, "</ul>");
+    const xml = save(html, src);
+    expect(xml).not.toContain('text:style-name="L1"');
+    expect(xml).toMatch(/<office:text><text:list text:style-name="OT_L/);
+  });
+
+  it("writes an item opening on a sublist without an empty paragraph", () => {
+    const xml = save("<ul><li><ul><li>deep</li></ul></li></ul>", src);
+    expect(xml).toMatch(/<text:list-item><text:list[^>]*><text:list-item><text:p>deep<\/text:p>/);
+  });
+});
+
+describe("odt comments", () => {
+  const src = odt(
+    '<text:p>Text<office:annotation office:name="c1"><dc:creator>Ann</dc:creator><text:list text:style-name="L9"><text:list-item><text:p>point</text:p></text:list-item></text:list><text:p text:style-name="P3">end</text:p></office:annotation> here</text:p>',
+  );
+
+  it("keeps a comment's lists while its text is unchanged", () => {
+    const html = odtToHtml(src);
+    const xml = save(html.replace(" here", " there"), src);
+    expect(xml).toContain('<text:list text:style-name="L9"><text:list-item><text:p>point</text:p></text:list-item></text:list><text:p text:style-name="P3">end</text:p>');
+  });
+
+  it("writes an edited comment from its new text", () => {
+    const html = odtToHtml(src);
+    const out = htmlToOdt(html, src, { edited: [{ id: "c1", text: "new words" }] });
+    const xml = strFromU8(unzipSync(out)["content.xml"]!);
+    expect(xml).not.toContain("L9");
+    expect(xml).toContain("<text:p>new words</text:p>");
+  });
+});
+
+describe("odt sections and indexes", () => {
+  const src = odt(
+    "<text:p>Before</text:p>" +
+      '<text:table-of-content text:name="TOC1"><text:table-of-content-source text:outline-level="10"/><text:index-body><text:index-title text:name="T"><text:p>Contents</text:p></text:index-title><text:p>Intro<text:tab/>1</text:p><text:p>Body<text:tab/>2</text:p></text:index-body></text:table-of-content>' +
+      '<text:section text:name="Sect1" text:style-name="Sect1"><text:p>In one</text:p><text:section text:name="Inner"><text:p>In two</text:p></text:section><text:p>Back in one</text:p></text:section>' +
+      "<text:p>After</text:p>",
+  );
+
+  it("shows an index as read-only paragraphs and a section's blocks as editable", () => {
+    const html = odtToHtml(src);
+    expect(html).toMatch(/<p[^>]*contenteditable="false"[^>]*data-odt-inidx=""[^>]*>Intro<span class="docx-tab"/);
+    expect(html).toMatch(/data-odt-wrap="section" data-odt-wrap-open="[^"]+"[^>]*><\/div><p>In one<\/p>/);
+    expect(html).not.toContain("docx-pass-block");
+  });
+
+  it("saves the section with its edited blocks and the index as read", () => {
+    const xml = save(odtToHtml(src).replace(">In two<", ">In two edited<").replace(">Intro<", ">Changed<"), src);
+    expect(xml).toMatch(/<text:p>Before<\/text:p><text:table-of-content text:name="TOC1"[^>]*>.*Intro<text:tab\/>1.*<\/text:table-of-content><text:section text:name="Sect1" text:style-name="Sect1"[^>]*><text:p>In one<\/text:p><text:section text:name="Inner"[^>]*><text:p>In two edited<\/text:p><\/text:section><text:p>Back in one<\/text:p><\/text:section><text:p>After<\/text:p>/);
+    expect(xml).not.toContain("Changed");
+    expect(xml).not.toContain("richdoc");
+  });
+
+  it("keeps the blocks when a section's markers are deleted", () => {
+    const html = odtToHtml(src).replace(/<div class="rdoc-odt-wrap"[^>]*data-odt-wrap-open="s\d+"[^>]*><\/div>(?=<p>In one)/, "");
+    const xml = save(html, src);
+    expect(xml).not.toContain('text:name="Sect1"');
+    expect(xml).toMatch(/<text:p>In one<\/text:p><text:section text:name="Inner"/);
+  });
+});

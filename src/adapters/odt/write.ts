@@ -233,6 +233,8 @@ interface RefMeta {
   text: string;
   resolved: boolean;
   paraId: string;
+  annot?: string; // the annotation as read, reused while its text is unchanged
+  orig?: string; // its text as read
 }
 interface OdfCtx {
   doc: Document;
@@ -413,6 +415,14 @@ function fillControl(c: Element, info: FieldInfo, el: HTMLElement, props: boolea
 /** Build an office:annotation element for a comment id from its gathered metadata. */
 function makeAnnotation(ctx: OdfCtx, id: string): Element {
   const m = ctx.refMeta.get(id);
+  const resolvedNow = (m && ctx.done.get(m.paraId)) ?? m?.resolved ?? false;
+  const kept = m?.annot && m.text === m.orig ? importPassthrough(ctx.doc, m.annot) : null;
+  if (kept) {
+    kept.setAttributeNS(NS.office, "office:name", id);
+    if (resolvedNow) kept.setAttributeNS(NS.loext, "loext:resolved", "true");
+    else kept.removeAttribute("loext:resolved");
+    return kept;
+  }
   const an = ctx.doc.createElementNS(NS.office, "office:annotation");
   an.setAttributeNS(NS.office, "office:name", id);
   const resolved = (m && ctx.done.get(m.paraId)) ?? m?.resolved ?? false;
@@ -1212,23 +1222,76 @@ function listStyleFor(ctx: OdfCtx, ordered: boolean, start = 1): string {
   return name;
 }
 
-function htmlListToOdf(el: HTMLElement, ctx: OdfCtx, styled?: string): Element {
+/** The list's kind and label now, in the form the reader recorded (data-odt-lsig). */
+const listSigOf = (el: Element): string => {
+  const fmt = el.getAttribute("data-rdoc-lfmt");
+  return `${el.tagName.toLowerCase()}|${fmt ? `${fmt}|${el.getAttribute("data-rdoc-ltext") ?? ""}` : "|"}`;
+};
+/** True when a read list and all its sublists still have the kind and label they were read with. */
+function untouchedListTree(el: Element): boolean {
+  if (!el.hasAttribute("data-odt-lsig")) return false;
+  const lists = [el, ...Array.from(el.querySelectorAll("ul, ol"))];
+  return lists.every((l) => l.getAttribute("data-odt-lsig") === listSigOf(l));
+}
+const BLOCK_TAGS = /^(p|h[1-6]|div|table|ul|ol|blockquote|pre)$/;
+
+function htmlListToOdf(el: HTMLElement, ctx: OdfCtx, styled?: string, keep?: boolean): Element {
   const ordered = el.tagName.toLowerCase() === "ol";
   const start = ordered ? Math.max(1, parseInt(el.getAttribute("start") || "1", 10) || 1) : 1;
   const list = ctx.doc.createElementNS(NS.text, "text:list");
-  // A list styled in the editor: one list style from its levels, for the list and its sublists.
-  if (styled === undefined && isStyledTree(el)) styled = styledListStyle(ctx, treeLevels(el), start);
-  list.setAttributeNS(NS.text, "text:style-name", styled ?? listStyleFor(ctx, ordered, start));
+  const top = keep === undefined;
+  // A read list unchanged in kind and label keeps its own list style (indents, labels, fonts).
+  if (top) keep = untouchedListTree(el);
+  const own = keep ? el.getAttribute("data-odt-list") : null;
+  if (keep) {
+    if (own) list.setAttributeNS(NS.text, "text:style-name", own);
+    else if (top) list.setAttributeNS(NS.text, "text:style-name", listStyleFor(ctx, ordered, start));
+    try {
+      for (const [k, v] of JSON.parse(el.getAttribute("data-odt-lattrs") ?? "[]") as [string, string][]) {
+        const ns = k.startsWith("xml:") ? "http://www.w3.org/XML/1998/namespace" : NS.text;
+        if (k.startsWith("text:") || k.startsWith("xml:")) list.setAttributeNS(ns, k, v);
+      }
+    } catch {
+      /* no attributes kept */
+    }
+  } else {
+    // A list styled in the editor: one list style from its levels, for the list and its sublists.
+    if (styled === undefined && isStyledTree(el)) styled = styledListStyle(ctx, treeLevels(el), start);
+    list.setAttributeNS(NS.text, "text:style-name", styled ?? listStyleFor(ctx, ordered, start));
+  }
   for (const li of Array.from(el.children)) {
     if (li.tagName.toLowerCase() !== "li") continue;
-    const item = ctx.doc.createElementNS(NS.text, "text:list-item");
-    const p = ctx.doc.createElementNS(NS.text, "text:p");
-    htmlInlineToOdf(li, p, FMT0, ctx);
-    item.appendChild(p);
-    for (const nested of Array.from(li.children)) {
-      const nt = nested.tagName.toLowerCase();
-      if (nt === "ul" || nt === "ol") item.appendChild(htmlListToOdf(nested as HTMLElement, ctx, styled));
+    const item = ctx.doc.createElementNS(NS.text, li.hasAttribute("data-odt-header") ? "text:list-header" : "text:list-item");
+    const pstyle = li.getAttribute("data-odt-pstyle");
+    // Inline content runs become one paragraph each; blocks and sublists keep their order.
+    let run: Node[] = [];
+    const flush = (force = false): void => {
+      const has = run.some((n) => n.nodeType === 1 || (n.textContent ?? "").trim());
+      if (has || force) {
+        const holder = li.ownerDocument.createElement("p");
+        for (const n of run) holder.appendChild(n.cloneNode(true));
+        dropPlaceholderBr(holder);
+        const p = ctx.doc.createElementNS(NS.text, "text:p");
+        if (pstyle) p.setAttributeNS(NS.text, "text:style-name", pstyle);
+        htmlInlineToOdf(holder, p, FMT0, ctx);
+        item.appendChild(p);
+      }
+      run = [];
+    };
+    for (const n of Array.from(li.childNodes)) {
+      const tag = n.nodeType === 1 ? (n as Element).tagName.toLowerCase() : "";
+      if (tag && (n as Element).hasAttribute("data-docx-pagebreak")) continue; // shown only; the break rides the style
+      if (tag === "ul" || tag === "ol") {
+        flush();
+        item.appendChild(htmlListToOdf(n as HTMLElement, ctx, styled, keep));
+      } else if (BLOCK_TAGS.test(tag) && !(n as Element).classList.contains("docx-shape")) {
+        flush();
+        const b = htmlBlockToOdf(n, ctx);
+        if (b) item.appendChild(b);
+      } else run.push(n);
     }
+    // An item holding only a sublist stays so (a skipped level); an empty one keeps a paragraph.
+    flush(!item.firstChild);
     list.appendChild(item);
   }
   return list;
@@ -1514,7 +1577,73 @@ function dropPlaceholderBr(el: Element): void {
   }
 }
 
+// Section and index markers become placeholders, nested back into their element by nestWraps.
+const TMP_NS = "urn:richdoc:odt-tmp";
 function htmlBlockToOdf(node: Node, ctx: OdfCtx): Element | null {
+  if (node.nodeType === 1) {
+    const el = node as HTMLElement;
+    const open = el.getAttribute("data-odt-wrap-open"), close = el.getAttribute("data-odt-wrap-close");
+    if (open !== null || close !== null) {
+      const m = ctx.doc.createElementNS(TMP_NS, open !== null ? "rdoc:open" : "rdoc:close");
+      m.setAttribute("id", open ?? close ?? "");
+      m.setAttribute("kind", el.getAttribute("data-odt-wrap") ?? "");
+      if (open !== null) m.setAttribute("xml", el.getAttribute("data-odt-wrap-xml") ?? "");
+      return m;
+    }
+    const b = blockToOdf(el, ctx);
+    if (b && el.hasAttribute("data-odt-inidx")) b.setAttributeNS(TMP_NS, "rdoc:inidx", "1");
+    return b;
+  }
+  return blockToOdf(node, ctx);
+}
+
+/** Nest the blocks between each open/close placeholder pair into its section, or put the kept
+    index in place of its shown body. A lost close ends at its container's end; a lost open
+    leaves the blocks where they are. */
+function nestWraps(root: Element): void {
+  const isTmp = (e: Element | null, local: string) => !!e && e.namespaceURI === TMP_NS && e.localName === local;
+  const names = new Set<string>();
+  const walk = (parent: Element): void => {
+    for (let c = parent.firstElementChild; c; ) {
+      const next = c.nextElementSibling;
+      if (isTmp(c, "close")) c.remove();
+      else if (isTmp(c, "open")) {
+        const id = c.getAttribute("id"), kind = c.getAttribute("kind");
+        const made = importPassthrough(root.ownerDocument, c.getAttribute("xml") ?? "");
+        const name = made?.getAttribute("text:name") ?? "";
+        const dup = !!name && names.has(name);
+        if (name) names.add(name);
+        // The blocks up to the matching close.
+        const inside: Element[] = [];
+        let end = next;
+        while (end && !(isTmp(end, "close") && end.getAttribute("id") === id)) {
+          inside.push(end);
+          end = end.nextElementSibling;
+        }
+        const after = end ? end.nextElementSibling : null;
+        end?.remove();
+        if (made && !dup && kind === "index") {
+          for (const b of inside) if (b.hasAttributeNS(TMP_NS, "inidx")) b.remove();
+          parent.insertBefore(made, c);
+          // Anything typed beside the index stays after it.
+          for (const b of inside) if (b.parentNode) parent.insertBefore(b, c);
+        } else if (made && !dup) {
+          parent.insertBefore(made, c);
+          for (const b of inside) made.appendChild(b);
+          walk(made);
+        }
+        c.remove();
+        c = made && !dup ? after : next;
+        continue;
+      } else walk(c);
+      c = next;
+    }
+  };
+  walk(root);
+  for (const e of Array.from(root.getElementsByTagName("*"))) e.removeAttributeNS(TMP_NS, "inidx");
+}
+
+function blockToOdf(node: Node, ctx: OdfCtx): Element | null {
   if (node.nodeType === 3) {
     if (!(node.textContent ?? "").trim()) return null;
     const p = ctx.doc.createElementNS(NS.text, "text:p");
@@ -1543,7 +1672,7 @@ function htmlBlockToOdf(node: Node, ctx: OdfCtx): Element | null {
   const applyAlign = (block: Element, hlevel?: number): void => {
     // A named paragraph style; a heading keeps its own style while its level is unchanged.
     const hstyle = hlevel && Number(el.getAttribute("data-odt-hlevel")) === hlevel ? el.getAttribute("data-odt-hstyle") : null;
-    const base = el.getAttribute("data-rdoc-style") || hstyle || undefined;
+    const base = el.getAttribute("data-rdoc-style") || hstyle || (hlevel ? null : el.getAttribute("data-odt-pstyle")) || undefined;
     const name = paraStyleFor(ctx.doc, ctx.auto, ctx.created, {
       align: el.style.textAlign || undefined,
       indentPx: parseFloat(el.style.marginLeft) || undefined,
@@ -1661,6 +1790,7 @@ function applyHeaderFooter(files: Record<string, Uint8Array>, parts: { path: str
       if (block) el.appendChild(block);
     }
     seatHoisted(ctx);
+    nestWraps(el);
     if (!el.firstChild) el.appendChild(doc.createElementNS(NS.text, "text:p"));
   }
   addManifestEntries(files, ctx.pics);
@@ -1960,6 +2090,8 @@ function buildOdtFiles(html: string, original: Uint8Array, opts?: OdtOpts): Reco
       text: ref.getAttribute("data-comment-text") ?? "",
       resolved: ref.getAttribute("data-comment-resolved") === "1",
       paraId: ref.getAttribute("data-comment-paraid") ?? id,
+      annot: ref.getAttribute("data-odt-annot") ?? undefined,
+      orig: ref.getAttribute("data-comment-text") ?? "",
     });
   }
   const rangedIds = new Set(
@@ -1976,6 +2108,7 @@ function buildOdtFiles(html: string, original: Uint8Array, opts?: OdtOpts): Reco
     if (block) body.appendChild(block);
   }
   seatHoisted(ctx);
+  nestWraps(body);
   if (!body.firstChild) body.appendChild(doc.createElementNS(NS.text, "text:p"));
   const tc = buildTrackedChanges(ctx); // tracked-changes region goes first in office:text
   if (tc) body.insertBefore(tc, body.firstChild);
