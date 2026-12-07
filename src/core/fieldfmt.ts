@@ -1,5 +1,6 @@
 // Field formats as Word writes them in a field instruction: "\@ pattern" for a date or time,
 // "\* roman" and friends for a number. Every adapter stores them as data-field-fmt.
+import { getLocale } from "./i18n";
 
 /** The page number format token (as formatPageNumber takes) a "\*" switch asks for. */
 export function numFmtOf(sw: string | null | undefined): string | undefined {
@@ -50,24 +51,49 @@ export function fileNameValue(name: string, sw: string | null | undefined, shown
   return dir ? dir[1] + name : name;
 }
 
-const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
-const DAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+/** The language date fields are written in: the document's, else the UI's. */
+export function fieldLang(docLang?: string): string {
+  try {
+    if (docLang && Intl.getCanonicalLocales(docLang).length) return docLang;
+  } catch {
+    // a tag Intl rejects (e.g. "x-none") falls back to the UI language
+  }
+  return getLocale();
+}
+
+/** A month or weekday name in a language; a month next to a day number takes its in-date
+ *  form (genitive in Russian or Polish), a lone one its standalone form. */
+export function dateName(d: Date, what: "MMMM" | "MMM" | "dddd" | "ddd", lang: string, withDay = false): string {
+  const long = what.length === 4;
+  const opts: Intl.DateTimeFormatOptions = what[0] === "M" ? { month: long ? "long" : "short" } : { weekday: long ? "long" : "short" };
+  if (withDay && what[0] === "M") opts.day = "numeric";
+  try {
+    const parts = new Intl.DateTimeFormat(lang, { ...opts, timeZone: "UTC" }).formatToParts(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()));
+    const i = parts.findIndex((p) => p.type === (what[0] === "M" ? "month" : "weekday"));
+    const v = parts[i]?.value ?? "", next = parts[i + 1];
+    // A numeric month keeps its counter (ja/zh "9月", ko "9월").
+    return /^\d+$/.test(v) && next?.type === "literal" && /^[^\d\s,./-]+$/.test(next.value.trim()) ? v + next.value.trim() : v;
+  } catch {
+    return lang === "en" ? "" : dateName(d, what, "en", withDay);
+  }
+}
 
 /** A date shown in a Word date/time pattern: M for month, m for minute, H 24h, h 12h,
- *  AM/PM or am/pm, 'quoted' literal text. */
-export function formatDateTime(d: Date, pattern: string): string {
+ *  AM/PM or am/pm, 'quoted' literal text. Names come out in lang. */
+export function formatDateTime(d: Date, pattern: string, lang = "en"): string {
+  const withDay = /(^|[^d])d{1,2}(?!d)/.test(pattern.replace(/'[^']*'/g, ""));
   const pad = (v: number) => String(v).padStart(2, "0");
   const h12 = d.getHours() % 12 || 12;
   return pattern.replace(/'[^']*'|yyyy|yy|MMMM|MMM|MM|M|dddd|ddd|dd|d|HH|H|hh|h|mm|m|ss|s|AM\/PM|am\/pm/g, (tok) => {
     switch (tok) {
       case "yyyy": return String(d.getFullYear());
       case "yy": return pad(d.getFullYear() % 100);
-      case "MMMM": return MONTHS[d.getMonth()]!;
-      case "MMM": return MONTHS[d.getMonth()]!.slice(0, 3);
+      case "MMMM":
+      case "MMM": return dateName(d, tok, lang, withDay);
       case "MM": return pad(d.getMonth() + 1);
       case "M": return String(d.getMonth() + 1);
-      case "dddd": return DAYS[d.getDay()]!;
-      case "ddd": return DAYS[d.getDay()]!.slice(0, 3);
+      case "dddd":
+      case "ddd": return dateName(d, tok, lang);
       case "dd": return pad(d.getDate());
       case "d": return String(d.getDate());
       case "HH": return pad(d.getHours());

@@ -2209,7 +2209,7 @@ export function createRichEditor(container: HTMLElement, adapter: Adapter, optio
   // Charts: double-click to edit; Insert > Chart adds one (when the adapter supports charts).
   const chartEdit = adapter.charts ? setupChartEdit({ wrap, regions, mark, getActiveEl: () => activeEl, hooks: adapter.charts }) : null;
   // Form fields and content controls: filled in place; Insert > Forms adds them.
-  const formFields = setupFormFields({ wrap, regions, mark, getActiveEl: () => activeEl });
+  const formFields = setupFormFields({ wrap, regions, mark, getActiveEl: () => activeEl, lang: () => parts.lang });
   // Document fields (page number, date, TOC...): tap one to update, format or delete it.
   const fieldBar = setupFieldBar({
     wrap,
@@ -2217,6 +2217,7 @@ export function createRichEditor(container: HTMLElement, adapter: Adapter, optio
     mark: () => mark(),
     now: () => (options.now ? new Date(options.now) : new Date()),
     author: () => options.author || "",
+    lang: () => parts.lang,
     fileName: () => options.fileName || "",
     reflow: () => scheduleReflow(),
   });

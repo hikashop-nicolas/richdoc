@@ -3,7 +3,7 @@
 // slider/percentage controls), assembles the centred canvas around the page box, and tracks
 // whether the margins were edited (so the engine writes them back). Extracted from the
 // engine; the geometry, layout callbacks and DOM refs come in as deps.
-import { t } from "../i18n";
+import { getLocale, rulerUnit, t } from "../i18n";
 import { makeDialogAccessible } from "./dialog-a11y";
 import type { Capabilities, EditorOptions, PageGeometry, SecGeom } from "../types";
 
@@ -115,7 +115,9 @@ export function setupPageView(deps: PageViewDeps) {
   rulerTip.hidden = true;
   scroll.appendChild(rulerTip);
   const showTipAt = (clientX: number, clientY: number, px: number) => {
-    rulerTip.textContent = `${(px / CM).toFixed(2)} cm`;
+    const inches = rulerUnit() === "in";
+    const n = new Intl.NumberFormat(getLocale(), { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(px / (inches ? 96 : CM));
+    rulerTip.textContent = t(inches ? "rulerInches" : "rulerCm", { n });
     rulerTip.hidden = false;
     rulerTip.style.left = `${Math.round(clientX - rulerTip.offsetWidth / 2)}px`;
     rulerTip.style.top = `${Math.round(clientY - rulerTip.offsetHeight - 8)}px`;
@@ -572,7 +574,7 @@ export function setupPageView(deps: PageViewDeps) {
   const PAGE_SIZES: Record<string, [number, number]> = {
     a4: [794, 1123], a5: [559, 794], a3: [1123, 1587], letter: [816, 1056], legal: [816, 1344], tabloid: [1056, 1632],
   };
-  const SIZE_LABELS: Record<string, string> = { a4: "A4", a5: "A5", a3: "A3", letter: "Letter", legal: "Legal", tabloid: "Tabloid" };
+  const SIZE_LABELS: Record<string, string> = { a4: "A4", a5: "A5", a3: "A3", letter: t("pageSizeLetter"), legal: t("pageSizeLegal"), tabloid: t("pageSizeTabloid") };
   const MARGIN_PRESETS: Record<string, { top: number; right: number; bottom: number; left: number }> = {
     normal: { top: 96, right: 96, bottom: 96, left: 96 },
     narrow: { top: 48, right: 48, bottom: 48, left: 48 },

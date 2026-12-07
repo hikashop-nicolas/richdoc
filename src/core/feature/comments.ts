@@ -170,7 +170,7 @@ export function setupComments(deps: CommentsDeps) {
       b.textContent = emoji;
       b.addEventListener("click", (e) => {
         e.stopPropagation();
-        const person = options.author || "Author";
+        const person = options.author || t("defaultAuthor");
         const existing = entry.reactions.find((r) => r.emoji === emoji);
         if (existing) {
           if (!existing.people.includes(person)) existing.people.push(person);
@@ -243,7 +243,7 @@ export function setupComments(deps: CommentsDeps) {
   const addReplyToThread = (card: HTMLElement, threadId: string, parentParaId: string, text: string) => {
     const id = String(nextCommentId++);
     const paraId = freshParaId();
-    const author = options.author || "Author";
+    const author = options.author || t("defaultAuthor");
     const date = options.now || new Date().toISOString();
     pendingReplies.push({ id, paraId, parentParaId, author, date, text });
     const members = threadMembers.get(threadId) ?? [threadId];
