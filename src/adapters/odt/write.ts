@@ -983,6 +983,11 @@ function htmlInlineToOdf(node: Node, parent: Element, f: Fmt, ctx: OdfCtx, rprSt
       parent.appendChild(ctx.doc.createElementNS(NS.text, "text:tab"));
       continue;
     }
+    // A page break typed in the text: the paragraph is split there (applyPageBreaks).
+    if (el.hasAttribute("data-docx-pagebreak")) {
+      if (el.getAttribute("data-docx-pagebreak") === "manual") parent.appendChild(ctx.doc.createElementNS(TMP_NS, "rdoc:pagebreak"));
+      continue;
+    }
     if (tag === "br") {
       parent.appendChild(ctx.doc.createElementNS(NS.text, "text:line-break"));
       continue;
@@ -1654,6 +1659,78 @@ function nestWraps(root: Element): void {
   for (const e of Array.from(root.getElementsByTagName("*"))) e.removeAttributeNS(TMP_NS, "inidx");
 }
 
+/** A paragraph style like `name` (automatic: a copy; named: a child) that starts a new page. */
+function breakStyleFor(ctx: OdfCtx, name: string): string {
+  const key = `pb:${name}`;
+  const had = ctx.created.get(key);
+  if (had) return had;
+  const auto = name ? Array.from(ctx.auto.children).find((c) => c.getAttribute("style:family") === "paragraph" && c.getAttribute("style:name") === name) : undefined;
+  const st = auto ? (auto.cloneNode(true) as Element) : ctx.doc.createElementNS(NS.style, "style:style");
+  st.setAttributeNS(NS.style, "style:family", "paragraph");
+  if (!auto && name) st.setAttributeNS(NS.style, "style:parent-style-name", name);
+  st.removeAttribute("style:master-page-name");
+  let pp = Array.from(st.children).find((c) => c.tagName === "style:paragraph-properties");
+  if (!pp) {
+    pp = ctx.doc.createElementNS(NS.style, "style:paragraph-properties");
+    st.insertBefore(pp, st.firstChild);
+  }
+  pp.setAttributeNS(NS.fo, "fo:break-before", "page");
+  const taken = new Set(Array.from(ctx.auto.children).map((c) => c.getAttribute("style:name")));
+  let n = 1;
+  while (taken.has(`OT_pb${n}`)) n++;
+  st.setAttributeNS(NS.style, "style:name", `OT_pb${n}`);
+  const out = equivalentStyleName(ctx.auto, st) ?? (ctx.auto.appendChild(st), `OT_pb${n}`);
+  ctx.created.set(key, out);
+  return out;
+}
+
+/** Turn page break placeholders into ODF: a paragraph split where the break was typed, the part
+    after it on a style with fo:break-before="page"; one between blocks breaks before the next. */
+function applyPageBreaks(root: Element, ctx: OdfCtx): void {
+  const isPara = (e: Element | null) => !!e && e.namespaceURI === NS.text && (e.localName === "p" || e.localName === "h");
+  const marks = Array.from(root.getElementsByTagNameNS(TMP_NS, "pagebreak"));
+  for (const m of marks) {
+    let p: Element | null = m.parentElement;
+    while (p && !isPara(p) && p !== root) p = p.parentElement;
+    if (!p || p === root || !isPara(p)) {
+      // Between blocks: the next paragraph starts the page (a new empty one when none follows).
+      let next = m.nextElementSibling;
+      if (!isPara(next)) {
+        next = ctx.doc.createElementNS(NS.text, "text:p");
+        m.parentNode!.insertBefore(next, m.nextSibling);
+      }
+      next!.setAttributeNS(NS.text, "text:style-name", breakStyleFor(ctx, next!.getAttribute("text:style-name") ?? ""));
+      m.remove();
+      continue;
+    }
+    // Split p at m, cloning the inline elements on the path for the part after it.
+    const path: Element[] = [];
+    for (let a = m.parentElement; a && a !== p; a = a.parentElement) path.unshift(a);
+    const containers = [p, ...path];
+    const clones = containers.map((c) => c.cloneNode(false) as Element);
+    for (let i = 1; i < clones.length; i++) clones[i - 1]!.appendChild(clones[i]!);
+    for (let i = containers.length - 1; i >= 0; i--) {
+      const ref: Node = i === containers.length - 1 ? m : containers[i + 1]!;
+      while (ref.nextSibling) clones[i]!.appendChild(ref.nextSibling);
+    }
+    m.remove();
+    const right = clones[0]!;
+    right.removeAttribute("xml:id");
+    right.removeAttribute("text:id");
+    for (const c of clones.slice(1).reverse()) if (!c.firstChild) c.remove();
+    const blank = (e: Element) => !(e.textContent ?? "").length && Array.from(e.getElementsByTagName("*")).every((x) => x.localName === "span");
+    const style = p.getAttribute("text:style-name") ?? "";
+    if (blank(p)) {
+      // Nothing before the break: this paragraph itself starts the page.
+      p.replaceChildren(...Array.from(right.childNodes));
+      p.setAttributeNS(NS.text, "text:style-name", breakStyleFor(ctx, style));
+      continue;
+    }
+    right.setAttributeNS(NS.text, "text:style-name", breakStyleFor(ctx, style));
+    p.parentNode!.insertBefore(right, p.nextSibling);
+  }
+}
+
 function blockToOdf(node: Node, ctx: OdfCtx): Element | null {
   if (node.nodeType === 3) {
     if (!(node.textContent ?? "").trim()) return null;
@@ -1676,6 +1753,7 @@ function blockToOdf(node: Node, ctx: OdfCtx): Element | null {
     return frame;
   }
   // A section-break page boundary is display-only; the real break rides the paragraph's style.
+  if (el.getAttribute("data-docx-pagebreak") === "manual") return ctx.doc.createElementNS(TMP_NS, "rdoc:pagebreak");
   if (el.getAttribute("data-docx-pagebreak")) return null;
   const stash = el.getAttribute("data-odt-xml");
   if (stash) return el.hasAttribute("data-shape-edit") ? editedShapeNode(el, stash, ctx) : importPassthrough(ctx.doc, stash);
@@ -1807,6 +1885,7 @@ function applyHeaderFooter(files: Record<string, Uint8Array>, parts: { path: str
     }
     seatHoisted(ctx);
     nestWraps(el);
+    applyPageBreaks(el, ctx);
     if (!el.firstChild) el.appendChild(doc.createElementNS(NS.text, "text:p"));
   }
   addManifestEntries(files, ctx.pics);
@@ -2127,6 +2206,7 @@ function buildOdtFiles(html: string, original: Uint8Array, opts?: OdtOpts): Reco
   }
   seatHoisted(ctx);
   nestWraps(body);
+  applyPageBreaks(body, ctx);
   if (!body.firstChild) body.appendChild(doc.createElementNS(NS.text, "text:p"));
   const tc = buildTrackedChanges(ctx); // tracked-changes region goes first in office:text
   if (tc) body.insertBefore(tc, body.firstChild);

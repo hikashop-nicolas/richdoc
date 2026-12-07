@@ -218,3 +218,25 @@ describe("odt text effects", () => {
     expect(st).toContain('fo:text-shadow="1pt 1pt"');
   });
 });
+
+describe("odt page breaks", () => {
+  const src = odt('<text:p text:style-name="P1">One two</text:p>', '<style:style style:name="P1" style:family="paragraph" style:parent-style-name="Text_20_body"><style:paragraph-properties fo:text-align="center"/></style:style>');
+  const pb = '<span class="docx-pagebreak" contenteditable="false" data-docx-pagebreak="manual"></span>';
+
+  it("splits the paragraph where a break was inserted", () => {
+    const html = odtToHtml(src).replace("One two", `One <strong>bold${pb}rest</strong> two`);
+    const xml = save(html, src);
+    expect(xml).toMatch(/<text:p text:style-name="([^"]+)">One <text:span text:style-name="(\w+)">bold<\/text:span><\/text:p><text:p text:style-name="(OT_pb\d+)"><text:span text:style-name="\2">rest<\/text:span> two<\/text:p>/);
+    const name = xml.match(/text:style-name="(OT_pb\d+)"/)![1]!;
+    const st = xml.match(new RegExp(`<style:style style:name="${name}"[^]*?</style:style>`))![0];
+    expect(st).toContain('fo:break-before="page"');
+    expect(st).toContain('style:parent-style-name="Text_20_body"');
+    expect(st).toContain('fo:text-align="center"');
+  });
+
+  it("breaks before a paragraph when the break opens it, and before the next block between blocks", () => {
+    const xml = save(`<p>${pb}Top</p>${pb}<p>Next</p>`, src);
+    expect(xml).toMatch(/<text:p text:style-name="OT_pb\d+">Top<\/text:p><text:p text:style-name="OT_pb\d+">Next<\/text:p>/);
+    expect(xml).not.toContain("richdoc");
+  });
+});
