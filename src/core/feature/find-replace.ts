@@ -1,17 +1,70 @@
-// Find & Replace: a floating panel that searches the editable body (not the page chrome, the cloned
-// headers/footers, or the off-screen measure copy, so no duplicate or phantom matches) and replaces
-// through execCommand so edits join the native undo stack and the editor's dirty/reflow tracking.
-// Matches are highlighted with the CSS Custom Highlight API, so nothing in the document DOM is mutated
-// just to show them. v1 matches within a single text node (a match split across inline elements, e.g.
-// "<b>fo</b>o", is not found) and replaces literally (no regex backreferences).
+// Find & Replace: a floating panel that searches the body, then headers/footers (one page copy
+// each), notes and comment text, and replaces through execCommand so edits join the editor's
+// dirty/reflow/undo tracking. Text is matched per block across inline elements ("<b>fo</b>o"
+// finds "foo"). Matches are highlighted with the CSS Custom Highlight API, so nothing in the
+// document DOM is mutated just to show them. Replacement is literal (no regex backreferences).
 import { t } from "../i18n";
 
 export interface FindReplaceDeps {
   doc: HTMLElement; // the editable body to search / replace within
   wrap: HTMLElement; // the editor chrome the panel overlays
+  /** Every place to search, in order (default: the body only). */
+  roots?: () => HTMLElement[];
 }
 
-interface Match { node: Text; start: number; end: number }
+interface Match { node: Text; start: number; endNode: Text; end: number }
+
+// Text is joined per block, so a match can span runs but never paragraphs.
+const BLOCK = "p,h1,h2,h3,h4,h5,h6,li,td,th,caption,pre,blockquote,dt,dd,div";
+const SKIP = '.docx-field, .docx-field-toc, .docx-xref, .docx-pass, .docx-comment-ref, .docx-fnref, rt';
+
+/** All matches of `re` under `roots`, joining each block's text nodes so a match may cross inline elements. */
+export function collectMatches(roots: HTMLElement[], re: RegExp): Match[] {
+  const out: Match[] = [];
+  for (const root of roots) {
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
+      acceptNode(n) {
+        if (!n.nodeValue) return NodeFilter.FILTER_REJECT;
+        const el = (n as Text).parentElement;
+        // Computed or non-editable widgets (fields, xrefs, bookmark markers, the TOC, passthrough
+        // spans) are not searched; a non-editable island inside an editable root neither.
+        if (!el || el.closest(SKIP)) return NodeFilter.FILTER_REJECT;
+        const ce = el.closest("[contenteditable]");
+        if (ce && root.contains(ce) && ce !== root && ce.getAttribute("contenteditable") === "false") return NodeFilter.FILTER_REJECT;
+        return NodeFilter.FILTER_ACCEPT;
+      },
+    });
+    let block: Element | null = null;
+    let segs: { node: Text; at: number }[] = [];
+    let text = "";
+    const flush = () => {
+      if (!segs.length) return;
+      const nodeAt = (pos: number, end: boolean): { node: Text; off: number } => {
+        // the last segment starting before pos (for an end, the one the match's last char is in)
+        let i = segs.length - 1;
+        while (i > 0 && (end ? segs[i]!.at >= pos : segs[i]!.at > pos)) i--;
+        return { node: segs[i]!.node, off: pos - segs[i]!.at };
+      };
+      re.lastIndex = 0;
+      for (let m = re.exec(text); m; m = re.exec(text)) {
+        if (m[0].length === 0) { re.lastIndex++; continue; } // never advance on an empty match
+        const a = nodeAt(m.index, false), b = nodeAt(m.index + m[0].length, true);
+        out.push({ node: a.node, start: a.off, endNode: b.node, end: b.off });
+      }
+      segs = [];
+      text = "";
+    };
+    for (let node = walker.nextNode() as Text | null; node; node = walker.nextNode() as Text | null) {
+      const b = node.parentElement!.closest(BLOCK);
+      const blk = b && root.contains(b) ? b : root;
+      if (blk !== block) { flush(); block = blk; }
+      segs.push({ node, at: text.length });
+      text += node.nodeValue!;
+    }
+    flush();
+  }
+  return out;
+}
 
 // Minimal typing for the CSS Custom Highlight API (not in every TS lib.dom yet); feature-detected.
 type HighlightLike = { add(r: Range): void };
@@ -34,7 +87,8 @@ export function setupFindReplace(deps: FindReplaceDeps) {
   panel.hidden = true;
   const mkInput = (placeholder: string): HTMLInputElement => {
     const i = document.createElement("input");
-    i.type = "text"; i.className = "docxedit-find-input"; i.placeholder = placeholder;
+    i.type = "text"; i.className = "docxedit-find-input"; i.placeholder = placeholder; i.spellcheck = false;
+    i.setAttribute("aria-label", placeholder);
     return i;
   };
   const findInput = mkInput(t("findLabel"));
@@ -99,32 +153,19 @@ export function setupFindReplace(deps: FindReplaceDeps) {
       return null; // invalid regex: treat as no matches
     }
   };
-  const collect = (re: RegExp): Match[] => {
-    const out: Match[] = [];
-    const walker = document.createTreeWalker(doc, NodeFilter.SHOW_TEXT, {
-      acceptNode(n) {
-        // Skip empty nodes and the contents of computed / non-editable widgets (fields, xrefs,
-        // bookmark markers, the TOC, passthrough spans), which should not be searched or replaced.
-        if (!n.nodeValue) return NodeFilter.FILTER_REJECT;
-        const el = (n as Text).parentElement;
-        if (!el || el.closest('[contenteditable="false"], .docx-field, .docx-field-toc, .docx-xref, .docx-pass')) return NodeFilter.FILTER_REJECT;
-        return NodeFilter.FILTER_ACCEPT;
-      },
-    });
-    for (let node = walker.nextNode() as Text | null; node; node = walker.nextNode() as Text | null) {
-      const text = node.nodeValue!;
-      re.lastIndex = 0;
-      for (let m = re.exec(text); m; m = re.exec(text)) {
-        if (m[0].length === 0) { re.lastIndex++; continue; } // never advance on an empty match
-        out.push({ node, start: m.index, end: m.index + m[0].length });
-      }
-    }
-    return out;
-  };
+  const collect = (re: RegExp): Match[] => collectMatches(deps.roots?.() ?? [doc], re);
   const rangeOf = (m: Match): Range | null => {
-    if (!m.node.isConnected || m.end > (m.node.nodeValue?.length ?? 0)) return null;
+    if (!m.node.isConnected || !m.endNode.isConnected || m.end > (m.endNode.nodeValue?.length ?? 0)) return null;
     const r = document.createRange();
-    try { r.setStart(m.node, m.start); r.setEnd(m.node, m.end); return r; } catch { return null; }
+    try { r.setStart(m.node, m.start); r.setEnd(m.endNode, m.end); return r; } catch { return null; }
+  };
+  // The editing host a match sits in (body, header/footer copy, note), or null when read-only.
+  const hostOf = (n: Node): HTMLElement | null => {
+    const ce = n.parentElement?.closest("[contenteditable]") as HTMLElement | null;
+    if (!ce || ce.getAttribute("contenteditable") !== "true") return null;
+    let host = ce;
+    for (let p = host.parentElement?.closest("[contenteditable]"); p && p.getAttribute("contenteditable") === "true"; p = p.parentElement?.closest("[contenteditable]")) host = p as HTMLElement;
+    return host;
   };
   const renderHighlights = (): void => {
     if (!HighlightAPI || !hlRegistry) return;
@@ -151,41 +192,43 @@ export function setupFindReplace(deps: FindReplaceDeps) {
     current = (current + delta + matches.length) % matches.length;
     renderHighlights();
     updateCount();
-    matches[current]?.node.parentElement?.scrollIntoView({ block: "center", behavior: "smooth" });
+    matches[current]?.node.parentElement?.scrollIntoView?.({ block: "center", behavior: "smooth" });
   };
 
   // --- Replace (via execCommand, so it joins undo + dirty/reflow) ---------------------------------
-  const replaceAt = (idx: number): boolean => {
-    const r = matches[idx] ? rangeOf(matches[idx]!) : null;
-    if (!r) return false;
+  const replaceRange = (r: Range): boolean => {
+    const host = hostOf(r.startContainer);
+    if (!host || hostOf(r.endContainer) !== host) return false; // comment text is find-only
     const sel = window.getSelection();
-    doc.focus();
+    host.focus();
     sel?.removeAllRanges(); sel?.addRange(r);
     document.execCommand(replaceInput.value ? "insertText" : "delete", false, replaceInput.value);
     return true;
   };
-  const replaceOne = (): void => { if (matches.length && replaceAt(current)) search(); };
+  const replaceOne = (): void => {
+    const r = matches[current] ? rangeOf(matches[current]!) : null;
+    if (r && replaceRange(r)) search();
+    else navigate(1);
+  };
   const replaceAll = (): void => {
-    let guard = 0;
-    while (matches.length && guard++ < 10000) {
-      const before = matches.length;
-      if (!replaceAt(0)) break;
-      search();
-      if (matches.length >= before) break; // replacement still matches: stop rather than loop forever
-    }
+    // Live ranges follow the edits, so replacing from the last match back keeps the rest valid.
+    const ranges = matches.map(rangeOf).filter((r): r is Range => !!r);
+    for (let i = ranges.length - 1; i >= 0; i--) if (!ranges[i]!.collapsed) replaceRange(ranges[i]!);
+    search();
   };
 
   // --- Open / close ------------------------------------------------------------------------------
-  const open = (): void => {
+  const open = (replace = false): void => {
     panel.hidden = false;
     toggleBtn.classList.add("is-on");
     const sel = window.getSelection();
-    const picked = sel && !sel.isCollapsed && doc.contains(sel.anchorNode) ? sel.toString() : "";
+    const picked = sel && !sel.isCollapsed && wrap.contains(sel.anchorNode) && !panel.contains(sel.anchorNode) ? sel.toString() : "";
     if (picked && !picked.includes("\n")) findInput.value = picked;
     current = 0;
     search();
-    findInput.focus();
-    findInput.select();
+    const input = replace && findInput.value ? replaceInput : findInput;
+    input.focus();
+    input.select();
   };
   const close = (): void => {
     panel.hidden = true;
@@ -206,12 +249,16 @@ export function setupFindReplace(deps: FindReplaceDeps) {
     if (e.key === "Enter") { e.preventDefault(); replaceOne(); }
     else if (e.key === "Escape") { e.preventDefault(); close(); }
   });
-  // Re-scan when the document changes while the panel is open (highlights stay in sync).
-  const onDocInput = () => { if (!panel.hidden) scheduleSearch(); };
-  doc.addEventListener("input", onDocInput);
-  // Ctrl/Cmd-F opens the panel when focus is inside the editor (replacing the degraded native find).
+  // Re-scan when the document (body, band copy, note) changes while the panel is open.
+  const onDocInput = (e: Event) => { if (!panel.hidden && !panel.contains(e.target as Node)) scheduleSearch(); };
+  wrap.addEventListener("input", onDocInput);
+  // Ctrl/Cmd-F opens the panel when focus is inside the editor (replacing the degraded native find);
+  // Ctrl+H opens it on the Replace field (Ctrl only: Cmd+H hides the app on a Mac).
   const onKey = (e: KeyboardEvent) => {
-    if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "f") { e.preventDefault(); open(); }
+    if (e.altKey || e.shiftKey) return;
+    const k = e.key.toLowerCase();
+    if ((e.metaKey || e.ctrlKey) && k === "f") { e.preventDefault(); open(); }
+    else if (e.ctrlKey && !e.metaKey && k === "h") { e.preventDefault(); open(true); }
   };
   wrap.addEventListener("keydown", onKey);
 
@@ -220,7 +267,7 @@ export function setupFindReplace(deps: FindReplaceDeps) {
     toggleBtn,
     open,
     teardown(): void {
-      doc.removeEventListener("input", onDocInput);
+      wrap.removeEventListener("input", onDocInput);
       wrap.removeEventListener("keydown", onKey);
       hlRegistry?.delete("rdoc-find");
       hlRegistry?.delete("rdoc-find-current");
