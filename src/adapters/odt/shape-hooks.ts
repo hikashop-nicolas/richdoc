@@ -215,6 +215,12 @@ export function odtShapeHooks(getFiles: () => Record<string, Uint8Array>): Shape
     },
     gallery: () => docxShapeHooks.gallery!(),
     textBox: true,
+    // A text box on the page only floats; one holding tables cannot go in line with the text.
+    wraps(s): ShapeWrap[] {
+      if (s.hasAttribute("data-shape-page")) return ["behind", "front"];
+      if (s.tagName === "DIV") return ["square", "tight", "topbottom", "behind", "front"];
+      return ["inline", "square", "tight", "topbottom", "behind", "front"];
+    },
     // A custom shape changes type by its geometry; its look, size and text stay.
     retypable: (s) => rootTag(s) === "draw:custom-shape",
     retype(s, id) {

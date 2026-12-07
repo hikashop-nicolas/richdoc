@@ -1,5 +1,6 @@
-import { readCfb, readCfbStorage, type CfbInput } from "./cfb";
-import { parseFib, parsePieceTable, readPieceText, FC, type Piece } from "./fib";
+import { isCfb, readCfb, readCfbStorage, type CfbInput } from "./cfb";
+import { isWord2, parseFib, parsePieceTable, readPieceText, ww6Pieces, FC, type Piece } from "./fib";
+import { bteePages6, fontCharsets6, grpprl6to8, parseFontTable6, parseSttb6, ww6HddSlots, ww6TextEncoding, type Ww6Info } from "./ww6";
 import { ListNumberer, parseDocLists, type DocLists, type ListLabel } from "./lists";
 import { ffState, parseFormField, textType, type FormField } from "./formfield";
 import { EMPTY_TEXT, fieldHtml } from "../../core/feature/form-fields";
@@ -59,6 +60,7 @@ interface NoteRef {
 }
 
 interface CharProps {
+  ftc?: number; // the font's index in the font table
   caps?: boolean; // sprmCFCaps: shown in capitals
   smallCaps?: boolean; // sprmCFSmallCaps
   b?: boolean;
@@ -75,6 +77,8 @@ interface CharProps {
   rev?: "ins" | "del"; // a tracked insertion / deletion
   rmIbst?: number; // revision author index into SttbfRMark
   rmDate?: string; // revision date (YYYY-MM-DD)
+  lid?: number; // sprmCRgLid0: the language of Western text
+  lid80?: number; // sprmCRgLid0_80: the same, as older writers store it
 }
 
 // Decode a Word DTTM (packed 32-bit date) to YYYY-MM-DD; empty if zero.
@@ -107,6 +111,7 @@ function parseBookmarks(
   names: { fc: number; lcb: number },
   bkf: { fc: number; lcb: number },
   bkl: { fc: number; lcb: number },
+  ww6?: Ww6Info,
 ): { starts: Map<number, string[]>; ends: Map<number, string[]> } {
   const starts = new Map<number, string[]>();
   const ends = new Map<number, string[]>();
@@ -115,11 +120,11 @@ function parseBookmarks(
     const dv = new DataView(table.buffer, table.byteOffset, table.byteLength);
     // SttbfBkmk: an extended string table (0xffff marker, count, cbExtra, then cch + chars).
     let at = names.fc;
-    if (dv.getUint16(at, true) !== 0xffff) return { starts, ends };
-    const cData = dv.getUint16(at + 2, true);
-    const cbExtra = dv.getUint16(at + 4, true);
+    const list: string[] = ww6 ? parseSttb6(table, names.fc, names.lcb, ww6.encoding) : [];
+    if (!ww6 && dv.getUint16(at, true) !== 0xffff) return { starts, ends };
+    const cData = ww6 ? 0 : dv.getUint16(at + 2, true);
+    const cbExtra = ww6 ? 0 : dv.getUint16(at + 4, true);
     at += 6;
-    const list: string[] = [];
     for (let i = 0; i < cData; i++) {
       const cch = dv.getUint16(at, true);
       at += 2;
@@ -194,9 +199,10 @@ function parseCommentRanges(
   return { open, close };
 }
 
-function parseFontTable(table: Uint8Array, fc: number, lcb: number): string[] {
+function parseFontTable(table: Uint8Array, fc: number, lcb: number, ww6?: Ww6Info): string[] {
+  if (ww6) return parseFontTable6(table, fc, lcb, ww6.encoding);
   const names: string[] = [];
-  if (lcb < 6) return names;
+  if (lcb < 6 || fc + lcb > table.length) return names;
   const dv = new DataView(table.buffer, table.byteOffset + fc, lcb);
   const cData = dv.getUint16(0, true); // font count
   let pos = 4; // cData(2) + cbExtra(2)
@@ -341,8 +347,15 @@ function decodeCharSprms(g: Uint8Array, fonts: string[] = []): CharProps {
       case 0x4a43:
         p.sizeHalf = v[0] | (v[1] << 8);
         break;
+      case 0x4873: // sprmCRgLid0
+        p.lid = v[0] | (v[1] << 8);
+        break;
+      case 0x486d: // sprmCRgLid0_80
+        p.lid80 = v[0] | (v[1] << 8);
+        break;
       case 0x4a4f: // sprmCRgFtc0: font index into the font table
-        p.font = fonts[v[0] | (v[1] << 8)] || undefined;
+        p.ftc = v[0] | (v[1] << 8);
+        p.font = fonts[p.ftc] || undefined;
         break;
       case 0x2a0c: // sprmCHighlight: highlight palette index
         if (v[0] && HIGHLIGHT[v[0]]) p.highlight = HIGHLIGHT[v[0]];
@@ -474,28 +487,41 @@ function readFkpSpans<T>(
   isPapx: boolean,
   decode: (g: Uint8Array) => T,
   data?: Uint8Array,
+  ww6?: Ww6Info,
 ): Span<T>[] {
-  if (lcbPlc < 8) return [];
+  if (lcbPlc < 8 || fcPlc + lcbPlc > table.length) return [];
   const plc = table.subarray(fcPlc, fcPlc + lcbPlc);
   const pdv = new DataView(plc.buffer, plc.byteOffset, plc.byteLength);
-  const n = (lcbPlc - 4) / 8;
+  const n = Math.floor((lcbPlc - 4) / 8);
   const pnBase = (n + 1) * 4;
+  const pns: number[] = [];
+  if (ww6) pns.push(...bteePages6(table, fcPlc, lcbPlc, isPapx ? ww6.cpnBtePap : ww6.cpnBteChp));
+  else for (let k = 0; k < n; k++) pns.push(pdv.getUint32(pnBase + k * 4, true) & 0x3fffff);
+  const bx = ww6 ? 7 : 13; // a Word 6 PAPX FKP keeps a 6-byte PHE per run, Word 97 a 12-byte one
   const spans: Span<T>[] = [];
-  for (let k = 0; k < n; k++) {
-    const pn = pdv.getUint32(pnBase + k * 4, true) & 0x3fffff;
+  for (const pn of pns) {
     const fkp = wd.subarray(pn * 512, pn * 512 + 512);
     if (fkp.length < 512) continue;
     const fdv = new DataView(fkp.buffer, fkp.byteOffset, fkp.byteLength);
     const crun = fkp[511];
+    if ((crun + 1) * 4 + crun * (isPapx ? bx : 1) > 511) continue; // a damaged page
     const fcs: number[] = [];
     for (let r = 0; r <= crun; r++) fcs.push(fdv.getUint32(r * 4, true));
     const wordOffBase = 4 * (crun + 1);
     for (let r = 0; r < crun; r++) {
       let props: T;
       if (isPapx) {
-        const bOff = fkp[wordOffBase + r * 13];
+        const bOff = fkp[wordOffBase + r * bx];
         if (bOff === 0) props = decode(new Uint8Array(0));
-        else {
+        else if (ww6) {
+          // cw words: istd, then Word 6 sprms
+          const start = bOff * 2 + 1, end = Math.min(511, start + fkp[bOff * 2] * 2);
+          const g8 = grpprl6to8(fkp.subarray(start + 2, end));
+          const g = new Uint8Array(2 + g8.length);
+          g.set(fkp.subarray(start, start + 2));
+          g.set(g8, 2);
+          props = decode(g);
+        } else {
           const cb = fkp[bOff * 2];
           const grpprlLen = cb === 0 ? fkp[bOff * 2 + 1] * 2 : cb * 2 - 1;
           const start = bOff * 2 + (cb === 0 ? 2 : 1);
@@ -506,7 +532,8 @@ function readFkpSpans<T>(
         if (off === 0) props = decode(new Uint8Array(0));
         else {
           const cb = fkp[off * 2];
-          props = decode(fkp.subarray(off * 2 + 1, off * 2 + 1 + cb));
+          const g = fkp.subarray(off * 2 + 1, off * 2 + 1 + cb);
+          props = decode(ww6 ? grpprl6to8(g) : g);
         }
       }
       spans.push({ fcStart: fcs[r], fcEnd: fcs[r + 1], props });
@@ -542,7 +569,7 @@ function lstyleAttr(pp: ParaProps, inCell: boolean): string {
 // low 12 bits of its first u16; sti 1..9 = Heading 1..9).
 function parseStyleHeadings(table: Uint8Array, fc: number, lcb: number): Map<number, number> {
   const map = new Map<number, number>();
-  if (lcb < 4) return map;
+  if (lcb < 4 || fc + lcb > table.length) return map;
   const dv = new DataView(table.buffer, table.byteOffset + fc, lcb);
   const cbStshi = dv.getUint16(0, true);
   const cstd = dv.getUint16(2, true);
@@ -564,9 +591,11 @@ function parseStyleHeadings(table: Uint8Array, fc: number, lcb: number): Map<num
 // direct character formatting. Each STD holds a UpxChpx (a CHPX grpprl) after its STDF + name +
 // UpxPapx; toggle sprms (bold value 0x81) read as on, which matches heading/title styles.
 interface StyleProps { chp: CharProps; pap: ParaProps }
-function parseStyleChps(table: Uint8Array, fc: number, lcb: number, fonts: string[]): Map<number, StyleProps> {
+function parseStyleChps(table: Uint8Array, fc: number, lcb: number, fonts: string[], ww6?: Ww6Info): Map<number, StyleProps> {
   const resolved = new Map<number, StyleProps>();
-  if (lcb < 6) return resolved;
+  if (lcb < 6 || fc + lcb > table.length) return resolved;
+  // Word 6: an 8-bit Pascal name, and one-byte sprms in the UPXs
+  const grpprl = (g: Uint8Array) => (ww6 ? grpprl6to8(g) : g);
   const dv = new DataView(table.buffer, table.byteOffset + fc, lcb);
   const cbStshi = dv.getUint16(0, true);
   const cstd = dv.getUint16(2, true);
@@ -581,19 +610,21 @@ function parseStyleChps(table: Uint8Array, fc: number, lcb: number, fonts: strin
     if (cbStd < cbBase + 2 || std + cbStd > lcb) continue;
     const istdBase = dv.getUint16(std + 2, true) >> 4; // STDF: sgc(4) + istdBase(12) at offset 2
     let p = std + cbBase;
-    const cch = dv.getUint16(p, true); // style name: cch UTF-16 units + a null terminator
-    p += 2 + cch * 2 + 2;
+    if (p + 2 > std + cbStd) continue;
+    if (ww6) p += 1 + table[fc + p]! + 1;
+    else p += 2 + dv.getUint16(p, true) * 2 + 2; // style name: cch UTF-16 units + a null terminator
     if (p % 2) p++;
     if (p + 2 > std + cbStd) continue;
     // UpxPapx = istd (2) + a PAPX grpprl; decodeParaSprms reads exactly that shape (istd, then sprms).
     const cbUpxPapx = dv.getUint16(p, true);
-    const pap = p + 2 + cbUpxPapx <= std + cbStd ? decodeParaSprms(table.subarray(fc + p + 2, fc + p + 2 + cbUpxPapx)) : {};
+    const upxPapx = table.subarray(fc + p + 2, fc + p + 2 + cbUpxPapx);
+    const pap = p + 2 + cbUpxPapx <= std + cbStd && cbUpxPapx >= 2 ? decodeParaSprms(ww6 ? Uint8Array.from([...upxPapx.subarray(0, 2), ...grpprl(upxPapx.subarray(2))]) : upxPapx) : {};
     p += 2 + cbUpxPapx;
     if (cbUpxPapx % 2) p++;
     if (p + 2 > std + cbStd) { raw.set(istd, { istdBase, chp: {}, pap }); continue; }
     const cbUpxChpx = dv.getUint16(p, true);
     const chpxStart = p + 2;
-    const chp = chpxStart + cbUpxChpx <= std + cbStd ? decodeCharSprms(table.subarray(fc + chpxStart, fc + chpxStart + cbUpxChpx), fonts) : {};
+    const chp = chpxStart + cbUpxChpx <= std + cbStd ? decodeCharSprms(grpprl(table.subarray(fc + chpxStart, fc + chpxStart + cbUpxChpx)), fonts) : {};
     raw.set(istd, { istdBase, chp, pap });
   }
   const resolve = (istd: number, seen: Set<number>): StyleProps => {
@@ -612,10 +643,17 @@ function parseStyleChps(table: Uint8Array, fc: number, lcb: number, fonts: strin
 
 // Parse one SEPX (section properties) at fcSepx into richdoc page geometry (undefined if it
 // declares nothing recognisable). Exported for unit testing of the margin resolution.
-export function parseSepx(wd: Uint8Array, fcSepx: number): PageGeometry | undefined {
+// A SEPX's sprms (cb, then the grpprl), in Word 97 form.
+function sepxSprms(wd: Uint8Array, fcSepx: number, ww6?: Ww6Info): Uint8Array | undefined {
   if (fcSepx === 0xffffffff || fcSepx + 2 > wd.length) return undefined;
-  const cb = wd[fcSepx] | (wd[fcSepx + 1] << 8);
+  const cb = wd[fcSepx]! | (wd[fcSepx + 1]! << 8);
   const g = wd.subarray(fcSepx + 2, fcSepx + 2 + cb);
+  return ww6 ? grpprl6to8(g) : g;
+}
+
+export function parseSepx(wd: Uint8Array, fcSepx: number, ww6?: Ww6Info): PageGeometry | undefined {
+  const g = sepxSprms(wd, fcSepx, ww6);
+  if (!g) return undefined;
   const gdv = new DataView(g.buffer, g.byteOffset, g.byteLength);
   const px = (tw: number) => Math.round(tw / 15);
   const page: PageGeometry = { widthPx: 816, heightPx: 1056, margin: { top: 96, right: 96, bottom: 96, left: 96 } };
@@ -656,10 +694,9 @@ export function parseSepx(wd: Uint8Array, fcSepx: number): PageGeometry | undefi
 // Parse every section from the PlcfSed: its end CP and its geometry. A single-section document
 // yields one entry; a multi-section one yields a geometry per section, in document order.
 // sprmSFTitlePage in a SEPX: the section's first page uses the first-page header/footer.
-function sepxTitlePage(wd: Uint8Array, fcSepx: number): boolean {
-  if (fcSepx === 0xffffffff || fcSepx + 2 > wd.length) return false;
-  const cb = wd[fcSepx]! | (wd[fcSepx + 1]! << 8);
-  const g = wd.subarray(fcSepx + 2, fcSepx + 2 + cb);
+function sepxTitlePage(wd: Uint8Array, fcSepx: number, ww6?: Ww6Info): boolean {
+  const g = sepxSprms(wd, fcSepx, ww6);
+  if (!g) return false;
   for (let i = 0; i + 2 <= g.length;) {
     const op = g[i]! | (g[i + 1]! << 8);
     i += 2;
@@ -671,16 +708,16 @@ function sepxTitlePage(wd: Uint8Array, fcSepx: number): boolean {
   return false;
 }
 
-function parseSections(wd: Uint8Array, table: Uint8Array, fcSed: number, lcbSed: number): { endCp: number; geom?: PageGeometry; titlePage?: boolean }[] {
-  if (lcbSed < 16) return [];
-  const nSed = (lcbSed - 4) / 16; // PLCF: 4*(n+1) CPs + 12*n Sed = 16n+4
+function parseSections(wd: Uint8Array, table: Uint8Array, fcSed: number, lcbSed: number, ww6?: Ww6Info): { endCp: number; geom?: PageGeometry; titlePage?: boolean }[] {
+  if (lcbSed < 16 || fcSed + lcbSed > table.length) return [];
+  const nSed = Math.floor((lcbSed - 4) / 16); // PLCF: 4*(n+1) CPs + 12*n Sed = 16n+4
   const sedBase = 4 * (nSed + 1);
   const sdv = new DataView(table.buffer, table.byteOffset + fcSed, lcbSed);
   const out: { endCp: number; geom?: PageGeometry; titlePage?: boolean }[] = [];
   for (let k = 0; k < nSed; k++) {
     const endCp = sdv.getUint32((k + 1) * 4, true);
     const fcSepx = sdv.getUint32(sedBase + k * 12 + 2, true); // Sed: fn(2) then fcSepx(4)
-    out.push({ endCp, geom: parseSepx(wd, fcSepx), titlePage: sepxTitlePage(wd, fcSepx) });
+    out.push({ endCp, geom: parseSepx(wd, fcSepx, ww6), titlePage: sepxTitlePage(wd, fcSepx, ww6) });
   }
   return out;
 }
@@ -697,7 +734,7 @@ function secGeomJson(g: PageGeometry): string {
 // Read a PLCF's CPs: (lcb-4)/(4+dataSize) elements, so n+1 CPs of 4 bytes each. Footnote/
 // endnote ref PLCFs carry a 2-byte FRD per element; the text PLCFs carry none.
 function readPlcfCps(table: Uint8Array, fc: number, lcb: number, dataSize: number): number[] {
-  if (lcb < 8) return [];
+  if (lcb < 8 || fc + lcb > table.length) return [];
   const dv = new DataView(table.buffer, table.byteOffset + fc, lcb);
   const n = Math.floor((lcb - 4) / (4 + dataSize));
   const cps: number[] = [];
@@ -971,14 +1008,16 @@ function parseHeaderFooter(
   paraAt: (cp: number) => ParaProps | undefined = () => undefined,
   hFloats: DocFloat[] = [],
   wd?: Uint8Array,
+  slots?: [number, number][], // Word 6: each story's CP range, already in the Word 97 layout
 ): { header: string; footer: string; extra?: NonNullable<DocParts["hfExtra"]> } {
   const empty = { header: "", footer: "" };
   if (fib.ccpHdd <= 0) return empty;
   const hdd = fib.fc(FC.plcfHdd);
-  if (hdd.lcb < 44) return empty; // need at least the 6 separators + section-0 header/footer
+  if (!slots && hdd.lcb < 44) return empty; // need at least the 6 separators + section-0 header/footer
   const dv = new DataView(table.buffer, table.byteOffset + hdd.fc, hdd.lcb);
-  const n = hdd.lcb / 4;
+  const n = slots ? slots.length + 1 : Math.floor(hdd.lcb / 4);
   const cp = (k: number) => (k < n ? dv.getUint32(k * 4, true) : dv.getUint32((n - 1) * 4, true));
+  const range = (i: number): [number, number] => (slots ? slots[i] ?? [0, 0] : [cp(i), cp(i + 1)]);
   const base = fib.ccpText + fib.ccpFtn;
   // Header text boxes pair positionally with the 0x08 anchors across the header subdocument.
   const hBoxes = parseBoxStories(full, fib, table, fib.ccpText + fib.ccpFtn + fib.ccpHdd + fib.ccpAtn + fib.ccpEdn + fib.ccpTxbx, fib.ccpHdrTxbx, FC.plcfHdrtxbxTxt, cpToFc, charSpans, imageAt, paraAt);
@@ -995,8 +1034,9 @@ function parseHeaderFooter(
     return (!sh.pics && docShapeHtml(sh.raw, { z: sh.z ?? 1, colW: 624 })) || `<span class="doc-shape" data-doc-shape="${bytesToBase64(sh.raw)}" contenteditable="false"></span>`;
   };
   const story = (i: number) => {
-    if (cp(i + 1) <= cp(i)) return "";
-    const a = base + cp(i), b = base + cp(i + 1);
+    const [ra, rb] = range(i);
+    if (rb <= ra) return "";
+    const a = base + ra, b = base + rb;
     let h = renderNoteBody(full, a, b, cpToFc, charSpans, imageAt, styleChpAt, paraAt, undefined, plainAt);
     if (hBoxes.length) {
       let k = anchorsBefore(a);
@@ -1618,7 +1658,7 @@ export function docListSource(bytes: Uint8Array): ListSource | undefined {
     if (!table) return undefined;
     const lists = parseDocLists(table, fib.fc(FC.plfLst), fib.fc(FC.plfLfo));
     const sttb = fib.fc(FC.sttbfffn);
-    return lists ? { lists, fonts: parseFontTable(table, sttb.fc, sttb.lcb) } : undefined;
+    return lists ? { lists, fonts: parseFontTable(table, sttb.fc, sttb.lcb, fib.ww6) } : undefined;
   } catch {
     return undefined;
   }
@@ -1635,7 +1675,7 @@ export function docHeadingStyles(bytes: Uint8Array): Map<number, { sizeHalf?: nu
     const table = cfb.get(fib.tableStream);
     if (!table) return out;
     const sttb = fib.fc(FC.sttbfffn), stsh = fib.fc(FC.stshf);
-    const chps = parseStyleChps(table, stsh.fc, stsh.lcb, parseFontTable(table, sttb.fc, sttb.lcb));
+    const chps = parseStyleChps(table, stsh.fc, stsh.lcb, parseFontTable(table, sttb.fc, sttb.lcb, fib.ww6), fib.ww6);
     for (const [istd, sti] of parseStyleHeadings(table, stsh.fc, stsh.lcb)) {
       const c = chps.get(istd)?.chp;
       if (c && !out.has(sti)) out.set(sti, { sizeHalf: c.sizeHalf, b: c.b, i: c.i });
@@ -1644,6 +1684,24 @@ export function docHeadingStyles(bytes: Uint8Array): Map<number, { sizeHalf?: nu
     // an unreadable source keeps the default heading styles
   }
   return out;
+}
+
+/** The source's default language id: the Normal style's Western language, if it sets one. */
+export function docDefaultLang(bytes: Uint8Array): number | undefined {
+  try {
+    const cfb = readCfb(bytes);
+    const wd = cfb.get("WordDocument");
+    if (!wd) return undefined;
+    const fib = parseFib(wd);
+    const table = cfb.get(fib.tableStream);
+    if (!table) return undefined;
+    const stsh = fib.fc(FC.stshf);
+    const c = parseStyleChps(table, stsh.fc, stsh.lcb, []).get(0)?.chp;
+    const lid = c?.lid ?? c?.lid80;
+    return lid && lid !== 0x400 ? lid : undefined; // 0x400: no proofing, not a language
+  } catch {
+    return undefined;
+  }
 }
 
 // An embedded OLE object (an EMBED field whose separator is marked fOle2) being read: its
@@ -1675,31 +1733,57 @@ export function docToParts(bytes: Uint8Array): DocParts {
   }
 }
 
+// Why bytes that are no compound file cannot be read as a .doc, in words for the user.
+function notCfbError(b: Uint8Array): Error {
+  const head = new TextDecoder("latin1").decode(b.subarray(0, 512)).replace(/^(\ufeff|\u00ef\u00bb\u00bf)/, "").trimStart();
+  if (head.startsWith("{\\rtf")) return new Error("This file is an RTF document saved with a .doc name, not a binary Word document.");
+  if (head.startsWith("<")) return new Error(/w:wordDocument|schemas\.microsoft\.com\/office\/word\/2003/.test(head) || /<\?mso-application[^>]*Word/.test(head)
+    ? "This file is a Word 2003 XML document (WordprocessingML) saved with a .doc name, not a binary Word document."
+    : "This file is an HTML or XML document saved with a .doc name, not a binary Word document.");
+  if (b[0] === 0x50 && b[1] === 0x4b) return new Error("This file is a .docx (zip) document saved with a .doc name; open it as .docx.");
+  if (b[0] === 0xff && head.startsWith("\xffWPC")) return new Error("This file is a WordPerfect document, not a Word document.");
+  return new Error("This file is not a Word .doc document: it has no compound-file header.");
+}
+
 function readParts(bytes: Uint8Array): DocParts {
-  const cfb = readCfb(bytes);
+  // Word 1.x / 2.0 files are no compound file: the whole file is the WordDocument stream.
+  const cfb = isWord2(bytes) ? new Map([["WordDocument", bytes]]) : isCfb(bytes) ? readCfb(bytes) : null;
+  if (!cfb) throw notCfbError(bytes);
   const wd = cfb.get("WordDocument");
-  if (!wd) throw new Error("no WordDocument stream");
+  if (!wd) throw new Error("This compound file holds no WordDocument stream: it is not a Word document.");
+  // fEncrypted: the text and tables are encrypted (or XOR-obfuscated) with a password
+  if (((wd[11] ?? 0) & 1) === 1) throw new Error(`This .doc is password-protected (${(wd[11]! & 0x80) ? "XOR-obfuscated" : "encrypted"}): richdoc cannot open encrypted documents. Remove the password in Word and save again.`);
   const fib = parseFib(wd);
-  const table = cfb.get(fib.tableStream) ?? cfb.get("1Table") ?? cfb.get("0Table");
-  if (!table) throw new Error("no table stream");
+  const ww6 = fib.ww6;
+  const table = ww6 ? wd : cfb.get(fib.tableStream) ?? cfb.get("1Table") ?? cfb.get("0Table");
+  if (!table) throw new Error(`This .doc is damaged or not a Word 97-2003 document (its table stream is missing; version ${wd[2]! | (wd[3]! << 8)}).`);
 
   const clx = fib.fc(FC.clx);
-  const pieces = parsePieceTable(table, clx.fc, clx.lcb);
-  const full = readPieceText(wd, pieces);
-  const ccp = fib.ccpText > 0 ? fib.ccpText : full.length;
-  const text = full.slice(0, ccp);
+  const pieces = ww6 ? ww6Pieces(fib) : parsePieceTable(table, clx.fc, clx.lcb);
+  let full = readPieceText(wd, pieces);
 
+  // A damaged optional structure costs only what it describes, never the whole open.
   const sttb = fib.fc(FC.sttbfffn);
-  const fonts = parseFontTable(table, sttb.fc, sttb.lcb);
-  const docLists = parseDocLists(table, fib.fc(FC.plfLst), fib.fc(FC.plfLfo));
-  const bookmarks = parseBookmarks(table, fib.fc(FC.sttbfBkmk), fib.fc(FC.plcfBkf), fib.fc(FC.plcfBkl));
+  const fonts = soft(() => parseFontTable(table, sttb.fc, sttb.lcb, ww6), []);
+  const docLists = soft(() => parseDocLists(table, fib.fc(FC.plfLst), fib.fc(FC.plfLfo)), null);
+  const bookmarks = parseBookmarks(table, fib.fc(FC.sttbfBkmk), fib.fc(FC.plcfBkf), fib.fc(FC.plcfBkl), ww6);
   const chpxPlc = fib.fc(FC.plcfBteChpx);
   const papxPlc = fib.fc(FC.plcfBtePapx);
-  const charSpans = readFkpSpans(wd, table, chpxPlc.fc, chpxPlc.lcb, false, (g) => decodeCharSprms(g, fonts));
-  const paraSpans = readFkpSpans(wd, table, papxPlc.fc, papxPlc.lcb, true, decodeParaSprms, cfb.get("Data"));
+  // Word 6 has no Data stream: pictures sit in WordDocument.
+  const dataStream = ww6 ? wd : cfb.get("Data");
+  const charSpans = soft(() => readFkpSpans(wd, table, chpxPlc.fc, chpxPlc.lcb, false, (g) => decodeCharSprms(g, fonts), undefined, ww6), []);
+  const paraSpans = soft(() => readFkpSpans(wd, table, papxPlc.fc, papxPlc.lcb, true, decodeParaSprms, dataStream, ww6), []);
   const stshFc = fib.fc(FC.stshf);
-  const headings = parseStyleHeadings(table, stshFc.fc, stshFc.lcb);
-  const styleChps = parseStyleChps(table, stshFc.fc, stshFc.lcb, fonts);
+  const headings = soft(() => parseStyleHeadings(table, stshFc.fc, stshFc.lcb), new Map<number, number>());
+  const styleChps = soft(() => parseStyleChps(table, stshFc.fc, stshFc.lcb, fonts, ww6), new Map<number, StyleProps>());
+  if (ww6 && !ww6.extChar) {
+    // 8-bit Word 6 text is in its fonts' code page more often than in the FIB language's
+    const enc = ww6TextEncoding(charSpans, styleChps.get(0)?.chp.ftc, fontCharsets6(table, sttb.fc, sttb.lcb), ww6.encoding);
+    if (enc !== ww6.encoding) { for (const p of pieces) p.enc = enc; full = readPieceText(wd, pieces); }
+  }
+  const ccp = fib.ccpText > 0 && fib.ccpText <= full.length ? fib.ccpText : full.length;
+  // Word 1.x / 2.0 ends a paragraph with CR LF; nothing else indexes this text by CP
+  const text = ww6?.textOnly ? full.slice(0, ccp).replace(/\r\n/g, "\r") : full.slice(0, ccp);
   // The default style (istd 0 = Normal) IS the document default, so only carry a style's DELTA
   // from it: a plain Normal paragraph then adds no formatting, while e.g. a bold Title style does.
   const defaultChp = styleChps.get(0)?.chp ?? {};
@@ -1732,7 +1816,6 @@ function readParts(bytes: Uint8Array): DocParts {
     }
   }
   const cpToFc = makeCpToFc(pieces);
-  const dataStream = cfb.get("Data");
   const imageAt = (offset: number) => extractImageHtml(dataStream, offset);
   // An embedded object's own equation (MTEF in its ObjectPool storage), as MathML.
   const oleMath = (id: number): string | null => {
@@ -1769,7 +1852,7 @@ function readParts(bytes: Uint8Array): DocParts {
   };
 
   const sedFc = fib.fc(FC.plcfSed);
-  const sections = parseSections(wd, table, sedFc.fc, sedFc.lcb);
+  const sections = soft(() => parseSections(wd, table, sedFc.fc, sedFc.lcb, ww6), []);
   // The last section's geometry is the document page; earlier sections mark a break (with their
   // own geometry) on the paragraph holding their section-break char (at endCp - 1).
   const page = sections.length ? sections[sections.length - 1].geom : undefined;
@@ -1777,10 +1860,9 @@ function readParts(bytes: Uint8Array): DocParts {
   const sectionBreaks = new Map<number, string>();
   for (let k = 0; k < sections.length - 1; k++) {
     const g = sections[k].geom;
-    // Only mark a break when the section's page geometry actually differs from the document's: a
-    // same-geometry (typically continuous) section break needs no separate page layout, and forcing
-    // one would switch on the multi-section renderer (per-section page cards) unnecessarily.
-    if (g && secGeomJson(g) !== pageJson) sectionBreaks.set(sections[k].endCp - 1, secGeomJson(g));
+    const next = sections[k + 1].geom;
+    // Mark a break only where the geometry changes: an unmarked section joins the next one.
+    if (g && secGeomJson(g) !== (next ? secGeomJson(next) : pageJson)) sectionBreaks.set(sections[k].endCp - 1, secGeomJson(g));
   }
 
   // Footnote / endnote subdocuments follow the main text in CP order: main, footnote,
@@ -1794,15 +1876,15 @@ function readParts(bytes: Uint8Array): DocParts {
   const paraAtCp = (cp: number) => lookup(paraSpans, cpToFc(cp));
   const subNumberer = docLists ? new ListNumberer(docLists) : null;
   const subLabel = (ilfo: number, ilvl: number) => subNumberer?.next(ilfo, ilvl) ?? null;
-  const notes = [
+  const notes = soft(() => [
     ...parseNotes(full, fib, table, "footnote", ftnStart, fib.ccpFtn, FC.plcffndRef, FC.plcffndTxt, cpToFc, charSpans, refMap, imageAt, paraAtCp, subLabel),
     ...parseNotes(full, fib, table, "endnote", ednStart, fib.ccpEdn, FC.plcfendRef, FC.plcfendTxt, cpToFc, charSpans, refMap, imageAt, paraAtCp, subLabel),
-  ];
+  ], [], () => refMap.clear());
   const commentIds: string[] = [];
-  const comments = parseComments(full, fib, table, atnStart, cpToFc, charSpans, cmtRefMap, commentIds);
-  const cmtRanges = parseCommentRanges(table, text, fib.fc(FC.plcfandRef), fib.fc(FC.plcfAtnBkf), fib.fc(FC.plcfAtnBkl), commentIds);
-  const { header, footer, extra: hfExtra } = parseHeaderFooter(full, fib, table, cpToFc, charSpans, imageAt, styleChpAt, (cp) => lookup(paraSpans, cpToFc(cp)), parseFloats(wd, table, fib, 1, 624, oleProg), wd);
-  const textboxes = parseTextboxes(full, fib, table, cpToFc, charSpans, imageAt, paraAtCp, subLabel);
+  const comments = soft(() => parseComments(full, fib, table, atnStart, cpToFc, charSpans, cmtRefMap, commentIds), [], () => { cmtRefMap.clear(); commentIds.length = 0; });
+  const cmtRanges = soft(() => parseCommentRanges(table, text, fib.fc(FC.plcfandRef), fib.fc(FC.plcfAtnBkf), fib.fc(FC.plcfAtnBkl), commentIds), { open: new Map(), close: new Map() });
+  const { header, footer, extra: hfExtra } = soft(() => parseHeaderFooter(full, fib, table, cpToFc, charSpans, imageAt, styleChpAt, (cp) => lookup(paraSpans, cpToFc(cp)), soft(() => parseFloats(wd, table, fib, 1, 624, oleProg), []), wd, ww6 ? ww6HddSlots(wd, fib.fc(FC.plcfHdd), fib.fc(FC.plcfSed)) : undefined), { header: "", footer: "", extra: undefined });
+  const textboxes = soft(() => parseTextboxes(full, fib, table, cpToFc, charSpans, imageAt, paraAtCp, subLabel), [] as string[]);
   // A floating object's EMBED field sits in the text box story of its shape (FTXBXS lid = spid).
   const objectStory = (spid: number): { k: number; id: number; instr: string } | null => {
     const plc = fib.fc(FC.plcftxbxTxt);
@@ -1824,15 +1906,15 @@ function readParts(bytes: Uint8Array): DocParts {
   // can recover MathML for the common constructs; multiple equations can't be told apart from
   // the flat stream map, so only the first renders as math and the rest as a placeholder.
   const eqNative = cfb.get("Equation Native");
-  const equationMathml = eqNative ? mtefToMathml(eqNative) : null;
+  const equationMathml = eqNative ? soft(() => mtefToMathml(eqNative), null) : null;
   const rmFc = fib.fc(FC.sttbfRMark);
-  const rmAuthors = parseSttbStrings(table, rmFc.fc, rmFc.lcb);
-  const floats = parseFloats(wd, table, fib, 0, page ? page.widthPx - page.margin.left - page.margin.right : 624, oleProg);
+  const rmAuthors = soft(() => parseSttbStrings(table, rmFc.fc, rmFc.lcb), []);
+  const floats = soft(() => parseFloats(wd, table, fib, 0, page ? page.widthPx - page.margin.left - page.margin.right : 624, oleProg), []);
   for (const f of floats) {
-    const st = f.ole !== undefined && f.spid ? objectStory(f.spid) : null;
+    const st = f.ole !== undefined && f.spid ? soft(() => objectStory(f.spid!), null) : null;
     if (st) Object.assign(f, { ole: st.id, instr: st.instr, story: st.k, prog: st.instr.trim().split(/\s+/)[1] || oleProg(st.id) });
   }
-  const shapes = parseShapes(table, fib, 0, wd);
+  const shapes = soft(() => parseShapes(table, fib, 0, wd), new Map<number, CarriedShape>());
   // Shapes are placed from their anchor paragraph; page-relative offsets go through its section's margins.
   const geomAt = (cp: number) => (sections.find((sec) => cp < sec.endCp) ?? sections[sections.length - 1])?.geom ?? page;
   const drawShape = (raw: Uint8Array, cp: number): string | null => {
@@ -1862,6 +1944,16 @@ function readParts(bytes: Uint8Array): DocParts {
     footer: footer || undefined,
     hfExtra: hfExtra || sections[0]?.titlePage ? { ...(hfExtra ?? {}), titlePage: !!sections[0]?.titlePage } : undefined,
   };
+}
+
+// Run an optional sub-parser; a damaged structure yields `fallback` (after `reset`) instead of throwing.
+function soft<T>(f: () => T, fallback: T, reset?: () => void): T {
+  try {
+    return f();
+  } catch {
+    reset?.();
+    return fallback;
+  }
 }
 
 export function docToHtml(bytes: Uint8Array): string {
@@ -2018,6 +2110,7 @@ function buildHtml(
     return true;
   };
   let pendingToc = false; // inside a TOC field's result (emit an empty toc div; engine rebuilds it)
+  let tocNest = 0; // fields open inside a TOC's result (its entries' HYPERLINK/PAGEREF), skipped whole
   let pendingEmbed = false; // inside an EMBED field wrapping an equation OLE object
   let swallowNextPara = false; // drop the para mark that terminates the last TOC entry
   let pendingSecBreak = ""; // SecGeom JSON to attach to the next paragraph (a section boundary)
@@ -2227,6 +2320,11 @@ function buildHtml(
     const cmtOpen = cmtRanges.open.get(cp);
     if (cmtOpen) { flushRun(); runHtml += `<span class="docx-comment" data-comment-id="${esc(cmtOpen)}">`; }
     const c = text.charCodeAt(cp);
+    if (pendingToc && !inInstr && (c === FIELD_BEGIN || tocNest)) {
+      if (c === FIELD_BEGIN) tocNest++;
+      else if (c === FIELD_END) tocNest--;
+      continue;
+    }
     if (c === FIELD_BEGIN) {
       flushRun();
       inInstr = true;

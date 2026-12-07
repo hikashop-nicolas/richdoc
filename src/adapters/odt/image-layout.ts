@@ -16,9 +16,10 @@ export interface GraphicStyleInfo {
   hrel?: string; // style:horizontal-rel
   vrel?: string; // style:vertical-rel
   dist?: { t: number; r: number; b: number; l: number }; // fo:margin-* (wrap padding, px)
-  border?: string; // fo:border, as written
-  bg?: string; // fo:background-color
+  border?: string; // fo:border (or fo:border-top), as written
+  bg?: string; // fo:background-color, else draw:fill-color of a solid draw:fill
   padding?: string; // fo:padding
+  pads?: [string?, string?, string?, string?]; // fo:padding-top/-right/-bottom/-left, as written
 }
 
 /** Index every graphic-family style in a document by name -> its wrap properties. */
@@ -40,9 +41,12 @@ export function collectGraphicStyles(doc: Document, lenToPx: (v: string | null) 
       dist: hasMargin
         ? { t: Math.round(lenToPx(gp!.getAttribute("fo:margin-top")) ?? 0), r: Math.round(lenToPx(gp!.getAttribute("fo:margin-right")) ?? 0), b: Math.round(lenToPx(gp!.getAttribute("fo:margin-bottom")) ?? 0), l: Math.round(lenToPx(gp!.getAttribute("fo:margin-left")) ?? 0) }
         : undefined,
-      border: gp?.getAttribute("fo:border") ?? undefined,
-      bg: gp?.getAttribute("fo:background-color") ?? undefined,
+      border: gp?.getAttribute("fo:border") ?? gp?.getAttribute("fo:border-top") ?? undefined,
+      bg: gp?.getAttribute("fo:background-color") ?? (gp?.getAttribute("draw:fill") === "solid" ? gp.getAttribute("draw:fill-color") ?? undefined : undefined),
       padding: gp?.getAttribute("fo:padding") ?? undefined,
+      pads: gp && ["top", "right", "bottom", "left"].some((k) => gp.hasAttribute(`fo:padding-${k}`))
+        ? (["top", "right", "bottom", "left"].map((k) => gp.getAttribute(`fo:padding-${k}`) ?? undefined) as [string?, string?, string?, string?])
+        : undefined,
     });
   }
   return map;

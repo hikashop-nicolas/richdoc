@@ -109,12 +109,12 @@ Legend: C create, S select, T edit text/content, P change properties, M move/res
 | G11 | Horizontal rules | .doc drawn RO; no insert | Insert, delete | Insert > Horizontal line (paragraph bottom border in docx/odt, the drawn HR in .doc); selectable + Delete | S-M | all |
 | G12 | Nested tables | edit only | Create a table inside a cell | Insert table: when the caret is in a cell insert inside that cell instead of after the top block | S | all |
 | G13 | Footnotes/endnotes | insert, edit inline | Convert foot<->end, go to note / back to mark, numbering format | Note popover on the reference mark: Go to note, Convert, Delete. Numbering format in Page setup | S-M | all (.doc endnote format is an open writer issue) |
-| G14 | Equations (.doc) | RO | Edit | Needs an MTEF writer (or Equation 3.0 OLE rewrite) from MathML; until then show "read-only" tooltip and allow delete | XL (by design RO today) | .doc |
+| G14 | Equations (.doc) | Edit | Edit | Done: MTEF v3 read into MathML and written back from it (Equation 3.0 object, EMF preview); edit, insert and delete through the shared equation dialog, untouched objects kept byte for byte | XL | .doc |
 | G15 | Vector shapes (.doc) | RO SVG | Fill, outline, geometry, move | Escher record writer for shape properties via `ShapeHooks`; reuse the shape bar. Step 1 move/delete with G7, step 2 fill/outline | L-XL (by design RO today) | .doc |
 | G16 | OLE objects | RO everywhere | Delete; resize; replace with picture | Select + Delete + Size popover; no content editing (needs the source app) | S-M (by design RO) | all |
 | G17 | Linked pictures | label only | See target, embed, relink | Image bar extra "Link: path, Embed, Change" | M | .doc (docx linked images similar) |
 | G18 | Small UX debts | `prompt()` for bookmark, furigana, list start | Native prompts look broken on mobile | Replace with the existing dialog component | S | all |
-| G19 | Charts | docx dialog | odt charts RO | Port ChartHooks to odt | L | .odt |
+| G19 | Charts | docx dialog | done: odt charts editable + Insert > Chart; Edit chart on the picture bar | Port ChartHooks to odt | L | .odt |
 
 ---
 

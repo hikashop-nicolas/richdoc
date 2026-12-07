@@ -36,3 +36,19 @@ describe("dragging a wrapped picture", () => {
     expect(ghosts()).toBe(0);
   });
 });
+
+describe("the chart button", () => {
+  it("shows on a chart picture and opens its dialog", () => {
+    document.body.innerHTML = `<div id="wrap"><div id="scroll"><div id="doc"><p><img id="c" class="docx-chart" data-rdoc-ole=""><img id="p"></p></div></div></div>`;
+    const opened: HTMLElement[] = [];
+    const layout = setupImageLayout({ wrap: document.getElementById("wrap")!, doc: document.getElementById("doc")!, scroll: document.getElementById("scroll")!, mark: () => {}, getZoom: () => 1, reposition: () => {}, editChart: (img) => opened.push(img) });
+    const btn = () => Array.from(document.querySelectorAll<HTMLButtonElement>(".docxedit-imgbar-btn")).find((b) => b.title === "Edit chart")!;
+    layout.onSelect(document.getElementById("c") as HTMLImageElement);
+    expect(btn().hidden).toBe(false);
+    btn().click();
+    expect(opened.map((e) => e.id)).toEqual(["c"]);
+    layout.onSelect(document.getElementById("p") as HTMLImageElement);
+    expect(btn().hidden).toBe(true);
+    layout.teardown();
+  });
+});

@@ -15,6 +15,8 @@ import { NS, fmtKey, FMT0, ODF_ALIGN, importPassthrough, IMG_MIME, equivalentSty
 import type { Fmt } from "./shared";
 import { isStyledTree, treeLevels, type LevelSpec } from "../../core/liststyle";
 import { applyFrameLayout, graphicStyleFor } from "./image-layout";
+import { CHART_MEDIA, sizeOdtChart } from "./chart";
+import { chartXmlIn, objectDir } from "./chart-hooks";
 import { blocksFromBody } from "../docx/shapes";
 
 const pxToCm = (px: number): string => `${Math.round((px / (96 / 2.54)) * 1000) / 1000}cm`;
@@ -238,13 +240,16 @@ interface OdfCtx {
   created: Map<string, string>;
   files: Record<string, Uint8Array>; // the archive, so embedded images can be added
   pics: { path: string; mime: string }[]; // images added this run, for the manifest
-  objs: { dir: string }[]; // embedded formula objects added this run, for the manifest
+  objs: { dir: string; media?: string }[]; // embedded objects added this run, for the manifest
+  dropped?: string[]; // replacement pictures of edited charts, removed when nothing else uses them
   refMeta: Map<string, RefMeta>; // comment id -> metadata, gathered from the body refs
   rangedIds: Set<string>; // comment ids that wrap a text range (vs a point comment)
   done: Map<string, boolean>; // resolve state keyed by comment paraId
   changes: { id: string; type: "insertion" | "deletion"; author: string; date: string; deleted?: string }[]; // tracked changes to emit
   notesById?: Map<string, Note>; // footnote/endnote bodies, to rebuild inline text:note from refs
   forms?: Element | null; // office:forms as read (form controls), made when a new control needs it
+  styleUses?: Map<string, number>; // graphic style-name -> how many frames use it (file and editor)
+  hoisted?: Element[]; // frames of block text boxes, seated in the paragraph after them at the end
 }
 
 /** A page number or count in the "\\*" format of a field, as style:num-format. */
@@ -512,11 +517,13 @@ function buildImageFrame(img: HTMLElement, ctx: OdfCtx): Element | null {
       if (hPx) frame.setAttributeNS(NS.svg, "svg:height", pxToCm(hPx));
       setFrameAlt(ctx.doc, frame, alt);
       applyFrameLayout(ctx.doc, frame, layout, ctx.auto, ctx.created);
+      if (img.hasAttribute("data-chart-dirty") && writeEditedChart(frame, img, ctx)) return frame;
       if (image) relinkImage(image, img, ctx);
       return frame;
     }
     return frame; // not a resolvable image frame: re-emit verbatim
   }
+  if (img.hasAttribute("data-chart-new")) return newChartFrame(img, ctx, wPx, hPx, alt, layout);
   const m = /^data:([^;]+);base64,(.+)$/.exec(img.getAttribute("src") ?? "");
   if (!m) return null; // not an embeddable image (e.g. an external URL): drop it
   const mime = m[1]!;
@@ -544,6 +551,60 @@ function buildImageFrame(img: HTMLElement, ctx: OdfCtx): Element | null {
   return frame;
 }
 
+/** An edited chart: its object's content.xml rewritten, its stale replacement picture let go
+ *  (LibreOffice draws a chart from its data when the picture is missing). */
+function writeEditedChart(frame: Element, img: HTMLElement, ctx: OdfCtx): boolean {
+  const obj = frame.getElementsByTagName("draw:object")[0];
+  const dir = objectDir(obj?.getAttribute("xlink:href"));
+  const xml = img.getAttribute("data-odt-chart-xml");
+  if (!obj || !dir || !xml || !chartXmlIn(ctx.files, dir)) return false;
+  ctx.files[`${dir}/content.xml`] = strToU8(sizeOdtChart(xml, frame.getAttribute("svg:width") ?? "", frame.getAttribute("svg:height") ?? ""));
+  for (const image of Array.from(frame.getElementsByTagName("draw:image"))) {
+    const path = (image.getAttribute("xlink:href") ?? "").replace(/^\.\//, "");
+    if (path && !/^[a-z][\w+.-]*:|^\.\.|^\//i.test(path)) (ctx.dropped ??= []).push(path);
+    image.remove();
+  }
+  return true;
+}
+
+/** A chart inserted in the editor: a new chart object and the frame showing it. */
+function newChartFrame(img: HTMLElement, ctx: OdfCtx, wPx: number | undefined, hPx: number | undefined, alt: string, layout: ImageLayout | null): Element | null {
+  const xml = img.getAttribute("data-odt-chart-xml");
+  if (!xml) return null;
+  let n = 1;
+  while (Object.keys(ctx.files).some((k) => k.startsWith(`Chart_rdoc${n}/`))) n++;
+  const dir = `Chart_rdoc${n}`;
+  const w = pxToCm(wPx ?? 576), h = pxToCm(hPx ?? 336);
+  ctx.files[`${dir}/content.xml`] = strToU8(sizeOdtChart(xml, w, h));
+  ctx.objs.push({ dir, media: CHART_MEDIA });
+  const frame = ctx.doc.createElementNS(NS.draw, "draw:frame");
+  frame.setAttributeNS(NS.draw, "draw:name", `Chart${n}`);
+  frame.setAttributeNS(NS.svg, "svg:width", w);
+  frame.setAttributeNS(NS.svg, "svg:height", h);
+  const obj = ctx.doc.createElementNS(NS.draw, "draw:object");
+  obj.setAttributeNS(NS.xlink, "xlink:href", `./${dir}`);
+  obj.setAttributeNS(NS.xlink, "xlink:type", "simple");
+  obj.setAttributeNS(NS.xlink, "xlink:show", "embed");
+  obj.setAttributeNS(NS.xlink, "xlink:actuate", "onLoad");
+  frame.appendChild(obj);
+  setFrameAlt(ctx.doc, frame, alt);
+  applyFrameLayout(ctx.doc, frame, layout, ctx.auto, ctx.created);
+  return frame;
+}
+
+/** Drop replacement pictures nothing refers to any more, with their manifest entries. */
+function dropUnused(files: Record<string, Uint8Array>, dropped: string[], texts: string[]): void {
+  const gone = dropped.filter((p, i) => dropped.indexOf(p) === i && files[p] && !texts.some((t) => t.includes(`"./${escXmlAttr(p)}"`) || t.includes(`"${escXmlAttr(p)}"`)));
+  if (!gone.length) return;
+  for (const p of gone) delete files[p];
+  const mf = files["META-INF/manifest.xml"];
+  if (!mf) return;
+  const doc = new DOMParser().parseFromString(strFromU8(mf), "application/xml");
+  for (const e of Array.from(doc.getElementsByTagName("manifest:file-entry"))) if (gone.includes(e.getAttribute("manifest:full-path") ?? "")) e.remove();
+  files["META-INF/manifest.xml"] = strToU8(serializeXml(doc));
+}
+const escXmlAttr = (s: string): string => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/"/g, "&quot;");
+
 /** Register newly embedded images in META-INF/manifest.xml. */
 function addManifestEntries(files: Record<string, Uint8Array>, pics: { path: string; mime: string }[]): void {
   if (!pics.length || !files["META-INF/manifest.xml"]) return;
@@ -561,8 +622,8 @@ function addManifestEntries(files: Record<string, Uint8Array>, pics: { path: str
   files["META-INF/manifest.xml"] = strToU8(serializeXml(doc));
 }
 
-/** Register newly embedded formula objects (the directory + its content.xml) in the manifest. */
-function addObjectManifestEntries(files: Record<string, Uint8Array>, objs: { dir: string }[]): void {
+/** Register newly embedded objects (the directory + its content.xml) in the manifest. */
+function addObjectManifestEntries(files: Record<string, Uint8Array>, objs: { dir: string; media?: string }[]): void {
   if (!objs.length || !files["META-INF/manifest.xml"]) return;
   const doc = new DOMParser().parseFromString(strFromU8(files["META-INF/manifest.xml"]), "application/xml");
   const root = doc.getElementsByTagName("manifest:manifest")[0] ?? doc.documentElement;
@@ -576,7 +637,7 @@ function addObjectManifestEntries(files: Record<string, Uint8Array>, objs: { dir
     root.appendChild(e);
   };
   for (const o of objs) {
-    add(`${o.dir}/`, "application/vnd.oasis.opendocument.formula");
+    add(`${o.dir}/`, o.media ?? "application/vnd.oasis.opendocument.formula");
     add(`${o.dir}/content.xml`, "text/xml");
   }
   files["META-INF/manifest.xml"] = strToU8(serializeXml(doc));
@@ -636,6 +697,12 @@ function buildTextBoxFrame(el: HTMLElement, ctx: OdfCtx): Element | null {
     if (!tb.firstChild) tb.appendChild(ctx.doc.createElementNS(NS.text, "text:p"));
   }
   if (!box) return frame;
+  if (has("z") && el.hasAttribute("data-shape-z")) frame.setAttributeNS(NS.draw, "draw:z-index", String(Number(el.getAttribute("data-shape-z")) || 0));
+  const base = stash ? readBase(el) : null;
+  if (base) {
+    editReadTextBox(el, frame, tb, box, body, base, has, ctx);
+    return frame;
+  }
   if (has("look")) {
     const w = parseFloat(box.style.width), h = parseFloat(box.style.height);
     if (w > 0) frame.setAttributeNS(NS.svg, "svg:width", pxToCm(w));
@@ -664,6 +731,145 @@ function buildTextBoxFrame(el: HTMLElement, ctx: OdfCtx): Element | null {
     }
   }
   return frame;
+}
+
+/** What the reader saw of a text box (data-odt-base), to tell what the user changed. */
+interface TextBoxBase { w: number; h: number; border: string; bg: string; pad: string; wrap: string; align: string; hrel?: string; vrel?: string }
+function readBase(el: HTMLElement): TextBoxBase | null {
+  try {
+    const b = JSON.parse(el.getAttribute("data-odt-base") ?? "null") as TextBoxBase | null;
+    return b && typeof b.wrap === "string" ? b : null;
+  } catch {
+    return null;
+  }
+}
+
+const RUN_THROUGH = (w: string) => w === "behind" || w === "front";
+const WRAP_VAL: Record<string, string> = { square: "parallel", tight: "dynamic", topbottom: "none", behind: "run-through", front: "run-through" };
+/** An editor reference as a style:*-rel, keeping the file's own value when it means the same. */
+function relName(r: string | null, orig: string | undefined): string {
+  const want = r === "page" ? "page" : r === "margin" ? "margin" : "para";
+  const fam = !orig ? null : orig === "page-content" ? "margin" : /^page/.test(orig) ? "page" : "para";
+  if (orig && fam === want) return orig;
+  return want === "page" ? "page" : want === "margin" ? "page-content" : "paragraph";
+}
+
+/** A read text box edited: only what changed is written, on a style derived from its own. */
+function editReadTextBox(el: HTMLElement, frame: Element, tb: Element, box: HTMLElement, body: HTMLElement | null, base: TextBoxBase, has: (k: string) => boolean, ctx: OdfCtx): void {
+  const patch: Record<string, string | null> = {};
+  let dropImage = false;
+  if (has("look")) {
+    const was = el.ownerDocument.createElement("span").style;
+    was.cssText = `border:${base.border};background-color:${base.bg || "transparent"};padding:${base.pad}`;
+    const w = Math.round(parseFloat(box.style.width)), h = Math.round(parseFloat(box.style.height));
+    if (w > 0 && w !== base.w) frame.setAttributeNS(NS.svg, "svg:width", pxToCm(w));
+    if (h > 0 && h !== base.h) {
+      // A text box grows with its text: its height is a minimum.
+      if (frame.hasAttributeNS(NS.svg, "height")) frame.setAttributeNS(NS.svg, "svg:height", pxToCm(h));
+      else tb.setAttributeNS(NS.fo, "fo:min-height", pxToCm(h));
+    }
+    const look = textBoxLook(box, body);
+    const bs = box.style;
+    const lined = (st: CSSStyleDeclaration) => !!st.borderTopStyle && st.borderTopStyle !== "none" && parseFloat(st.borderTopWidth || "0") > 0;
+    const sameBorder = lined(bs) === lined(was) && (!lined(bs) || (bs.borderTopWidth === was.borderTopWidth && bs.borderTopStyle === was.borderTopStyle && toHex6(bs.borderTopColor) === toHex6(was.borderTopColor)));
+    if (!sameBorder) {
+      patch["fo:border"] = look["fo:border"]!;
+      for (const side of ["top", "right", "bottom", "left"]) patch[`fo:border-${side}`] = null;
+    }
+    if ((toHex6(bs.backgroundColor) ?? "") !== (toHex6(was.backgroundColor) ?? "")) {
+      patch["fo:background-color"] = look["fo:background-color"]!;
+      patch["draw:fill"] = look["draw:fill"]!;
+      patch["draw:fill-color"] = look["draw:fill-color"] ?? null;
+      dropImage = true; // a colour picked replaces a picture fill
+    }
+    if (body && ["top", "right", "bottom", "left"].some((k) => Math.round(parseFloat(body.style.getPropertyValue(`padding-${k}`)) || 0) !== Math.round(parseFloat(was.getPropertyValue(`padding-${k}`)) || 0))) {
+      patch["fo:padding"] = null;
+      for (const k of ["top", "right", "bottom", "left"]) patch[`fo:padding-${k}`] = look[`fo:padding-${k}`] ?? "0cm";
+    }
+  }
+  if (has("wrap") || has("pos")) {
+    const now = el.getAttribute("data-shape-wrap") || "inline", was = base.wrap;
+    const align = el.getAttribute("data-shape-align") || "left";
+    const attr = (a: string) => el.getAttribute(`data-shape-${a}`);
+    if (now === "inline") {
+      if (was !== "inline") {
+        frame.setAttributeNS(NS.text, "text:anchor-type", "as-char");
+        for (const k of ["style:wrap", "style:run-through", "style:horizontal-pos", "style:horizontal-rel"]) patch[k] = null;
+        patch["style:vertical-pos"] = "top";
+        patch["style:vertical-rel"] = "baseline";
+        frame.removeAttributeNS(NS.svg, "x");
+        frame.removeAttributeNS(NS.svg, "y");
+      }
+    } else {
+      if (was === "inline") frame.setAttributeNS(NS.text, "text:anchor-type", "paragraph");
+      if (now !== was) {
+        patch["style:wrap"] = WRAP_VAL[now] ?? "parallel";
+        patch["style:run-through"] = RUN_THROUGH(now) ? (now === "behind" ? "background" : "foreground") : null;
+      }
+      if (RUN_THROUGH(now)) {
+        // Moved (or newly floating): written from the editor's offsets, in the file's own references.
+        if (has("pos") || !RUN_THROUGH(was)) {
+          const alignh = attr("alignh");
+          patch["style:horizontal-pos"] = alignh || "from-left";
+          patch["style:horizontal-rel"] = relName(attr("relh"), base.hrel);
+          patch["style:vertical-pos"] = "from-top";
+          patch["style:vertical-rel"] = relName(attr("relv"), base.vrel);
+          if (alignh) frame.removeAttributeNS(NS.svg, "x");
+          else frame.setAttributeNS(NS.svg, "svg:x", pxToCm(Number(attr("x")) || 0));
+          frame.setAttributeNS(NS.svg, "svg:y", pxToCm(Number(attr("y")) || 0));
+        }
+      } else if (align !== base.align || RUN_THROUGH(was) || was === "inline") {
+        // Beside the text: placed by its alignment in its paragraph.
+        patch["style:horizontal-pos"] = align;
+        frame.removeAttributeNS(NS.svg, "x");
+        if (RUN_THROUGH(was) || was === "inline") {
+          patch["style:horizontal-rel"] = relName("para", base.hrel);
+          patch["style:vertical-pos"] = "top";
+          patch["style:vertical-rel"] = relName("para", base.vrel);
+          frame.removeAttributeNS(NS.svg, "y");
+        }
+      }
+    }
+  }
+  if (Object.keys(patch).length || dropImage) frame.setAttributeNS(NS.draw, "draw:style-name", derivedGraphicStyle(frame.getAttribute("draw:style-name") ?? "", patch, dropImage, ctx));
+}
+
+let derivedSeq = 0;
+/** `name` with `patch` applied (null removes): in place when only one frame uses it, else a copy. */
+function derivedGraphicStyle(name: string, patch: Record<string, string | null>, dropImage: boolean, ctx: OdfCtx): string {
+  const old = name ? Array.from(ctx.auto.children).find((c) => c.tagName === "style:style" && c.getAttribute("style:name") === name && c.getAttribute("style:family") === "graphic") : undefined;
+  const inPlace = !!old && (ctx.styleUses?.get(name) ?? 2) <= 1;
+  let st: Element;
+  if (old) st = inPlace ? old : (old.cloneNode(true) as Element);
+  else {
+    // A common (named) style, or none: an automatic style on top of it.
+    st = ctx.doc.createElementNS(NS.style, "style:style");
+    st.setAttributeNS(NS.style, "style:family", "graphic");
+    st.setAttributeNS(NS.style, "style:parent-style-name", name || FRAME_STYLE);
+  }
+  let gp = Array.from(st.children).find((c) => c.tagName === "style:graphic-properties");
+  if (!gp) {
+    gp = ctx.doc.createElementNS(NS.style, "style:graphic-properties");
+    st.insertBefore(gp, st.firstChild);
+  }
+  for (const [k, v] of Object.entries(patch)) {
+    const [pre, local] = k.split(":") as [keyof typeof NS, string];
+    if (v === null) gp.removeAttributeNS(NS[pre], local!);
+    else gp.setAttributeNS(NS[pre], k, v);
+  }
+  if (dropImage) {
+    for (const c of Array.from(gp.children)) if (c.tagName === "style:background-image") c.remove();
+    for (const k of ["fill-image-name", "fill-gradient-name", "fill-hatch-name"]) gp.removeAttributeNS(NS.draw, k);
+  }
+  if (inPlace) return name;
+  const taken = new Set(Array.from(ctx.auto.children).map((c) => c.getAttribute("style:name")));
+  let fresh = `OT_tb${++derivedSeq}`;
+  while (taken.has(fresh)) fresh = `OT_tb${++derivedSeq}`;
+  st.setAttributeNS(NS.style, "style:name", fresh);
+  const same = equivalentStyleName(ctx.auto, st);
+  if (same) return same;
+  ctx.auto.appendChild(st);
+  return fresh;
 }
 
 function buildEquationFrame(span: HTMLElement, ctx: OdfCtx): Element | null {
@@ -736,7 +942,7 @@ function htmlInlineToOdf(node: Node, parent: Element, f: Fmt, ctx: OdfCtx, rprSt
       if (frame) parent.appendChild(frame);
       continue;
     }
-    if (tag === "span" && el.classList.contains("docx-shape") && (el.getAttribute("data-shape-new") === "textbox" || el.hasAttribute("data-odt-textbox"))) {
+    if ((tag === "span" || tag === "div") && el.classList.contains("docx-shape") && (el.getAttribute("data-shape-new") === "textbox" || el.hasAttribute("data-odt-textbox"))) {
       const frame = buildTextBoxFrame(el, ctx);
       if (frame) parent.appendChild(frame);
       continue;
@@ -1323,6 +1529,12 @@ function htmlBlockToOdf(node: Node, ctx: OdfCtx): Element | null {
     return skel ? rebuildOdtTable(el, skel, ctx) : buildNewOdtTable(el, ctx);
   }
   if (el.classList.contains("docx-field-toc")) return buildOdtToc(el, ctx);
+  // A block text box: its frame, seated in the paragraph after it (or left in the body when on the page).
+  if (tag === "div" && el.classList.contains("docx-shape") && el.hasAttribute("data-odt-textbox")) {
+    const frame = buildTextBoxFrame(el, ctx);
+    if (frame) (ctx.hoisted ??= []).push(frame);
+    return frame;
+  }
   // A section-break page boundary is display-only; the real break rides the paragraph's style.
   if (el.getAttribute("data-docx-pagebreak")) return null;
   const stash = el.getAttribute("data-odt-xml");
@@ -1398,7 +1610,7 @@ function ensureMasterPage(doc: Document): Element | null {
 /** Write edited header/footer HTML back into the master pages in styles.xml. A part path is
     "header"/"footer" for the default master, or "header@<master>"/"footer@<master>" for a
     distinct per-section master. */
-function applyHeaderFooter(files: Record<string, Uint8Array>, parts: { path: string; html: string }[]): void {
+function applyHeaderFooter(files: Record<string, Uint8Array>, parts: { path: string; html: string }[], dropped: string[] = []): void {
   // "header"/"footer" (default), "header@M"/"footer@M" (per-section master), "header-left@M" /
   // "header-first@M" (even / first-page variants, ODF style:header-left / style:header-first), and
   // the "header:even" / "header:first" sentinels from a freshly-toggled variant.
@@ -1415,6 +1627,7 @@ function applyHeaderFooter(files: Record<string, Uint8Array>, parts: { path: str
     files,
     pics: [],
     objs: [],
+    dropped,
     refMeta: new Map(),
     rangedIds: new Set(),
     done: new Map(),
@@ -1442,9 +1655,11 @@ function applyHeaderFooter(files: Record<string, Uint8Array>, parts: { path: str
       const block = htmlBlockToOdf(node, ctx);
       if (block) el.appendChild(block);
     }
+    seatHoisted(ctx);
     if (!el.firstChild) el.appendChild(doc.createElementNS(NS.text, "text:p"));
   }
   addManifestEntries(files, ctx.pics);
+  addObjectManifestEntries(files, ctx.objs);
   files["styles.xml"] = strToU8(serializeXml(doc));
 }
 
@@ -1720,8 +1935,15 @@ function buildOdtFiles(html: string, original: Uint8Array, opts?: OdtOpts): Reco
   if (!body) throw new Error("not an .odt: office:text missing");
 
   const forms = Array.from(body.children).find((c) => c.tagName === "office:forms") ?? null;
+  const styleUses = graphicStyleUses(body);
   while (body.firstChild) body.removeChild(body.firstChild);
   const htmlDoc = new DOMParser().parseFromString(html || "<p><br></p>", "text/html");
+  // Frames the editor carries count too (a pasted copy shares its original's style).
+  const carried = new Map<string, number>();
+  for (const el of Array.from(htmlDoc.querySelectorAll("[data-odt-xml]"))) {
+    for (const m of (el.getAttribute("data-odt-xml") ?? "").matchAll(/draw:style-name="([^"]*)"/g)) carried.set(m[1]!, (carried.get(m[1]!) ?? 0) + 1);
+  }
+  for (const [k, n] of carried) styleUses.set(k, Math.max(styleUses.get(k) ?? 0, n));
   // Gather comment metadata + which ids wrap a range, before serializing.
   const refMeta = new Map<string, RefMeta>();
   for (const ref of Array.from(htmlDoc.querySelectorAll(".docx-comment-ref"))) {
@@ -1743,11 +1965,12 @@ function buildOdtFiles(html: string, original: Uint8Array, opts?: OdtOpts): Reco
     const m = refMeta.get(e.id);
     if (m) m.text = e.text;
   }
-  const ctx: OdfCtx = { doc, auto: ensureAutoStyles(doc), created: new Map(), files, pics: [], objs: [], refMeta, rangedIds, done: opts?.done ?? new Map(), changes: [], notesById: new Map((opts?.notes ?? []).map((n) => [n.id, n])), forms };
+  const ctx: OdfCtx = { doc, auto: ensureAutoStyles(doc), created: new Map(), files, pics: [], objs: [], refMeta, rangedIds, done: opts?.done ?? new Map(), changes: [], notesById: new Map((opts?.notes ?? []).map((n) => [n.id, n])), forms, styleUses };
   for (const node of Array.from(htmlDoc.body.childNodes)) {
     const block = htmlBlockToOdf(node, ctx);
     if (block) body.appendChild(block);
   }
+  seatHoisted(ctx);
   if (!body.firstChild) body.appendChild(doc.createElementNS(NS.text, "text:p"));
   const tc = buildTrackedChanges(ctx); // tracked-changes region goes first in office:text
   if (tc) body.insertBefore(tc, body.firstChild);
@@ -1758,13 +1981,15 @@ function buildOdtFiles(html: string, original: Uint8Array, opts?: OdtOpts): Reco
   ensureFrameStyle(files, ctx.auto); // new text boxes' parent style -> styles.xml
   addManifestEntries(files, ctx.pics); // register any images embedded above
   addObjectManifestEntries(files, ctx.objs); // register any formula objects embedded above
-  if (opts?.parts) applyHeaderFooter(files, opts.parts); // header/footer -> styles.xml
+  ctx.dropped ??= [];
+  if (opts?.parts) applyHeaderFooter(files, opts.parts, ctx.dropped); // header/footer -> styles.xml
   reconcileSectionBands(files, htmlDoc); // drop a relinked section master's header/footer
   if (opts?.page) applyPageMargins(files, opts.page); // margins -> styles.xml page-layout
   applySectionMasters(files, htmlDoc); // per-section page setup -> styles.xml master pages
   if (opts?.newStyles?.length) addOdtStyles(files, opts.newStyles); // authored styles -> styles.xml
 
   const out = serializeXml(doc);
+  if (ctx.dropped.length) dropUnused(files, ctx.dropped, [out, files["styles.xml"] ? strFromU8(files["styles.xml"]) : ""]);
   // Re-zip. ODF requires the "mimetype" entry first and stored (uncompressed).
   const repacked: Record<string, Uint8Array | [Uint8Array, { level: 0 }]> = {};
   if (files["mimetype"]) repacked["mimetype"] = [files["mimetype"], { level: 0 }];
@@ -1773,6 +1998,38 @@ function buildOdtFiles(html: string, original: Uint8Array, opts?: OdtOpts): Reco
     repacked[name] = name === "content.xml" ? strToU8(out) : data;
   }
   return repacked;
+}
+
+/** How many elements use each graphic style (draw:style-name) under `root`. */
+function graphicStyleUses(root: Element): Map<string, number> {
+  const uses = new Map<string, number>();
+  for (const e of Array.from(root.getElementsByTagName("*"))) {
+    const n = e.getAttribute("draw:style-name");
+    if (n) uses.set(n, (uses.get(n) ?? 0) + 1);
+  }
+  return uses;
+}
+
+/** Seat block text box frames in the paragraph after them; one on the page stays in the body. */
+function seatHoisted(ctx: OdfCtx): void {
+  const isPara = (e: Element | null) => !!e && e.namespaceURI === NS.text && (e.localName === "p" || e.localName === "h");
+  for (const frame of (ctx.hoisted ?? []).slice().reverse()) {
+    const parent = frame.parentElement;
+    if (!parent || isPara(parent)) continue;
+    if (frame.getAttribute("text:anchor-type") === "page" && parent.localName === "text" && parent.namespaceURI === NS.office) continue;
+    let next = frame.nextElementSibling;
+    while (next && !isPara(next) && next.namespaceURI === NS.draw && next.localName === "frame") next = next.nextElementSibling;
+    let prev = frame.previousElementSibling;
+    while (prev && !isPara(prev) && prev.namespaceURI === NS.draw && prev.localName === "frame") prev = prev.previousElementSibling;
+    if (isPara(next)) next!.insertBefore(frame, next!.firstChild);
+    else if (isPara(prev)) prev!.appendChild(frame);
+    else {
+      const p = ctx.doc.createElementNS(NS.text, "text:p");
+      parent.insertBefore(p, frame);
+      p.appendChild(frame);
+    }
+  }
+  ctx.hoisted = [];
 }
 
 /** Lines drawn in the editor end with LibreOffice's "Arrow" marker: define it in styles.xml

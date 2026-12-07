@@ -106,6 +106,15 @@ export function originOf(el: HTMLElement, zoom: number): { x: number; y: number 
   // The containing block's padding box, in the document's padding box.
   const cbX = (cr.left - dr.left) / z + (parseFloat(cs.borderLeftWidth) || 0) - (parseFloat(ds.borderLeftWidth) || 0);
   const cbY = (cr.top - dr.top) / z + (parseFloat(cs.borderTopWidth) || 0) - (parseFloat(ds.borderTopWidth) || 0);
+  // A block text box sits before the paragraph it is anchored to: that paragraph is its origin.
+  let paraX = cbX, paraY = cbY;
+  let anchor = el.matches("div.docx-shape") ? el.nextElementSibling : null;
+  while (anchor?.matches("div.docx-shape")) anchor = anchor.nextElementSibling;
+  if (anchor) {
+    const ar = anchor.getBoundingClientRect();
+    paraX = (ar.left - dr.left) / z - (parseFloat(ds.borderLeftWidth) || 0);
+    paraY = (ar.top - dr.top) / z - (parseFloat(ds.borderTopWidth) || 0);
+  }
   const ref = (axis: "h" | "v", page: number, margin: number, para: number) => {
     const r = el.getAttribute(`${pre}-rel${axis}`) ?? (axis === "h" ? "margin" : "para");
     return r === "page" ? page : r === "para" ? para : margin;
@@ -115,13 +124,13 @@ export function originOf(el: HTMLElement, zoom: number): { x: number; y: number 
   let pageTop = 0;
   if (step) {
     const named = Number(el.getAttribute("data-shape-page"));
-    const anchorTop = ((el.parentElement ?? el).getBoundingClientRect().top - dr.top) / z;
+    const anchorTop = ((anchor ?? el.parentElement ?? el).getBoundingClientRect().top - dr.top) / z;
     pageTop = (named ? named - 1 : Math.max(0, Math.floor(anchorTop / step))) * step;
   }
   const marginTop = docEl.dataset.rdocMarginTop ? Number(docEl.dataset.rdocMarginTop) : parseFloat(ds.paddingTop) || 0;
   return {
-    x: ref("h", 0, parseFloat(ds.paddingLeft) || 0, cbX) - cbX,
-    y: ref("v", pageTop, pageTop + marginTop, cbY) - cbY,
+    x: ref("h", 0, parseFloat(ds.paddingLeft) || 0, paraX) - cbX,
+    y: ref("v", pageTop, pageTop + marginTop, paraY) - cbY,
   };
 }
 
@@ -166,9 +175,13 @@ export function dropWrapped(el: HTMLElement, x: number, y: number, w: number, re
     if (block && (!inRegion(block) || el.contains(block))) block = null;
   }
   if (!block) return null;
+  // A block text box (tables inside) cannot sit in a paragraph: it goes just before one.
+  const isBlock = el.tagName === "DIV";
+  if (isBlock && block.tagName === "LI") return null;
   const br = block.getBoundingClientRect();
   const mid = x + w / 2 - br.left;
   const align = mid < br.width / 3 ? "left" : mid > (2 * br.width) / 3 ? "right" : "center";
-  if (block.firstChild !== el) block.insertBefore(el, block.firstChild);
+  if (isBlock) { if (block.previousElementSibling !== el) block.before(el); }
+  else if (block.firstChild !== el) block.insertBefore(el, block.firstChild);
   return align;
 }

@@ -1,6 +1,6 @@
-import { readCfbStorage, writeCfb, type CfbStorage } from "./cfb";
+import { readCfb, readCfbStorage, writeCfb, type CfbStorage } from "./cfb";
 import { FC } from "./fib";
-import { docDop, docHeadingStyles, docListSource, type ListSource } from "./read";
+import { docDefaultLang, docDop, docHeadingStyles, docListSource, type ListSource } from "./read";
 import { B64, b64 } from "./templates";
 import type { Note, PageGeometry } from "../../core/types";
 import { blockBorders, imageSizePx, type BlockBorderSide } from "../../core/util";
@@ -12,6 +12,9 @@ import { EMPTY_TEXT, fieldOf, textOf } from "../../core/feature/form-fields";
 import { splitRaw } from "./shape-html";
 import { linkFlags, picfBlip, picfLink, setPicfLink } from "./picf";
 import { readShape } from "./shapes";
+import { equationStorage, mathmlToMtefModel, writeMtef, equationNative } from "./mtef-write";
+import { equationPreview } from "./eq-preview";
+import { zlibSync } from "fflate";
 import { defaultLevel, isStyledTree, nfcOf, treeLevels, type LevelSpec } from "../../core/liststyle";
 
 // A comment reduced to what the binary stores: an author name plus plain-text body.
@@ -358,7 +361,7 @@ type HeadingStyle = { sizeHalf?: number; b?: boolean; i?: boolean };
 // listDefs: one nine-level list per list tree that needs its own (numbered or styled).
 // colW: the text column's width in px; storyDepth > 0 inside a story that holds no text boxes;
 // reorder: a shape was brought forward or sent back, so the drawing follows the shapes' z.
-const writeCtx: { ole: (id: number) => CfbStorage | null; used: Set<number>; headings: Map<number, HeadingStyle>; listDefs: ListDef[]; colW: number; storyDepth: number; reorder: boolean } = { ole: () => null, used: new Set(), headings: new Map(), listDefs: [], colW: 624, storyDepth: 0, reorder: false };
+const writeCtx: { ole: (id: number) => CfbStorage | null; used: Set<number>; eqs: Map<number, CfbStorage>; poolIds: Set<number>; headings: Map<number, HeadingStyle>; listDefs: ListDef[]; colW: number; storyDepth: number; reorder: boolean } = { ole: () => null, used: new Set(), eqs: new Map(), poolIds: new Set(), headings: new Map(), listDefs: [], colW: 624, storyDepth: 0, reorder: false };
 
 // A shape of the editor's (a carried .doc shape, or a new one): its anchor run, its text box
 // story with it. Untouched, it keeps its source bytes; edited or new, its records are rebuilt.
@@ -462,10 +465,9 @@ function collectRuns(node: Node, f: Fmt, runs: Run[]): void {
       if (el.classList.contains("doc-numlabel")) continue; // a heading's shown number comes from its list
       if (el.classList.contains("docx-eq-raw")) continue; // an unrecoverable imported equation: drop the marker
       if (el.classList.contains("docx-eq")) {
-        // We can't synthesise an equation OLE object; degrade to the math's text content.
+        // A new equation: a new Equation 3.0 object.
         const math = el.querySelector("math");
-        const t = (math ?? el).textContent ?? "";
-        if (t) runs.push(mkRun(t, f));
+        if (math) runs.push(...equationRuns(math, newPoolId(), " EMBED Equation.3  ", f));
         continue;
       }
       if (el.classList.contains("docx-comment")) {
@@ -493,10 +495,12 @@ function collectRuns(node: Node, f: Fmt, runs: Run[]): void {
         const [ow, oh] = tag === "img" ? imgDims(el as HTMLElement) : [0, 0];
         if (raw && ow && oh && `${Math.round(ow)},${Math.round(oh)}` !== el.getAttribute("data-doc-size")) raw = scalePicf(raw, ow, oh);
         if (el.hasAttribute("data-doc-ole-eq")) {
-          // An equation re-edited in the editor (it now has LaTeX) or removed no longer matches its object.
+          // An equation removed from its object: the object goes too.
           const eq = el.querySelector(".docx-eq");
           if (!eq) continue;
-          if (eq.hasAttribute("data-latex")) { const t = (eq.querySelector("math") ?? eq).textContent ?? ""; if (t) runs.push(mkRun(t, f)); continue; }
+          // Re-edited: the same object with its Equation Native stream and preview written again.
+          const math = eq.querySelector("math");
+          if (eq.hasAttribute("data-latex") && math) { runs.push(...equationRuns(math, id, /^\s*EMBED\b/i.test(instr) ? instr : " EMBED Equation.3  ", f)); continue; }
         }
         if (writeCtx.ole(id) && /^\s*EMBED\b/i.test(instr)) {
           writeCtx.used.add(id);
@@ -1472,11 +1476,12 @@ const TEMPLATE_CSTD = (() => { const t = b64(B64.STSH); return new DataView(t.bu
 
 // Rebuild the stylesheet, filling the template's empty istd 1..6 slots with Heading 1..6, then
 // one list style per list a source paragraph style carried (istd from TEMPLATE_CSTD up).
-function buildStshWithHeadings(lists: StyleLists = { headings: new Map(), extra: [] }): Uint8Array {
+function buildStshWithHeadings(lists: StyleLists = { headings: new Map(), extra: [] }, lang?: number): Uint8Array {
   const tpl = b64(B64.STSH);
   const dv = new DataView(tpl.buffer, tpl.byteOffset, tpl.byteLength);
   const cbStshi = dv.getUint16(0, true);
   const cstd = dv.getUint16(2, true); // STSHI.cstd
+  const cbBase = dv.getUint16(4, true); // STSHI.cbSTDBaseInFile
   const stds: (Uint8Array | null)[] = [];
   let i = 2 + cbStshi;
   for (let istd = 0; istd < cstd; istd++) {
@@ -1488,6 +1493,7 @@ function buildStshWithHeadings(lists: StyleLists = { headings: new Map(), extra:
       i += cbStd;
     }
   }
+  if (lang && stds[0]) stds[0] = withStyleLang(stds[0], cbBase, lang);
   for (let n = 1; n <= 9; n++) if (n <= 6 || lists.headings.has(n)) stds[n] = buildHeadingStd(n, lists.headings.get(n), lists.src?.get(n));
   lists.extra.forEach((l, k) => stds.push(buildParaStd(0x0ffe, cstd + k, `List Style ${k + 1}`, listPapx(l), new Uint8Array(0))));
   const out = new Buf();
@@ -1502,6 +1508,36 @@ function buildStshWithHeadings(lists: StyleLists = { headings: new Map(), extra:
     }
   }
   return out.done();
+}
+
+// A paragraph style with its Western language set to lid: the language sprms of its UpxChpx
+// rewritten, or sprmCRgLid0_80 and sprmCRgLid0 appended when it has none.
+function withStyleLang(std: Uint8Array, cbBase: number, lid: number): Uint8Array {
+  const out = std.slice();
+  const dv = new DataView(out.buffer);
+  let p = cbBase;
+  p += 2 + dv.getUint16(p, true) * 2 + 2; // style name: cch, UTF-16 units, null terminator
+  if (p % 2) p++;
+  const cbPapx = dv.getUint16(p, true);
+  p += 2 + cbPapx + (cbPapx % 2);
+  if (p + 2 > out.length) return std;
+  const cbChpx = dv.getUint16(p, true), start = p + 2, end = start + cbChpx;
+  if (end > out.length) return std;
+  let found = false;
+  for (let i = start; i + 2 <= end;) {
+    const op = dv.getUint16(i, true), spra = (op >> 13) & 7;
+    const len = spra === 6 ? out[i + 2]! + 1 : [1, 1, 2, 4, 2, 2, 0, 3][spra]!;
+    if ((op === 0x486d || op === 0x4873) && i + 4 <= end) { dv.setUint16(i + 2, lid, true); found = true; }
+    i += 2 + len;
+  }
+  if (found) return out;
+  const add = new Uint8Array([0x6d, 0x48, lid & 0xff, lid >> 8, 0x73, 0x48, lid & 0xff, lid >> 8]);
+  const grown = new Uint8Array(out.length + add.length);
+  grown.set(out.subarray(0, end));
+  grown.set(add, end);
+  grown.set(out.subarray(end), end + add.length);
+  new DataView(grown.buffer).setUint16(p, cbChpx + add.length, true);
+  return grown;
 }
 
 // Build a section-properties exception (SEPX): cb + grpprl of section sprms, from
@@ -1623,28 +1659,75 @@ function escherHeader(b: Buf, inst: number, ver: number, type: number, len: numb
   b.u32(len);
 }
 
+// An ObjectPool storage id no other object of the file uses.
+function newPoolId(): number {
+  let id = 1000001;
+  while (writeCtx.poolIds.has(id)) id++;
+  writeCtx.poolIds.add(id);
+  return id;
+}
+
+// An equation as an EMBED field around its preview, its Equation 3.0 object (re)built from the MathML.
+function equationRuns(math: Element, id: number, instr: string, f: Fmt): Run[] {
+  const model = mathmlToMtefModel(math);
+  writeCtx.eqs.set(id, equationStorage(id, equationNative(writeMtef(model)), writeCtx.ole(id)));
+  writeCtx.used.add(id);
+  const pv = equationPreview(model);
+  return [
+    { ...mkRun("\x13", f), special: true, fldFlt: 58 },
+    mkRun(instr, f),
+    { ...mkRun("\x14", f), special: true, oleId: id },
+    { ...mkRun("\x01", f), special: true, rawPic: metafilePictureData(pv.emf, pv.wTw, pv.hTw) },
+    { ...mkRun("\x15", f), special: true },
+  ];
+}
+
+// An EMF picture's Data-stream blob: the metafile blip header (sizes, deflate), then the drawing.
+function metafilePictureData(emf: Uint8Array, wTwips: number, hTwips: number): Uint8Array {
+  const z = zlibSync(emf);
+  const head = new Uint8Array(34);
+  const dv = new DataView(head.buffer);
+  dv.setUint32(0, emf.length, true); // cbSize
+  dv.setInt32(12, wTwips, true); dv.setInt32(16, hTwips, true); // rcBounds
+  dv.setInt32(20, wTwips * 635, true); dv.setInt32(24, hTwips * 635, true); // ptSize in EMUs
+  dv.setUint32(28, z.length, true); // cbSave
+  head[32] = 0; // deflate
+  head[33] = 0xfe; // no filter
+  const payload = new Uint8Array(34 + z.length);
+  payload.set(head);
+  payload.set(z, 34);
+  return buildPictureData(emf, { bt: 2, type: 0xf01a, inst: 0x3d4 }, wTwips, hTwips, payload);
+}
+
 // Build one inline picture's Data-stream blob: a PICF header, an OfficeArt shape container that
 // references blip #1, and a self-contained BSE holding the image. Mirrors the layout Word and
 // LibreOffice emit (validated by reading it back), so no global drawing group is needed.
-function buildPictureData(bytes: Uint8Array, blip: { bt: number; type: number; inst: number }, wTwips: number, hTwips: number): Uint8Array {
+function buildPictureData(bytes: Uint8Array, blip: { bt: number; type: number; inst: number }, wTwips: number, hTwips: number, metafile?: Uint8Array): Uint8Array {
   // Blip record: header + rgbUid(16) + bTag(1) + the image bytes.
   const blipData = new Buf();
-  escherHeader(blipData, blip.inst, 0, blip.type, 16 + 1 + bytes.length);
-  blipData.bytes(blipUid(bytes));
-  blipData.u8(0xff); // bTag
-  blipData.bytes(bytes);
-  return picfData({ rec: blipData.done(), bt: blip.bt }, wTwips, hTwips);
+  if (metafile) {
+    // A metafile blip: uid, then its header and (compressed) data; no tag byte.
+    escherHeader(blipData, blip.inst, 0, blip.type, 16 + metafile.length);
+    blipData.bytes(blipUid(bytes));
+    blipData.bytes(metafile);
+  } else {
+    escherHeader(blipData, blip.inst, 0, blip.type, 16 + 1 + bytes.length);
+    blipData.bytes(blipUid(bytes));
+    blipData.u8(0xff); // bTag
+    blipData.bytes(bytes);
+  }
+  return picfData({ rec: blipData.done(), bt: blip.bt, mac: metafile ? 4 : blip.bt }, wTwips, hTwips);
 }
 
 // The same blob around a ready blip record (or none: a linked picture with no stored copy).
-function picfData(blip: { rec: Uint8Array; bt: number } | null, wTwips: number, hTwips: number): Uint8Array {
+function picfData(blip: { rec: Uint8Array; bt: number; mac?: number } | null, wTwips: number, hTwips: number): Uint8Array {
   const blipRec = blip?.rec ?? new Uint8Array(0);
   // BSE (blip store entry): 36-byte record data then the blip record.
   const bse = new Buf();
   if (blip) {
     escherHeader(bse, blip.bt, 2, 0xf007, 36 + blipRec.length);
     bse.u8(blip.bt); // btWin32
-    bse.u8(blip.bt); // btMacOS
+    bse.u8(blip.mac ?? blip.bt); // btMacOS (PICT for a metafile)
     bse.bytes(blipRec.slice(8, 24)); // rgbUid
     bse.u16(0xff); // tag
     bse.u32(blipRec.length); // size of the blip
@@ -1994,6 +2077,9 @@ export function htmlToDoc(bodyHtml: string, page?: PageGeometry, notes?: Note[],
     return cache.get(id)!;
   };
   writeCtx.used = new Set();
+  writeCtx.eqs = new Map();
+  writeCtx.poolIds = new Set();
+  if (src) { try { for (const c of readCfbStorage(src, ["ObjectPool"])?.children ?? []) writeCtx.poolIds.add(Number(c.name.slice(1))); } catch { /* no pool */ } }
   writeCtx.headings = src ? docHeadingStyles(src) : new Map();
   writeCtx.colW = page ? page.widthPx - page.margin.left - page.margin.right : 624;
   writeCtx.storyDepth = 0;
@@ -2005,6 +2091,8 @@ export function htmlToDoc(bodyHtml: string, page?: PageGeometry, notes?: Note[],
     writeCtx.reorder = false;
     writeCtx.ole = () => null;
     writeCtx.used = new Set();
+    writeCtx.eqs = new Map();
+    writeCtx.poolIds = new Set();
     writeCtx.headings = new Map();
     writeCtx.listDefs = [];
   }
@@ -2273,7 +2361,7 @@ function writeDoc(bodyHtml: string, page?: PageGeometry, notes?: Note[], comment
   if (floats) wd.set(floats.delay, delayBase);
 
   // 3. 1Table = STSH + PlcfSed + PlcfBteChpx + PlcfBtePapx + Clx + Sttbfffn.
-  const stsh = buildStshWithHeadings(styleLists);
+  const stsh = buildStshWithHeadings(styleLists, opts.source ? docDefaultLang(opts.source) : undefined);
   const sttb = fontTable.bytes;
   const tbl = new Buf();
   const fcStshf = 0;
@@ -2610,14 +2698,25 @@ function writeDoc(bodyHtml: string, page?: PageGeometry, notes?: Note[], comment
     { name: "WordDocument", data: wd },
     { name: "1Table", data: table },
     ...(dataBuf.length ? [{ name: "Data", data: dataBuf.done() }] : []),
-    { name: "SummaryInformation", data: b64(B64.SUMMARY) },
-    { name: "DocumentSummaryInformation", data: b64(B64.DOCSUMMARY) },
+    { name: "\x05SummaryInformation", data: propertySet(opts.source, "\x05SummaryInformation") ?? b64(B64.SUMMARY) },
+    { name: "\x05DocumentSummaryInformation", data: propertySet(opts.source, "\x05DocumentSummaryInformation") ?? b64(B64.DOCSUMMARY) },
   ], objectPool());
+}
+
+// The source's own property set stream (title, author, dates, editing time), kept as stored.
+function propertySet(src: Uint8Array | undefined, name: string): Uint8Array | undefined {
+  if (!src) return undefined;
+  try {
+    const d = readCfb(src).get(name);
+    return d && d.length >= 48 && d[0] === 0xfe && d[1] === 0xff ? d : undefined; // PropertySetStream byte order mark
+  } catch {
+    return undefined;
+  }
 }
 
 // The ObjectPool storage holding the embedded objects the written body still references.
 function objectPool(): CfbStorage[] {
-  const kids = [...writeCtx.used].map((id) => writeCtx.ole(id)).filter((s): s is CfbStorage => !!s);
+  const kids = [...writeCtx.used].map((id) => writeCtx.eqs.get(id) ?? writeCtx.ole(id)).filter((s): s is CfbStorage => !!s);
   return kids.length ? [{ name: "ObjectPool", children: kids }] : [];
 }
 
