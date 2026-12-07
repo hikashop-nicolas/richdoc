@@ -969,6 +969,10 @@ export function setupShapeEdit(deps: ShapeEditDeps) {
     const range = sel.getRangeAt(0).cloneRange();
     getActiveEl().focus({ preventScroll: true });
     range.deleteContents();
+    // A caret inside an uneditable inline (an equation, a field) inserts after it, not in it.
+    const sc = range.startContainer;
+    const locked = (sc.nodeType === 1 ? (sc as Element) : sc.parentElement)?.closest('[contenteditable="false"]');
+    if (locked && inRegion(locked) && !locked.matches(SEL)) { range.setStartAfter(locked); range.collapse(true); }
     const basic = ["textbox", "rect", "roundRect", "ellipse"].includes(kind);
     const el = hooks?.create?.(kind) ?? (basic ? newShapeEl(kind as ShapeKind) : undefined);
     if (!el) return;

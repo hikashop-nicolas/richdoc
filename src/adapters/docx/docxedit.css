@@ -264,7 +264,7 @@
 /* Equations: a clickable inline MathML box, and the LaTeX authoring dialog with a live preview. */
 .docx-eq { display: inline-block; cursor: pointer; padding: 0 2px; border-radius: 3px; }
 .docx-eq:hover { background: rgba(110,123,255,.14); }
-.docxedit-dialog.docxedit-eq { max-width: 440px; }
+.docxedit-dialog.docxedit-eq { max-width: min(440px, calc(100vw - 24px)); box-sizing: border-box; }
 .docxedit-eq-input { width: 100%; box-sizing: border-box; padding: 7px 9px; border: 1px solid var(--rdoc-btn-border, #4a4f57); border-radius: 6px; background: var(--rdoc-chrome2, #1f2329); color: var(--rdoc-canvas, #e6e8ec); font: 13px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace; resize: vertical; }
 .docxedit-eq-input:focus-visible { outline: 2px solid var(--rdoc-accent, #6e7bff); outline-offset: -1px; }
 .docxedit-eq-preview { min-height: 44px; padding: 8px 10px; background: #fff; color: #000; border-radius: 6px; display: flex; align-items: center; justify-content: center; overflow-x: auto; }

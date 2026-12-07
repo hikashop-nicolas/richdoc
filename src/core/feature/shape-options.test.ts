@@ -72,6 +72,27 @@ describe("shape options", () => {
     m.done();
   });
 
+  it("inserts a text box after an equation the caret sits in, not inside it", () => {
+    const M = 'xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"';
+    const d = zipSync({ ...unzipSync(DOCX), "word/document.xml": strToU8(`<?xml version="1.0"?><w:document ${W} ${M}><w:body><w:p><w:r><w:t>Body text</w:t></w:r><m:oMath><m:r><m:t>x</m:t></m:r></m:oMath></w:p></w:body></w:document>`) });
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    const ed = createDocxEditor(host, d);
+    const eq = host.querySelector<HTMLElement>(".docx-eq")!;
+    const leaf = Array.from(eq.querySelectorAll("*")).find((e) => e.textContent === "x" && !e.children.length)!;
+    const r = document.createRange();
+    r.setStart(leaf.firstChild!, 1);
+    r.collapse(true);
+    getSelection()!.removeAllRanges();
+    getSelection()!.addRange(r);
+    Array.from(host.querySelectorAll<HTMLButtonElement>(".docxedit-insert-menu button")).find((b) => b.getAttribute("aria-label") === "Text box")!.click();
+    const shape = host.querySelector<HTMLElement>(".docx-shape")!;
+    expect(shape.closest(".docx-eq")).toBeNull();
+    expect(eq.nextElementSibling).toBe(shape);
+    ed.destroy();
+    host.remove();
+  });
+
   it("is not offered by odt", () => {
     const m = mount((h) => createOdtEditor(h, ODT));
     expect(m.optsBtn.hidden).toBe(true);
