@@ -561,6 +561,12 @@ const dict: Dict = {
   docFieldDefault: "Default",
   docFieldToText: "Convert to text",
   docFieldDelete: "Delete field",
+  noteBar: "Note",
+  noteGoTo: "Go to note",
+  noteBack: "Back to reference",
+  noteToEndnote: "Convert to endnote",
+  noteToFootnote: "Convert to footnote",
+  noteDelete: "Delete note",
 };
 
 export default dict;

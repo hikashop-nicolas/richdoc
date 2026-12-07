@@ -15,6 +15,7 @@ import { setupShapeEdit } from "./feature/shape-edit";
 import { setupChartEdit } from "./feature/chart-edit";
 import { setupFormFields } from "./feature/form-fields";
 import { setupFieldBar } from "./feature/field-bar";
+import { setupNoteBar } from "./feature/note-bar";
 import { setupPageView } from "./feature/page-view";
 import { setupToolbar } from "./feature/toolbar";
 import { setupTableEdit } from "./feature/table-edit";
@@ -2084,6 +2085,28 @@ export function createRichEditor(container: HTMLElement, adapter: Adapter, optio
     fileName: () => options.fileName || "",
     reflow: () => scheduleReflow(),
   });
+  // Footnote / endnote tools on a reference or in a note.
+  const refKey = (r: HTMLElement) => noteKey(r.getAttribute("data-fn-kind") === "endnote" ? "endnote" : "footnote", r.getAttribute("data-fn-id") ?? "");
+  const noteBar = setupNoteBar({
+    wrap,
+    doc,
+    noteOf: (r) => noteBands.get(refKey(r))?.el ?? null,
+    refOf: (el) => {
+      for (const [k, nb] of noteBands) if (nb.el === el) return Array.from(doc.querySelectorAll<HTMLElement>(".docx-fnref")).find((r) => refKey(r) === k) ?? null;
+      return null;
+    },
+    // A fresh id in the other sequence: footnote and endnote ids are numbered apart.
+    convert: (r) => {
+      const nb = noteBands.get(refKey(r));
+      const kind = r.getAttribute("data-fn-kind") === "endnote" ? "footnote" : "endnote";
+      const id = `rdoc-note-new-${++noteSeq}`;
+      r.setAttribute("data-fn-kind", kind);
+      r.setAttribute("data-fn-id", id);
+      if (nb) noteBands.set(noteKey(kind, id), { el: nb.el, kind, id });
+    },
+    mark: () => mark(),
+    reflow: () => reflow(),
+  });
   // External clipboard HTML is normalized onto the editor vocabulary (see feature/paste.ts).
   setupPaste({ wrap, regions, mark });
 
@@ -2392,6 +2415,7 @@ export function createRichEditor(container: HTMLElement, adapter: Adapter, optio
       chartEdit?.teardown();
       formFields.teardown();
       fieldBar.teardown();
+      noteBar.teardown();
       outline.teardown();
       findReplace.teardown();
       assist?.teardown();

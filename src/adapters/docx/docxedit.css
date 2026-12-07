@@ -841,3 +841,4 @@
 .docx-field.is-selected, .docx-field-toc.is-selected { outline: 1px solid #4472c4; outline-offset: 1px; }
 .rdoc-docfield-fmt .docxedit-menu-item[aria-pressed="true"] { font-weight: 600; }
 .rdoc-docfield-fmt .docxedit-menu-item[aria-pressed="true"]::before { content: "✓ "; }
+.docx-fnref.is-selected { outline: 1px solid #4472c4; outline-offset: 1px; border-radius: 2px; }
