@@ -4,6 +4,7 @@
 // Word's "Edit Data" opens the same numbers. The table keeps its shape: rows and series are edited
 // in place, never added or removed (that would move the formulas' ranges).
 import { strFromU8, strToU8, unzipSync, zipSync } from "fflate";
+import { t } from "../../core/i18n";
 
 export interface ChartData {
   title?: string;
@@ -54,7 +55,7 @@ export function readChartData(chartXml: string): ChartData | undefined {
   const categories = points(cacheOf(catPart(sers[0]!)));
   const series = sers.map((s, i) => {
     const vals = points(cacheOf(valPart(s)));
-    return { name: points(cacheOf(kid(s, "tx")))[0] || kid(kid(s, "tx"), "v")?.textContent || `Series ${i + 1}`, values: vals.map((v) => (v === "" || !isFinite(Number(v)) ? null : Number(v))) };
+    return { name: points(cacheOf(kid(s, "tx")))[0] || kid(kid(s, "tx"), "v")?.textContent || t("chartSeriesN", { n: i + 1 }), values: vals.map((v) => (v === "" || !isFinite(Number(v)) ? null : Number(v))) };
   });
   const rows = Math.max(categories.length, ...series.map((s) => s.values.length));
   while (categories.length < rows) categories.push(String(categories.length + 1));
