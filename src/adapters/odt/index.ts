@@ -73,6 +73,7 @@ export function createOdtAdapter(bytes: Uint8Array, preunzipped?: Record<string,
         headerFirst: parts.headerFirst,
         footerFirst: parts.footerFirst,
         notes: parts.notes,
+        noteFormats: parts.noteFormats,
         comments: parts.comments,
         page: parts.page,
         paragraphStyles: parts.paragraphStyles,
@@ -142,6 +143,7 @@ export function createOdtAdapter(bytes: Uint8Array, preunzipped?: Record<string,
       equations: true, // embedded formula objects (draw:object -> MathML sub-document)
       equationDisplay: true,
       sections: "leading",
+      pageOptions: { starts: ["nextPage", "evenPage", "oddPage"], columnBreak: true, colSep: true, colWidths: true, gutter: false, hfDistance: false, mirror: true, pageColor: true, noteFormat: true },
       pageNumbering: "format", // style:num-format on the page layout; no page-layout start
       lineNumbering: "basic", // document-level text:linenumbering-configuration (no per-section / start)
       pageVAlign: false, // odt has no page-content vertical alignment

@@ -5,6 +5,7 @@ import { strFromU8, unzipSync } from "fflate";
 import { bytesToBase64, imageLayoutAttrs, placeholderPictureUrl } from "../../core/util";
 import { metafileToSvgUrl } from "../docx/metafile";
 import { t } from "../../core/i18n";
+import { columnBreakHtml } from "../../core/page";
 import type { CommentThread, PageBorder, PageGeometry } from "../../core/types";
 import { defaultLevel, type LevelSpec, type LvlFmt } from "../../core/liststyle";
 import { collectShapeStyles, isShapeTag, shapeHtml, type ShapeCtx } from "./shapes";
@@ -217,7 +218,34 @@ function geomFromLayoutProps(props: Element, lenToPx: (v: string | null) => numb
   const cols = Number.isFinite(numCols) && numCols > 1 ? numCols : undefined;
   const gap = colsEl?.getElementsByTagName("style:column-sep")[0]?.getAttribute("style:width");
   const wm = props.getAttribute("style:writing-mode") ?? "";
-  return JSON.stringify({ w: Math.round(w), h: Math.round(h), mt: m("top"), mr: m("right"), mb: m("bottom"), ml: m("left"), cols, colGap: cols ? Math.round(lenToPx(gap) ?? 36) : undefined, vertical: wm.startsWith("tb") || undefined, rtl: wm.startsWith("rl") || undefined, pageBorder: parseOdtPageBorder(props, lenToPx), pageNumFormat: odtNumFormat(props) });
+  const x = odtColumnsAndUsage(props, lenToPx, w - m("left") - m("right"));
+  return JSON.stringify({ w: Math.round(w), h: Math.round(h), mt: m("top"), mr: m("right"), mb: m("bottom"), ml: m("left"), cols, colGap: cols ? Math.round(x.gap ?? lenToPx(gap) ?? 36) : undefined, vertical: wm.startsWith("tb") || undefined, rtl: wm.startsWith("rl") || undefined, pageBorder: parseOdtPageBorder(props, lenToPx), pageNumFormat: odtNumFormat(props), start: x.start, colSep: x.colSep, colWidths: x.colWidths, colSpaces: x.colSpaces });
+}
+
+/** A page layout's column gap, separator line and unequal widths, and what its page-usage says:
+    "right" / "left" start the section on an odd / even page, "mirrored" mirrors the margins. */
+function odtColumnsAndUsage(props: Element, lenToPx: (v: string | null) => number | undefined, contentW: number): { gap?: number; colSep?: true; colWidths?: number[]; colSpaces?: number[]; start?: "oddPage" | "evenPage"; mirror?: true } {
+  const out: ReturnType<typeof odtColumnsAndUsage> = {};
+  const usage = props.parentElement?.getAttribute("style:page-usage");
+  if (usage === "right") out.start = "oddPage";
+  else if (usage === "left") out.start = "evenPage";
+  else if (usage === "mirrored") out.mirror = true;
+  const colsEl = props.getElementsByTagName("style:columns")[0];
+  const n = Number(colsEl?.getAttribute("fo:column-count"));
+  if (!colsEl || !(n > 1)) return out;
+  const g = lenToPx(colsEl.getAttribute("fo:column-gap"));
+  if (g != null) out.gap = g;
+  const sep = colsEl.getElementsByTagName("style:column-sep")[0];
+  if (sep && (sep.getAttribute("style:style") ?? "solid") !== "none" && (lenToPx(sep.getAttribute("style:width")) ?? 1) > 0) out.colSep = true;
+  const cs = Array.from(colsEl.getElementsByTagName("style:column"));
+  const rel = cs.map((c) => parseFloat(c.getAttribute("style:rel-width") ?? ""));
+  if (cs.length === n && rel.every((r) => r > 0) && new Set(rel).size > 1) {
+    const sum = rel.reduce((a, b) => a + b, 0);
+    const ind = (c: Element, a: string) => lenToPx(c.getAttribute(a)) ?? 0;
+    out.colWidths = cs.map((c, i) => Math.round((rel[i]! / sum) * contentW - ind(c, "fo:start-indent") - ind(c, "fo:end-indent")));
+    out.colSpaces = cs.slice(0, -1).map((c, i) => Math.round(ind(c, "fo:end-indent") + ind(cs[i + 1]!, "fo:start-indent")));
+  }
+  return out;
 }
 
 /** Map master-page name -> its page-layout geometry (JSON), so a section that switches master
@@ -1471,7 +1499,9 @@ function blockToHtml(el: Element, ctx: RCtx): string {
       // A paragraph carrying a caption sequence field is a figure/table/equation caption (type from the seq name).
       const capKind = /data-seq="[^"]*[Tt]able/.test(inner) ? "table" : /data-seq="[^"]*[Ee]quation/.test(inner) ? "equation" : "figure";
       const capAttr = inner.includes('data-field="seq"') ? ` data-rdoc-caption="${capKind}"` : "";
-      return `${before}${boxes}<p${alignAttr()}${namedAttr()}${breakAttr}${tabAttr}${pprAttr}${capAttr}>${inner || "<br>"}</p>${after}`;
+      // A column break on the paragraph's own style shows (and saves) as a marker in its text.
+      const cbB = own.before === "column" ? columnBreakHtml() : "", cbA = own.after === "column" ? columnBreakHtml() : "";
+      return `${before}${boxes}<p${alignAttr()}${namedAttr()}${breakAttr}${tabAttr}${pprAttr}${capAttr}>${cbB}${inner || (cbB || cbA ? "" : "<br>")}${cbA}</p>${after}`;
     }
     case "draw:frame":
       // A text box anchored to the page sits in the body itself, placed from the page.
@@ -1598,10 +1628,26 @@ function parsePageGeometry(files: Record<string, Uint8Array>): PageGeometry | un
   const lnInc = Number(lnc?.getAttribute("text:increment"));
   const lineNumberInterval = lineNumbers && Number.isFinite(lnInc) && lnInc > 1 ? lnInc : undefined;
   const lineNumberRestart = lineNumbers ? (lnc!.getAttribute("text:restart-on-page-change") === "true" ? "newPage" as const : "continuous" as const) : undefined;
-  return { widthPx: Math.round(w), heightPx: Math.round(h), margin: { top: m("top"), right: m("right"), bottom: m("bottom"), left: m("left") }, vertical, rtl, columns, columnGapPx: columns ? Math.round(lenToPx(gapAttr) ?? 36) : undefined, pageBorder, pageNumFormat: odtNumFormat(props), lineNumbers, lineNumberInterval, lineNumberRestart };
+  const x = odtColumnsAndUsage(props, lenToPx, w - m("left") - m("right"));
+  const bg = props.getAttribute("fo:background-color") ?? "";
+  return { widthPx: Math.round(w), heightPx: Math.round(h), margin: { top: m("top"), right: m("right"), bottom: m("bottom"), left: m("left") }, vertical, rtl, columns, columnGapPx: columns ? Math.round(x.gap ?? lenToPx(gapAttr) ?? 36) : undefined, pageBorder, pageNumFormat: odtNumFormat(props), lineNumbers, lineNumberInterval, lineNumberRestart, colSep: x.colSep, colWidths: x.colWidths, colSpaces: x.colSpaces, mirrorMargins: x.mirror, pageColor: /^#[0-9a-f]{6}$/i.test(bg) ? bg.slice(1).toUpperCase() : undefined };
 }
 
-export function odtToParts(bytes: Uint8Array, preunzipped?: Record<string, Uint8Array>): { body: string; comments: CommentThread[]; header: string; footer: string; headerEven?: { html: string; path?: string }; footerEven?: { html: string; path?: string }; headerFirst?: { html: string; path?: string }; footerFirst?: { html: string; path?: string }; sectionBands?: Record<string, { html: string; path: string }>; notes?: { id: string; kind: "footnote" | "endnote"; html: string }[]; page?: PageGeometry; paragraphStyles?: { id: string; name: string }[]; characterStyles?: { id: string; name: string }[]; styleDefs?: { id: string; kind: "paragraph" | "character"; css: Record<string, string> }[]; styleCss?: string; noteCss?: string; defaultFont?: string; defaultFontEastAsia?: string; defaultSizeHalfPt?: number; hyphenate?: boolean; lang?: string; fontFaces?: FontFaces } {
+/** Footnote / endnote number formats from text:notes-configuration in styles.xml. */
+function readNoteFormats(files: Record<string, Uint8Array>): { footnote?: string; endnote?: string } | undefined {
+  const raw = files["styles.xml"];
+  if (!raw) return undefined;
+  const doc = new DOMParser().parseFromString(strFromU8(raw), "application/xml");
+  const out: { footnote?: string; endnote?: string } = {};
+  for (const c of Array.from(doc.getElementsByTagName("text:notes-configuration"))) {
+    const k = c.getAttribute("text:note-class") === "endnote" ? "endnote" : "footnote";
+    const f = ODT_NUMFMT_READ[c.getAttribute("style:num-format") ?? ""];
+    if (f && f !== "decimal") out[k] = f;
+  }
+  return out.footnote || out.endnote ? out : undefined;
+}
+
+export function odtToParts(bytes: Uint8Array, preunzipped?: Record<string, Uint8Array>): { body: string; comments: CommentThread[]; header: string; footer: string; headerEven?: { html: string; path?: string }; footerEven?: { html: string; path?: string }; headerFirst?: { html: string; path?: string }; footerFirst?: { html: string; path?: string }; sectionBands?: Record<string, { html: string; path: string }>; notes?: { id: string; kind: "footnote" | "endnote"; html: string }[]; noteFormats?: { footnote?: string; endnote?: string }; page?: PageGeometry; paragraphStyles?: { id: string; name: string }[]; characterStyles?: { id: string; name: string }[]; styleDefs?: { id: string; kind: "paragraph" | "character"; css: Record<string, string> }[]; styleCss?: string; noteCss?: string; defaultFont?: string; defaultFontEastAsia?: string; defaultSizeHalfPt?: number; hyphenate?: boolean; lang?: string; fontFaces?: FontFaces } {
   const files = preunzipped ?? unzipSync(bytes);
   const { header, footer } = readHeaderFooter(files);
   // Per-master header/footer HTML, so a section that switches master shows its own. Keyed for the
@@ -1660,7 +1706,7 @@ export function odtToParts(bytes: Uint8Array, preunzipped?: Record<string, Uint8
     if (block.tagName === "office:forms") continue; // read through draw:control; the writer keeps it
     html += blockToHtml(block, ctx);
   }
-  return { body: html || "<p><br></p>", comments: ctx.threads, header, footer, headerEven, footerEven, headerFirst, footerFirst, sectionBands, notes: ctx.notes, page, paragraphStyles: ps.paragraphStyles, characterStyles: ps.characterStyles, styleDefs: ps.styleDefs, styleCss, noteCss: ps.noteCss, ...fontDefaults };
+  return { body: html || "<p><br></p>", comments: ctx.threads, header, footer, headerEven, footerEven, headerFirst, footerFirst, sectionBands, notes: ctx.notes, noteFormats: ctx.notes?.length ? readNoteFormats(files) : undefined, page, paragraphStyles: ps.paragraphStyles, characterStyles: ps.characterStyles, styleDefs: ps.styleDefs, styleCss, noteCss: ps.noteCss, ...fontDefaults };
 }
 
 /** Convert an .odt's body to HTML. Returns "" if there is no editable text body. */

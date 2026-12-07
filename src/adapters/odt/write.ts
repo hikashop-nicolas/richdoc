@@ -1075,8 +1075,9 @@ function htmlInlineToOdf(node: Node, parent: Element, f: Fmt, ctx: OdfCtx, rprSt
       continue;
     }
     // A page break typed in the text: the paragraph is split there (applyPageBreaks).
-    if (el.hasAttribute("data-docx-pagebreak")) {
+    if (el.hasAttribute("data-docx-pagebreak") || el.hasAttribute("data-rdoc-colbreak")) {
       if (el.getAttribute("data-docx-pagebreak") === "manual") parent.appendChild(ctx.doc.createElementNS(TMP_NS, "rdoc:pagebreak"));
+      else if (el.hasAttribute("data-rdoc-colbreak")) parent.appendChild(colBreakMark(ctx));
       continue;
     }
     if (tag === "br") {
@@ -1817,9 +1818,16 @@ function nestWraps(root: Element): void {
   for (const e of Array.from(root.getElementsByTagName("*"))) e.removeAttributeNS(TMP_NS, "inidx");
 }
 
-/** A paragraph style like `name` (automatic: a copy; named: a child) that starts a new page. */
-function breakStyleFor(ctx: OdfCtx, name: string): string {
-  const key = `pb:${name}`;
+/** A placeholder for a column break: split like a page break, onto a column-break style. */
+function colBreakMark(ctx: OdfCtx): Element {
+  const m = ctx.doc.createElementNS(TMP_NS, "rdoc:pagebreak");
+  m.setAttribute("kind", "column");
+  return m;
+}
+
+/** A paragraph style like `name` (automatic: a copy; named: a child) that starts a new page or column. */
+function breakStyleFor(ctx: OdfCtx, name: string, kind: "page" | "column" = "page"): string {
+  const key = `${kind === "page" ? "pb" : "cb"}:${name}`;
   const had = ctx.created.get(key);
   if (had) return had;
   const auto = name ? Array.from(ctx.auto.children).find((c) => c.getAttribute("style:family") === "paragraph" && c.getAttribute("style:name") === name) : undefined;
@@ -1832,7 +1840,7 @@ function breakStyleFor(ctx: OdfCtx, name: string): string {
     pp = ctx.doc.createElementNS(NS.style, "style:paragraph-properties");
     st.insertBefore(pp, st.firstChild);
   }
-  pp.setAttributeNS(NS.fo, "fo:break-before", "page");
+  pp.setAttributeNS(NS.fo, "fo:break-before", kind);
   const taken = new Set(Array.from(ctx.auto.children).map((c) => c.getAttribute("style:name")));
   let n = 1;
   while (taken.has(`OT_pb${n}`)) n++;
@@ -1847,6 +1855,7 @@ function breakStyleFor(ctx: OdfCtx, name: string): string {
 function applyPageBreaks(root: Element, ctx: OdfCtx): void {
   const isPara = (e: Element | null) => !!e && e.namespaceURI === NS.text && (e.localName === "p" || e.localName === "h");
   const marks = Array.from(root.getElementsByTagNameNS(TMP_NS, "pagebreak"));
+  const kindOf = (m: Element): "page" | "column" => (m.getAttribute("kind") === "column" ? "column" : "page");
   for (const m of marks) {
     let p: Element | null = m.parentElement;
     while (p && !isPara(p) && p !== root) p = p.parentElement;
@@ -1857,7 +1866,7 @@ function applyPageBreaks(root: Element, ctx: OdfCtx): void {
         next = ctx.doc.createElementNS(NS.text, "text:p");
         m.parentNode!.insertBefore(next, m.nextSibling);
       }
-      next!.setAttributeNS(NS.text, "text:style-name", breakStyleFor(ctx, next!.getAttribute("text:style-name") ?? ""));
+      next!.setAttributeNS(NS.text, "text:style-name", breakStyleFor(ctx, next!.getAttribute("text:style-name") ?? "", kindOf(m)));
       m.remove();
       continue;
     }
@@ -1881,10 +1890,10 @@ function applyPageBreaks(root: Element, ctx: OdfCtx): void {
     if (blank(p)) {
       // Nothing before the break: this paragraph itself starts the page.
       p.replaceChildren(...Array.from(right.childNodes));
-      p.setAttributeNS(NS.text, "text:style-name", breakStyleFor(ctx, style));
+      p.setAttributeNS(NS.text, "text:style-name", breakStyleFor(ctx, style, kindOf(m)));
       continue;
     }
-    right.setAttributeNS(NS.text, "text:style-name", breakStyleFor(ctx, style));
+    right.setAttributeNS(NS.text, "text:style-name", breakStyleFor(ctx, style, kindOf(m)));
     p.parentNode!.insertBefore(right, p.nextSibling);
   }
 }
@@ -1912,6 +1921,7 @@ function blockToOdf(node: Node, ctx: OdfCtx): Element | null {
   }
   // A section-break page boundary is display-only; the real break rides the paragraph's style.
   if (el.getAttribute("data-docx-pagebreak") === "manual") return ctx.doc.createElementNS(TMP_NS, "rdoc:pagebreak");
+  if (el.hasAttribute("data-rdoc-colbreak")) return colBreakMark(ctx);
   if (el.getAttribute("data-docx-pagebreak")) return null;
   const stash = el.getAttribute("data-odt-xml");
   if (stash) return el.hasAttribute("data-shape-edit") ? editedShapeNode(el, stash, ctx) : importPassthrough(ctx.doc, stash);
@@ -2085,10 +2095,13 @@ function buildTrackedChanges(ctx: OdfCtx): Element | null {
   return tc;
 }
 
+/** Page-layout options beyond size, margins and columns. */
+type OdtPageExtras = { start?: string; colSep?: boolean; colWidths?: number[]; colSpaces?: number[]; pageColor?: string; mirror?: boolean };
+
 /** Set a page-layout-properties element's size, orientation, margins and columns (px -> cm), in
     place. Shared by the document Page setup and per-section master pages. */
 const ODT_NUMFMT_WRITE: Record<string, string> = { decimal: "1", lowerRoman: "i", upperRoman: "I", lowerLetter: "a", upperLetter: "A" };
-function setPageLayoutGeom(doc: Document, props: Element, g: { w: number; h: number; mt: number; mr: number; mb: number; ml: number; cols?: number; colGap?: number; vertical?: boolean; rtl?: boolean; pageBorder?: PageBorder; pageNumFormat?: string }): void {
+function setPageLayoutGeom(doc: Document, props: Element, g: { w: number; h: number; mt: number; mr: number; mb: number; ml: number; cols?: number; colGap?: number; vertical?: boolean; rtl?: boolean; pageBorder?: PageBorder; pageNumFormat?: string } & OdtPageExtras): void {
   // Size + orientation (page-width/height are stored already swapped for landscape).
   props.setAttributeNS(NS.fo, "fo:page-width", pxToCm(g.w));
   props.setAttributeNS(NS.fo, "fo:page-height", pxToCm(g.h));
@@ -2100,25 +2113,45 @@ function setPageLayoutGeom(doc: Document, props: Element, g: { w: number; h: num
   props.setAttributeNS(NS.fo, "fo:margin-right", pxToCm(g.mr));
   props.setAttributeNS(NS.fo, "fo:margin-bottom", pxToCm(g.mb));
   props.setAttributeNS(NS.fo, "fo:margin-left", pxToCm(g.ml));
-  // Columns: a style:columns child with count + gap. Keep a custom layout (unequal rel-widths or a
-  // separator line) untouched when the count is unchanged, since the editor models only count + gap;
-  // otherwise (re)build a plain equal-width one, and remove it entirely when down to one column.
+  // Columns: count + gap, or one style:column per column (unequal widths), and a separator line.
   const n = g.cols && g.cols > 1 ? g.cols : 1;
-  const old = props.getElementsByTagName("style:columns")[0];
-  const colChildren = old ? Array.from(old.getElementsByTagName("style:column")) : [];
-  const hasSep = !!old && old.getElementsByTagName("style:column-sep").length > 0;
-  const relWidths = colChildren.map((c) => c.getAttribute("style:rel-width"));
-  const unequal = relWidths.length > 1 && new Set(relWidths).size > 1;
-  const existingNum = old ? Number(old.getAttribute("fo:column-count")) || colChildren.length : 0;
-  const keepCustom = !!old && n > 1 && (hasSep || unequal) && existingNum === n;
-  if (!keepCustom) {
-    if (old) old.parentNode!.removeChild(old);
-    if (n > 1) {
-      const colsEl = doc.createElementNS(NS.style, "style:columns");
-      colsEl.setAttributeNS(NS.fo, "fo:column-count", String(n));
-      colsEl.setAttributeNS(NS.fo, "fo:column-gap", pxToCm(g.colGap ?? 36));
-      props.appendChild(colsEl);
+  for (const old of Array.from(props.getElementsByTagName("style:columns"))) old.parentNode!.removeChild(old);
+  if (n > 1) {
+    const colsEl = doc.createElementNS(NS.style, "style:columns");
+    colsEl.setAttributeNS(NS.fo, "fo:column-count", String(n));
+    colsEl.setAttributeNS(NS.fo, "fo:column-gap", pxToCm(g.colGap ?? 36));
+    if (g.colSep) {
+      const sep = doc.createElementNS(NS.style, "style:column-sep");
+      sep.setAttributeNS(NS.style, "style:style", "solid");
+      sep.setAttributeNS(NS.style, "style:width", "0.018cm");
+      sep.setAttributeNS(NS.style, "style:color", "#000000");
+      sep.setAttributeNS(NS.style, "style:height", "100%");
+      colsEl.appendChild(sep);
     }
+    if (g.colWidths?.length === n) {
+      // rel-width counts a column's own start / end indents: half the gap on each side.
+      const gap = (i: number) => (i < 0 || i >= n - 1 ? 0 : g.colSpaces?.[i] ?? g.colGap ?? 36);
+      g.colWidths.forEach((w, i) => {
+        const c = doc.createElementNS(NS.style, "style:column");
+        c.setAttributeNS(NS.style, "style:rel-width", `${Math.round((w + gap(i - 1) / 2 + gap(i) / 2) * 15)}*`);
+        c.setAttributeNS(NS.fo, "fo:start-indent", pxToCm(gap(i - 1) / 2));
+        c.setAttributeNS(NS.fo, "fo:end-indent", pxToCm(gap(i) / 2));
+        colsEl.appendChild(c);
+      });
+    }
+    props.appendChild(colsEl);
+  }
+  // Page colour, and which pages the layout serves: an odd / even section start, or mirrored margins.
+  if ("pageColor" in g) {
+    props.removeAttributeNS(NS.fo, "background-color");
+    if (g.pageColor) props.setAttributeNS(NS.fo, "fo:background-color", `#${g.pageColor.toLowerCase()}`);
+  }
+  const pl = props.parentElement;
+  if (pl?.localName === "page-layout") {
+    const mirror = "mirror" in g ? g.mirror : pl.getAttribute("style:page-usage") === "mirrored";
+    const usage = g.start === "oddPage" ? "right" : g.start === "evenPage" ? "left" : mirror ? "mirrored" : "";
+    if (usage) pl.setAttributeNS(NS.style, "style:page-usage", usage);
+    else pl.removeAttributeNS(NS.style, "page-usage");
   }
   // Page border: a uniform fo:border on the page layout; clear any per-side variants too.
   for (const a of ["fo:border", "fo:border-top", "fo:border-right", "fo:border-bottom", "fo:border-left"]) props.removeAttributeNS(NS.fo, a.slice(3));
@@ -2161,7 +2194,32 @@ function applyPageMargins(files: Record<string, Uint8Array>, geometry: PageGeome
     props = doc.createElementNS(NS.style, "style:page-layout-properties");
     pl.insertBefore(props, pl.firstChild);
   }
-  setPageLayoutGeom(doc, props, { w: geometry.widthPx, h: geometry.heightPx, mt: geometry.margin.top, mr: geometry.margin.right, mb: geometry.margin.bottom, ml: geometry.margin.left, cols: geometry.columns, colGap: geometry.columnGapPx, vertical: geometry.vertical, rtl: geometry.rtl, pageBorder: geometry.pageBorder, pageNumFormat: geometry.pageNumFormat });
+  setPageLayoutGeom(doc, props, { w: geometry.widthPx, h: geometry.heightPx, mt: geometry.margin.top, mr: geometry.margin.right, mb: geometry.margin.bottom, ml: geometry.margin.left, cols: geometry.columns, colGap: geometry.columnGapPx, vertical: geometry.vertical, rtl: geometry.rtl, pageBorder: geometry.pageBorder, pageNumFormat: geometry.pageNumFormat, start: geometry.start, colSep: geometry.colSep, colWidths: geometry.colWidths, colSpaces: geometry.colSpaces, pageColor: geometry.pageColor, mirror: geometry.mirrorMargins });
+  // The other page layouts (section masters) share the page colour and mirrored margins.
+  for (const other of Array.from(doc.getElementsByTagName("style:page-layout")).slice(1)) {
+    const op = other.getElementsByTagName("style:page-layout-properties")[0];
+    if (!op) continue;
+    op.removeAttributeNS(NS.fo, "background-color");
+    if (geometry.pageColor) op.setAttributeNS(NS.fo, "fo:background-color", `#${geometry.pageColor.toLowerCase()}`);
+    const u = other.getAttribute("style:page-usage");
+    if (geometry.mirrorMargins && !u) other.setAttributeNS(NS.style, "style:page-usage", "mirrored");
+    else if (!geometry.mirrorMargins && u === "mirrored") other.removeAttributeNS(NS.style, "page-usage");
+  }
+  // Note number formats: text:notes-configuration in office:styles, one per note class.
+  for (const kind of ["footnote", "endnote"] as const) {
+    const fmt = geometry.noteFmt?.[kind];
+    const cur = Array.from(doc.getElementsByTagName("text:notes-configuration")).find((e) => e.getAttribute("text:note-class") === kind);
+    if (!fmt) { if (cur) cur.removeAttributeNS(NS.style, "num-format"); continue; }
+    let conf = cur;
+    if (!conf) {
+      let os = doc.getElementsByTagName("office:styles")[0];
+      if (!os) { os = doc.createElementNS(NS.office, "office:styles"); doc.documentElement!.appendChild(os); }
+      conf = doc.createElementNS(NS.text, "text:notes-configuration");
+      conf.setAttributeNS(NS.text, "text:note-class", kind);
+      os.appendChild(conf);
+    }
+    conf.setAttributeNS(NS.style, "style:num-format", ODT_NUMFMT_WRITE[fmt] ?? "1");
+  }
   // Line numbering: a document-level text:linenumbering-configuration in office:styles (odt has no
   // per-section / start; only on/off, interval and restart-each-page round-trip).
   for (const e of Array.from(doc.getElementsByTagName("text:linenumbering-configuration"))) e.parentNode!.removeChild(e);
@@ -2182,7 +2240,7 @@ function applyPageMargins(files: Record<string, Uint8Array>, geometry: PageGeome
     has a master-page + page-layout in styles.xml with that geometry, creating them for inserted
     sections and updating them for edited ones. The paragraph's text:style-name already references
     the master via style:master-page-name (set in htmlBlockToOdf). */
-function applySectionMasters(files: Record<string, Uint8Array>, htmlDoc: Document): void {
+function applySectionMasters(files: Record<string, Uint8Array>, htmlDoc: Document, docPage?: PageGeometry): void {
   const secs = Array.from(htmlDoc.querySelectorAll("[data-rdoc-secstart][data-odt-masterpage]"));
   if (!secs.length || !files["styles.xml"]) return;
   const doc = new DOMParser().parseFromString(strFromU8(files["styles.xml"]), "application/xml");
@@ -2194,8 +2252,9 @@ function applySectionMasters(files: Record<string, Uint8Array>, htmlDoc: Documen
   let touched = false;
   for (const el of secs) {
     const name = el.getAttribute("data-odt-masterpage")!;
-    let g: { w: number; h: number; mt: number; mr: number; mb: number; ml: number; cols?: number; colGap?: number; vertical?: boolean; rtl?: boolean; pageBorder?: PageBorder; pageNumFormat?: string };
+    let g: { w: number; h: number; mt: number; mr: number; mb: number; ml: number; cols?: number; colGap?: number; vertical?: boolean; rtl?: boolean; pageBorder?: PageBorder; pageNumFormat?: string } & OdtPageExtras;
     try { g = JSON.parse(el.getAttribute("data-rdoc-secstart")!); } catch { continue; }
+    if (docPage) { g.pageColor = docPage.pageColor; g.mirror = docPage.mirrorMargins; }
     let master = Array.from(doc.getElementsByTagName("style:master-page")).find((m) => m.getAttribute("style:name") === name);
     // Leave an untouched section's existing master byte-for-byte; only act on edited / inserted ones.
     if (master && el.getAttribute("data-rdoc-secedited") !== "1") continue;
@@ -2393,7 +2452,7 @@ function buildOdtFiles(html: string, original: Uint8Array, opts?: OdtOpts): Reco
   if (opts?.parts) applyHeaderFooter(files, opts.parts, ctx.dropped); // header/footer -> styles.xml
   reconcileSectionBands(files, htmlDoc); // drop a relinked section master's header/footer
   if (opts?.page) applyPageMargins(files, opts.page); // margins -> styles.xml page-layout
-  applySectionMasters(files, htmlDoc); // per-section page setup -> styles.xml master pages
+  applySectionMasters(files, htmlDoc, opts?.page); // per-section page setup -> styles.xml master pages
   if (opts?.newStyles?.length) addOdtStyles(files, opts.newStyles); // authored styles -> styles.xml
 
   const out = serializeXml(doc);
