@@ -20,7 +20,7 @@ import type { FieldKind } from "../form-fields";
 import { LIST_PRESETS, applyListPreset, labelStyledLists, shiftItemLevel, styleNewSublist, type ListPreset } from "../../liststyle";
 import {
   alignIcon, indentIcon, bulletIcon, numberIcon, linkIcon, pbIcon, imgIcon, cmtIcon,
-  supIcon, subIcon, lineSpacingIcon, tableIcon, fieldIcon, furiganaIcon, footnoteIcon, bookmarkIcon, xrefIcon, captionIcon, equationIcon, symbolIcon, borderIcon, undoIcon, redoIcon, caret, styleGroupSvg, insertGroupSvg, INSERT_ICONS, clearFormatIcon,
+  supIcon, subIcon, lineSpacingIcon, textOptionsIcon, tableIcon, fieldIcon, furiganaIcon, footnoteIcon, bookmarkIcon, xrefIcon, captionIcon, equationIcon, symbolIcon, borderIcon, undoIcon, redoIcon, caret, styleGroupSvg, insertGroupSvg, INSERT_ICONS, clearFormatIcon,
 } from "./icons";
 import type { Adapter, Capabilities, CommentThread, EditorOptions, NewStyle, RichDoc } from "../../types";
 
@@ -155,23 +155,6 @@ export function setupToolbar(deps: ToolbarDeps) {
     return b;
   };
 
-  // A select whose first option is a non-selectable title; firing fn(value) on change.
-  const pickerSelect = (title: string, opts: [string, string][], fn: (v: string) => void): HTMLSelectElement => {
-    const s = document.createElement("select");
-    s.title = title;
-    s.setAttribute("aria-label", title);
-    const head = new Option(title, "");
-    head.disabled = true;
-    head.selected = true;
-    s.add(head);
-    for (const [v, label] of opts) s.add(new Option(label, v));
-    s.addEventListener("mousedown", () => getActiveEl().focus());
-    s.addEventListener("change", () => {
-      if (s.value) fn(s.value); // keep the chosen value shown (do not reset to the placeholder)
-    });
-    return s;
-  };
-
   // Text colour: a native colour input that applies w:color via foreColor (CSS mode).
   const colorInput = document.createElement("input");
   colorInput.type = "color";
@@ -229,9 +212,35 @@ export function setupToolbar(deps: ToolbarDeps) {
   });
   const fontSel = fontPicker.select;
 
-  const sizeSel = pickerSelect(t("size"), SIZES.map((s) => [s, s] as [string, string]), (v) => {
+  // Font size: an editable combobox, so 10.5 or 13 can be typed as well as picked.
+  const sizeSel = document.createElement("input");
+  sizeSel.type = "text";
+  sizeSel.inputMode = "decimal";
+  sizeSel.className = "docxedit-tb-size";
+  sizeSel.title = t("size");
+  sizeSel.setAttribute("aria-label", t("size"));
+  sizeSel.setAttribute("role", "combobox");
+  sizeSel.placeholder = t("size");
+  const sizeList = document.createElement("datalist");
+  sizeList.id = `rdoc-sizes-${Math.random().toString(36).slice(2, 8)}`;
+  for (const v of SIZES) sizeList.appendChild(new Option(v, v));
+  sizeSel.setAttribute("list", sizeList.id);
+  const applySize = (): void => {
+    const v = parseFloat(sizeSel.value.replace(",", "."));
+    if (!(v >= 1 && v <= 1638)) return;
+    const pt = String(Math.round(v * 2) / 2); // Word sizes go by half points
+    sizeSel.value = pt;
+    restoreSel();
     beginFormatChange();
-    styleSel("fontSize", `${v}pt`);
+    styleSel("fontSize", `${pt}pt`);
+  };
+  sizeSel.addEventListener("mousedown", captureSel);
+  sizeSel.addEventListener("focus", captureSel);
+  sizeSel.addEventListener("change", applySize);
+  sizeSel.addEventListener("input", (e) => { if (!(e as InputEvent).inputType || (e as InputEvent).inputType === "insertReplacementText") applySize(); }); // picked from the list
+  sizeSel.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") { e.preventDefault(); applySize(); }
+    else if (e.key === "Escape") { e.preventDefault(); restoreSel(); getActiveEl().focus(); }
   });
 
   // A new (empty) document gets a default font + size, shown in the pickers and applied so
@@ -435,6 +444,208 @@ export function setupToolbar(deps: ToolbarDeps) {
   };
   const smallCapsBtn = btn("Aᴀ", t("smallCaps"), () => toggleCaps("fontVariant", "small-caps", "normal"), "docxedit-tb-caps");
   const allCapsBtn = btn("AA", t("allCaps"), () => toggleCaps("textTransform", "uppercase", "none"), "docxedit-tb-caps");
+  // Wrap the selection in one span and let `fn` style it; returns the span (null when collapsed).
+  const wrapSel = (fn: (span: HTMLElement) => void): HTMLElement | null => {
+    const sel = window.getSelection();
+    if (!sel || !sel.rangeCount || sel.getRangeAt(0).collapsed) return null;
+    const range = sel.getRangeAt(0);
+    const span = document.createElement("span");
+    fn(span);
+    try {
+      span.appendChild(range.extractContents());
+      range.insertNode(span);
+    } catch {
+      return null;
+    }
+    const r2 = document.createRange();
+    r2.selectNodeContents(span);
+    sel.removeAllRanges();
+    sel.addRange(r2);
+    return span;
+  };
+  // Change case on the selected text itself: lower, upper, title, sentence or toggle.
+  const changeCase = (mode: "lower" | "upper" | "title" | "sentence" | "toggle" | "cycle"): void => {
+    getActiveEl().focus();
+    const sel = window.getSelection();
+    if (!sel || !sel.rangeCount || sel.getRangeAt(0).collapsed) return;
+    const range = sel.getRangeAt(0);
+    if (mode === "cycle") {
+      // Shift+F3: lowercase, then UPPERCASE, then Capitalize Each Word.
+      const txt = range.toString();
+      mode = txt === txt.toLowerCase() ? "upper" : txt === txt.toUpperCase() ? "title" : "lower";
+    }
+    const nodes: Text[] = [];
+    const walker = document.createTreeWalker(range.commonAncestorContainer, NodeFilter.SHOW_TEXT);
+    for (let n = walker.currentNode.nodeType === 3 ? walker.currentNode : walker.nextNode(); n; n = walker.nextNode()) if (range.intersectsNode(n)) nodes.push(n as Text);
+    let atStart = true; // sentence case: the next letter starts a sentence
+    let prevLetter = false; // title case: inside a word
+    const conv = (str: string): string => Array.from(str).map((ch) => {
+      const letter = ch.toLowerCase() !== ch.toUpperCase();
+      let out = ch;
+      if (mode === "lower") out = ch.toLowerCase();
+      else if (mode === "upper") out = ch.toUpperCase();
+      else if (mode === "toggle") out = ch === ch.toUpperCase() ? ch.toLowerCase() : ch.toUpperCase();
+      else if (mode === "title") out = letter && !prevLetter ? ch.toUpperCase() : ch.toLowerCase();
+      else if (mode === "sentence") out = letter && atStart ? ch.toUpperCase() : ch.toLowerCase();
+      if (letter) atStart = false;
+      else if (/[.!?]/.test(ch)) atStart = true;
+      prevLetter = letter || ch === "'" || ch === "\u2019";
+      return out;
+    }).join("");
+    const startNode = range.startContainer, startOff = range.startOffset, endNode = range.endContainer, endOff = range.endOffset;
+    for (const n of nodes) {
+      const a = n === startNode ? startOff : 0, b = n === endNode ? endOff : n.data.length;
+      n.data = n.data.slice(0, a) + conv(n.data.slice(a, b)) + n.data.slice(b);
+    }
+    const r = document.createRange();
+    r.setStart(startNode, startOff);
+    r.setEnd(endNode, endOff);
+    sel.removeAllRanges();
+    sel.addRange(r);
+    mark();
+  };
+  // "More text options": underline style, double strikethrough, hidden, character spacing, change case.
+  const textPop = (() => {
+    const pop = document.createElement("div");
+    pop.className = "docxedit-menu docxedit-text-pop";
+    pop.setAttribute("role", "dialog");
+    pop.setAttribute("aria-label", t("moreTextOptions"));
+    pop.hidden = true;
+    const lab = (key: string, el: HTMLElement): HTMLLabelElement => {
+      const l = document.createElement("label");
+      l.className = "docxedit-dialog-num";
+      l.append(document.createTextNode(t(key)), el);
+      return l;
+    };
+    const uSel = document.createElement("select");
+    for (const [v, k] of [["", "unchanged"], ["none", "underlineNone"], ["single", "underlineSingle"], ["double", "underlineDouble"], ["thick", "underlineThick"], ["dotted", "underlineDotted"], ["dashed", "underlineDashed"], ["wavy", "underlineWavy"]]) uSel.add(new Option(t(k), v));
+    const spacing = document.createElement("input");
+    spacing.type = "number";
+    spacing.step = "0.5";
+    spacing.min = "-20";
+    spacing.max = "100";
+    const chk = (key: string): [HTMLLabelElement, HTMLInputElement] => {
+      const l = document.createElement("label");
+      l.className = "docxedit-pagesetup-check";
+      const i = document.createElement("input");
+      i.type = "checkbox";
+      l.append(i, document.createTextNode(t(key)));
+      return [l, i];
+    };
+    const [dsLab, ds] = chk("doubleStrikethrough");
+    const [hidLab, hid] = chk("hiddenText");
+    const row = (...els: HTMLElement[]): HTMLElement => { const r = document.createElement("div"); r.className = "docxedit-dialog-row"; r.append(...els); return r; };
+    const head = document.createElement("div");
+    head.className = "docxedit-list-head";
+    head.textContent = t("changeCase");
+    const caseRow = row();
+    caseRow.setAttribute("role", "group");
+    caseRow.setAttribute("aria-label", t("changeCase"));
+    for (const [mode, k] of [["sentence", "caseSentence"], ["lower", "caseLower"], ["upper", "caseUpper"], ["title", "caseTitle"], ["toggle", "caseToggle"]] as const) {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "docxedit-menu-item";
+      b.textContent = t(k);
+      b.addEventListener("mousedown", (e) => e.preventDefault());
+      b.addEventListener("click", (e) => { e.stopPropagation(); restore(); changeCase(mode); close(); });
+      caseRow.appendChild(b);
+    }
+    const cancel = document.createElement("button");
+    cancel.type = "button";
+    cancel.className = "docxedit-menu-item";
+    cancel.textContent = t("cancel");
+    const ok = document.createElement("button");
+    ok.type = "button";
+    ok.className = "docxedit-menu-item docxedit-dialog-primary";
+    ok.textContent = t("apply");
+    const actions = row(cancel, ok);
+    actions.classList.add("docxedit-dialog-actions");
+    pop.append(row(lab("underlineStyle", uSel), lab("charSpacingPt", spacing)), dsLab, hidLab, head, caseRow, actions);
+    wrap.appendChild(pop);
+    let saved: Range | null = null;
+    let init = { ds: false, hid: false, sp: "" };
+    const restore = (): void => {
+      getActiveEl().focus({ preventScroll: true });
+      if (saved) { const sel = window.getSelection(); sel?.removeAllRanges(); sel?.addRange(saved); }
+    };
+    const close = (): void => {
+      pop.hidden = true;
+      textBtn.setAttribute("aria-expanded", "false");
+    };
+    const intersecting = (sel: string): HTMLElement[] => {
+      const r = window.getSelection()?.getRangeAt(0);
+      return r ? Array.from(getActiveEl().querySelectorAll<HTMLElement>(sel)).filter((el) => r.intersectsNode(el)) : [];
+    };
+    const apply = (): void => {
+      restore();
+      beginFormatChange();
+      const u = uSel.value;
+      if (u === "none") {
+        for (const el of intersecting("[data-rdoc-u]")) { el.removeAttribute("data-rdoc-u"); el.style.removeProperty("text-decoration"); el.style.removeProperty("text-decoration-style"); el.style.removeProperty("text-decoration-thickness"); }
+        if (queryState("underline")) document.execCommand("underline");
+      } else if (u) {
+        wrapSel((sp) => {
+          sp.setAttribute("data-rdoc-u", u);
+          sp.style.textDecoration = "underline";
+          if (u === "thick") sp.style.setProperty("text-decoration-thickness", "2px");
+          else if (u !== "single") sp.style.setProperty("text-decoration-style", u === "dashed" ? "dashed" : u);
+        });
+      }
+      if (ds.checked !== init.ds) {
+        if (ds.checked) wrapSel((sp) => sp.classList.add("docx-dstrike"));
+        else for (const el of intersecting(".docx-dstrike")) el.classList.remove("docx-dstrike");
+      }
+      if (hid.checked !== init.hid) {
+        if (hid.checked) wrapSel((sp) => sp.classList.add("docx-hidden"));
+        else for (const el of intersecting(".docx-hidden")) el.classList.remove("docx-hidden");
+      }
+      if (spacing.value !== init.sp) {
+        const v = parseFloat(spacing.value);
+        wrapSel((sp) => { sp.style.letterSpacing = Number.isFinite(v) && v !== 0 ? `${v}pt` : "0pt"; });
+      }
+      close();
+      mark();
+      syncToolbarState();
+    };
+    ok.addEventListener("click", (e) => { e.stopPropagation(); apply(); });
+    cancel.addEventListener("click", (e) => { e.stopPropagation(); close(); restore(); });
+    pop.addEventListener("click", (e) => e.stopPropagation());
+    pop.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); close(); restore(); }
+      else if (e.key === "Enter" && (e.target as HTMLElement).tagName === "INPUT") { e.preventDefault(); apply(); }
+    });
+    const open = (anchor: HTMLElement): void => {
+      const sel = window.getSelection();
+      saved = sel && sel.rangeCount ? sel.getRangeAt(0).cloneRange() : null;
+      const el = caretEl();
+      if (!saved || !el || !inEditingHost(el)) return;
+      init = {
+        ds: !!el.closest(".docx-dstrike"),
+        hid: !!el.closest(".docx-hidden"),
+        sp: (() => { const v = parseFloat(getComputedStyle(el).letterSpacing); return Number.isFinite(v) && v ? String(Math.round(v * 0.75 * 10) / 10) : ""; })(),
+      };
+      uSel.value = "";
+      ds.checked = init.ds;
+      hid.checked = init.hid;
+      spacing.value = init.sp;
+      pop.hidden = false;
+      textBtn.setAttribute("aria-expanded", "true");
+      const vis = anchor.getBoundingClientRect().width > 0 ? anchor : toolbar;
+      const r = vis.getBoundingClientRect(), wr = wrap.getBoundingClientRect();
+      pop.style.top = `${r.bottom - wr.top + 2}px`;
+      fitX(pop, wrap, r.left - wr.left);
+      uSel.focus();
+    };
+    return { el: pop, open, close };
+  })();
+  const textBtn = iconBtn(textOptionsIcon, t("moreTextOptions"), () => {});
+  textBtn.setAttribute("aria-haspopup", "dialog");
+  textBtn.setAttribute("aria-expanded", "false");
+  textBtn.addEventListener("click", (e) => {
+    e.stopPropagation();
+    if (!textPop.el.hidden) return textPop.close();
+    textPop.open(textBtn);
+  });
   // Clear formatting keeps links. Character only (Ctrl+Space), or all: the paragraphs go back to Normal too.
   const clearCharFormatting = () => {
     beginFormatChange();
@@ -1323,8 +1534,7 @@ export function setupToolbar(deps: ToolbarDeps) {
       const fam = firstFontFamily(cs.fontFamily);
       fontPicker.set(fam && fontPicker.has(fam) ? fam : "");
       const hp = fontSizeToHalfPt(cs.fontSize);
-      const pt = hp ? String(Math.round(hp / 2)) : "";
-      sizeSel.value = SIZES.includes(pt) ? pt : "";
+      if (document.activeElement !== sizeSel) sizeSel.value = hp ? String(hp / 2) : "";
     }
     styles?.syncStyleState(el); // paragraph + character style dropdowns
     const lh = (el.closest(BLOCK_SEL) as HTMLElement | null)?.style.lineHeight ?? "";
@@ -1576,7 +1786,7 @@ export function setupToolbar(deps: ToolbarDeps) {
 
   // Two clusters collapse into a single dropdown button when the toolbar runs out of room:
   // the character-formatting controls ("style"), and the insert controls.
-  const styleSrc: (HTMLElement | null)[] = [boldBtn, italicBtn, underlineBtn, strikeBtn, supBtn, subBtn, smallCapsBtn, allCapsBtn, clearBtn, caps.textColor ? colorInput : null, caps.textColor ? bgWrap : null, caps.fontControls ? fontSel : null, caps.fontControls ? sizeSel : null];
+  const styleSrc: (HTMLElement | null)[] = [boldBtn, italicBtn, underlineBtn, strikeBtn, supBtn, subBtn, smallCapsBtn, allCapsBtn, textBtn, clearBtn, caps.textColor ? colorInput : null, caps.textColor ? bgWrap : null, caps.fontControls ? fontSel : null, caps.fontControls ? sizeSel : null];
   const styleControls = styleSrc.filter((n): n is HTMLElement => n != null);
   // A collapsible cluster: a slot that holds the controls inline or a group button + a popover.
   const makeGroup = (controls: HTMLElement[], svg: string, title: string) => {
@@ -1671,10 +1881,11 @@ export function setupToolbar(deps: ToolbarDeps) {
     if (!listMenu.hidden && !listMenu.contains(e.target as Node) && !listNumBtn.contains(e.target as Node)) closeListMenu();
     if (!borderMenu.hidden && !borderMenu.contains(e.target as Node) && !borderBtn.contains(e.target as Node)) borderMenu.hidden = true;
     if (!paraPop.el.hidden && !paraPop.el.contains(e.target as Node)) paraPop.close();
+    if (!textPop.el.hidden && !textPop.el.contains(e.target as Node) && !textBtn.contains(e.target as Node)) textPop.close();
   };
   document.addEventListener("click", closeOverflow);
   toolbar.append(...toolbarItems, moreBtn);
-  wrap.append(overflow, styleGroup.menu, insert.menu, tablePicker, lineSpacingMenu, fieldsMenu, shapesMenu, listMenu, borderMenu);
+  wrap.append(sizeList, overflow, styleGroup.menu, insert.menu, tablePicker, lineSpacingMenu, fieldsMenu, shapesMenu, listMenu, borderMenu);
 
   const fits = () => toolbar.scrollWidth <= toolbar.clientWidth + 1;
   // The editor's own print button. A host usually has one of its own, and on a phone the second

@@ -72,9 +72,9 @@ function styleFor(doc: Document, auto: Element, created: Map<string, string>, f:
       if (tp) {
         for (const a of MODELED_TP_W) tp.removeAttribute(a);
         // Underline/strike still on: keep the original flavour attributes.
-        if (f.u && tp.getAttribute("style:text-underline-style")) keptU = true;
+        if (f.u && !f.uStyle && tp.getAttribute("style:text-underline-style")) keptU = true;
         else for (const a of UNDERLINE_TP) tp.removeAttribute(a);
-        if (f.strike && tp.getAttribute("style:text-line-through-style")) keptStrike = true;
+        if (f.strike && !f.dstrike && tp.getAttribute("style:text-line-through-style")) keptStrike = true;
         else for (const a of STRIKE_TP) tp.removeAttribute(a);
       }
     }
@@ -101,14 +101,18 @@ function styleFor(doc: Document, auto: Element, created: Map<string, string>, f:
     tp.setAttributeNS(NS.style, "style:font-style-complex", "italic");
   }
   if (f.u && !keptU) {
-    tp.setAttributeNS(NS.style, "style:text-underline-style", "solid");
-    tp.setAttributeNS(NS.style, "style:text-underline-width", "auto");
+    const u = f.uStyle ?? "";
+    tp.setAttributeNS(NS.style, "style:text-underline-style", u === "dotted" ? "dotted" : u === "dashed" ? "dash" : u === "wavy" ? "wave" : "solid");
+    tp.setAttributeNS(NS.style, "style:text-underline-width", u === "thick" ? "bold" : "auto");
     tp.setAttributeNS(NS.style, "style:text-underline-color", "font-color");
+    if (u === "double") tp.setAttributeNS(NS.style, "style:text-underline-type", "double");
   }
-  if (f.strike && !keptStrike) {
+  if ((f.strike || f.dstrike) && !keptStrike) {
     tp.setAttributeNS(NS.style, "style:text-line-through-style", "solid");
-    tp.setAttributeNS(NS.style, "style:text-line-through-type", "single");
+    tp.setAttributeNS(NS.style, "style:text-line-through-type", f.dstrike ? "double" : "single");
   }
+  if (f.hidden) tp.setAttributeNS(NS.text, "text:display", "none");
+  if (f.spacing) tp.setAttributeNS(NS.fo, "fo:letter-spacing", f.spacing);
   if (f.vertAlign) tp.setAttributeNS(NS.style, "style:text-position", f.vertAlign === "super" ? "super 58%" : "sub 58%");
   if (f.caps) tp.setAttributeNS(NS.fo, "fo:text-transform", "uppercase");
   if (f.smallCaps) tp.setAttributeNS(NS.fo, "fo:font-variant", "small-caps");
@@ -1155,6 +1159,10 @@ function htmlInlineToOdf(node: Node, parent: Element, f: Fmt, ctx: OdfCtx, rprSt
       cStyle: el.getAttribute("data-rdoc-cstyle") || f.cStyle,
       caps: el.style.getPropertyValue("text-transform") ? el.style.getPropertyValue("text-transform").includes("uppercase") : f.caps,
       smallCaps: el.style.getPropertyValue("font-variant") ? el.style.getPropertyValue("font-variant").includes("small-caps") : f.smallCaps,
+      dstrike: el.classList.contains("docx-dstrike") || f.dstrike,
+      hidden: el.classList.contains("docx-hidden") || f.hidden,
+      spacing: el.style.letterSpacing && el.style.letterSpacing !== "normal" ? el.style.letterSpacing : f.spacing,
+      uStyle: el.getAttribute("data-rdoc-u") ?? f.uStyle,
     };
     htmlInlineToOdf(el, parent, next, ctx, stash4);
   }

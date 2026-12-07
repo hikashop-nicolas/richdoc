@@ -294,7 +294,15 @@ function capsOf(el: HTMLElement, prop: string, on: string, inherited?: boolean):
   return v ? v.includes(on) : inherited;
 }
 
-const fmtHasProps = (f: Fmt): boolean => !!(f.b || f.i || f.u || f.strike || f.caps !== undefined || f.smallCaps !== undefined || f.vertAlign || f.color || f.highlight || f.shading || f.sizeHalfPt || f.font || f.cStyle);
+const fmtHasProps = (f: Fmt): boolean => !!(f.b || f.i || f.u || f.strike || f.caps !== undefined || f.smallCaps !== undefined || f.vertAlign || f.color || f.highlight || f.shading || f.sizeHalfPt || f.font || f.cStyle || f.dstrike || f.hidden || f.spacingTw);
+// Underline flavours the text options popover sets (data-rdoc-u) -> w:u values.
+const U_VAL: Record<string, string> = { single: "single", double: "double", dotted: "dotted", dashed: "dash", wavy: "wave", thick: "thick" };
+/** CSS letter-spacing -> twips (0 for normal / none). */
+const letterSpacingTw = (v: string): number | undefined => {
+  if (!v) return undefined;
+  const n = parseFloat(v);
+  return Number.isFinite(n) ? Math.round(n * (v.endsWith("px") ? 15 : 20)) : 0;
+};
 
 /** Append the property elements for a Fmt to a w:rPr, in OOXML schema order. */
 function fillRPr(ctx: DocxCtx, rPr: Element, f: Fmt): void {
@@ -378,7 +386,7 @@ function buildRPr(ctx: DocxCtx, f: Fmt, change?: RprChange, stashXml?: string | 
           base.removeChild(c);
         } else if (tag === "w:u") {
           // Underline still on: keep the original element so its flavour/colour survive.
-          if (f.u) keptU = true;
+          if (f.u && !f.uStyle) keptU = true;
           else base.removeChild(c);
         } else if (tag === "w:rFonts" && f.font) {
           // ascii/hAnsi are re-set from the DOM below; keep eastAsia/cs attrs. A Latin theme
@@ -419,7 +427,10 @@ function buildRPr(ctx: DocxCtx, f: Fmt, change?: RprChange, stashXml?: string | 
   if (f.caps !== undefined) (f.caps ? flag("w:caps") : valEl("w:caps", "0"));
   if (f.smallCaps !== undefined) (f.smallCaps ? flag("w:smallCaps") : valEl("w:smallCaps", "0"));
   if (f.strike) flag("w:strike");
+  if (f.dstrike) flag("w:dstrike");
+  if (f.hidden) flag("w:vanish");
   if (f.color) valEl("w:color", f.color);
+  if (f.spacingTw) valEl("w:spacing", String(f.spacingTw));
   if (f.sizeHalfPt) {
     valEl("w:sz", String(f.sizeHalfPt));
     valEl("w:szCs", String(f.sizeHalfPt));
@@ -432,7 +443,7 @@ function buildRPr(ctx: DocxCtx, f: Fmt, change?: RprChange, stashXml?: string | 
     shd.setAttributeNS(W, "w:fill", f.shading);
     insertInOrder(out, shd, RPR_ORDER);
   }
-  if (f.u && !keptU) valEl("w:u", "single");
+  if (f.u && !keptU) valEl("w:u", U_VAL[f.uStyle ?? ""] ?? "single");
   if (f.vertAlign) valEl("w:vertAlign", f.vertAlign === "super" ? "superscript" : "subscript");
   if (change) {
     // A tracked formatting change: record the previous properties in w:rPrChange.
@@ -449,7 +460,7 @@ function buildRPr(ctx: DocxCtx, f: Fmt, change?: RprChange, stashXml?: string | 
 }
 // Modeled rPr children (owned by the DOM state and rebuilt on save); w:u and w:rFonts
 // get attribute-level treatment in buildRPr instead.
-const MODELED_RPR_W = new Set(["w:rStyle", "w:b", "w:i", "w:caps", "w:smallCaps", "w:strike", "w:vertAlign", "w:color", "w:sz", "w:szCs", "w:highlight", "w:shd", "w:rPrChange"]);
+const MODELED_RPR_W = new Set(["w:rStyle", "w:b", "w:i", "w:caps", "w:smallCaps", "w:strike", "w:dstrike", "w:vanish", "w:spacing", "w:vertAlign", "w:color", "w:sz", "w:szCs", "w:highlight", "w:shd", "w:rPrChange"]);
 
 function makeRun(ctx: DocxCtx, text: string, f: Fmt, del = false, change?: RprChange, rprStash?: string | null): Element {
   const r = ctx.doc.createElementNS(W, "w:r");
@@ -1114,6 +1125,10 @@ function appendInline(ctx: DocxCtx, node: Node, parent: Element, f: Fmt, del = f
       sizeHalfPt: fontSizeToHalfPt(el.style.fontSize) ?? f.sizeHalfPt,
       font: firstFontFamily(el.style.fontFamily) ?? f.font,
       cStyle: el.getAttribute("data-rdoc-cstyle") || f.cStyle,
+      dstrike: el.classList.contains("docx-dstrike") || (f.dstrike && el.getAttribute("data-rdoc-dstrike") !== "0"),
+      hidden: el.classList.contains("docx-hidden") || f.hidden,
+      spacingTw: letterSpacingTw(el.style.letterSpacing) ?? f.spacingTw,
+      uStyle: el.getAttribute("data-rdoc-u") ?? f.uStyle,
     };
     appendInline(ctx, el, parent, next, del, change, stash4);
   }

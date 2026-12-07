@@ -849,8 +849,11 @@
 .docxedit-dialog-num input, .docxedit-dialog-num select { width: 84px; padding: 5px 7px; border: 1px solid var(--rdoc-btn-border, #4a4f57); border-radius: 6px; background: var(--rdoc-chrome2, #1f2329); color: var(--rdoc-canvas, #e6e8ec); font: 13px system-ui, sans-serif; }
 .docxedit-dialog-num select { width: 132px; }
 /* Paragraph popover (from the line-spacing menu). */
-.docxedit-menu.docxedit-para-pop { width: min(300px, calc(100vw - 24px)); max-height: min(80vh, 600px); overflow-y: auto; padding: 8px 10px; gap: 6px; color: var(--rdoc-canvas, #e6e8ec); font: 13px system-ui, sans-serif; }
-.docxedit-para-pop .docxedit-dialog-num input, .docxedit-para-pop .docxedit-dialog-num select { width: 112px; }
+.docxedit-menu.docxedit-para-pop, .docxedit-menu.docxedit-text-pop { width: min(300px, calc(100vw - 24px)); max-height: min(80vh, 600px); overflow-y: auto; padding: 8px 10px; gap: 6px; color: var(--rdoc-canvas, #e6e8ec); font: 13px system-ui, sans-serif; }
+.docxedit-para-pop .docxedit-dialog-num input, .docxedit-para-pop .docxedit-dialog-num select, .docxedit-text-pop .docxedit-dialog-num input, .docxedit-text-pop .docxedit-dialog-num select { width: 112px; }
 .docxedit-para-pop .docxedit-pagesetup-check[hidden], .docxedit-para-pop .docxedit-dialog-num[hidden] { display: none; }
 .docxedit-doc [data-rdoc-pbb="1"] { position: relative; break-before: page; }
 .docxedit-doc [data-rdoc-pbb="1"]::before { content: ""; position: absolute; left: 0; right: 0; top: -5px; border-top: 1px dashed #9aa3ad; pointer-events: none; }
+.docxedit-toolbar input.docxedit-tb-size { font: inherit; width: 52px; height: 28px; box-sizing: border-box; padding: 3px 6px; background: var(--rdoc-btn, #3a3f47); color: var(--rdoc-text, #e6e6e6); border: 1px solid var(--rdoc-btn-border, #4a4f57); border-radius: 5px; }
+.docxedit-toolbar input.docxedit-tb-size:focus-visible { outline: 2px solid #fff; outline-offset: 1px; }
+.docxedit-text-pop .docxedit-dialog-row[role="group"] { gap: 2px; }

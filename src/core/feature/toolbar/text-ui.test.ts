@@ -1,4 +1,6 @@
-import { beforeAll, describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it, vi } from "vitest";
+
+vi.setConfig({ testTimeout: 30000 }); // mounts are slow when the suite runs in parallel
 import { strToU8, zipSync } from "fflate";
 import { createDocxEditor } from "../../../adapters/docx/index";
 import { createOdtEditor } from "../../../adapters/odt/index";
@@ -200,6 +202,62 @@ describe("paragraph popover", () => {
     expect(field("By (cm)").value).toBe("1.27");
     expect(field("Line spacing").value).toBe("multiple");
     expect(field("At").value).toBe("1.3");
+    m.done();
+  });
+});
+
+describe("text options", () => {
+  it("changes case on the selection", () => {
+    const m = mount();
+    m.select("two three");
+    m.btn("More text options").click();
+    const pop = m.host.querySelector<HTMLElement>(".docxedit-text-pop")!;
+    expect(pop.hidden).toBe(false);
+    Array.from(pop.querySelectorAll("button")).find((b) => b.textContent === "Capitalize Each Word")!.click();
+    expect(m.doc.querySelector("p")!.textContent).toBe("one Two Three");
+    m.done();
+  });
+
+  it("saves underline style, double strike, hidden and spacing (docx and odt)", async () => {
+    const { unzipSync, strFromU8 } = await import("fflate");
+    for (const odt of [false, true]) {
+      const m = mount(PARA, odt);
+      m.select("two");
+      m.btn("More text options").click();
+      const pop = m.host.querySelector<HTMLElement>(".docxedit-text-pop")!;
+      const field = (label: string) => Array.from(pop.querySelectorAll("label")).find((l) => l.textContent!.startsWith(label))!.querySelector<HTMLInputElement & HTMLSelectElement>("input, select")!;
+      field("Underline").value = "double";
+      field("Spacing (pt)").value = "2";
+      field("Double strikethrough").checked = true;
+      Array.from(pop.querySelectorAll("button")).find((b) => b.textContent === "Apply")!.click();
+      m.select("three");
+      m.btn("More text options").click();
+      field("Hidden").checked = true;
+      Array.from(pop.querySelectorAll("button")).find((b) => b.textContent === "Apply")!.click();
+      const files = unzipSync(await m.ed.getBytes());
+      if (!odt) {
+        const xml = strFromU8(files["word/document.xml"]!);
+        expect(xml).toMatch(/<w:dstrike\/>[\s\S]*<w:spacing w:val="40"\/>[\s\S]*<w:u w:val="double"\/>[\s\S]*two/);
+        expect(xml).toMatch(/<w:vanish\/>[\s\S]*three/);
+      } else {
+        const xml = strFromU8(files["content.xml"]!);
+        expect(xml).toMatch(/style:text-underline-type="double"/);
+        expect(xml).toMatch(/style:text-line-through-type="double"/);
+        expect(xml).toMatch(/fo:letter-spacing="2pt"/);
+        expect(xml).toMatch(/text:display="none"/);
+      }
+      m.done();
+    }
+  });
+
+  it("takes a typed font size such as 10.5", () => {
+    const m = mount();
+    m.select("two");
+    const size = m.host.querySelector<HTMLInputElement>('input[aria-label="Size"]')!;
+    size.dispatchEvent(new Event("focus"));
+    size.value = "10.5";
+    size.dispatchEvent(new Event("change"));
+    expect(m.doc.querySelector<HTMLElement>("span[style*='font-size']")!.style.fontSize).toBe("10.5pt");
     m.done();
   });
 });
