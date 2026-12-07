@@ -1540,8 +1540,10 @@ function htmlBlockToOdf(node: Node, ctx: OdfCtx): Element | null {
   const stash = el.getAttribute("data-odt-xml");
   if (stash) return el.hasAttribute("data-shape-edit") ? editedShapeNode(el, stash, ctx) : importPassthrough(ctx.doc, stash);
   if (tag === "ul" || tag === "ol") return htmlListToOdf(el, ctx);
-  const applyAlign = (block: Element): void => {
-    const base = el.getAttribute("data-rdoc-style") || undefined; // a named paragraph style
+  const applyAlign = (block: Element, hlevel?: number): void => {
+    // A named paragraph style; a heading keeps its own style while its level is unchanged.
+    const hstyle = hlevel && Number(el.getAttribute("data-odt-hlevel")) === hlevel ? el.getAttribute("data-odt-hstyle") : null;
+    const base = el.getAttribute("data-rdoc-style") || hstyle || undefined;
     const name = paraStyleFor(ctx.doc, ctx.auto, ctx.created, {
       align: el.style.textAlign || undefined,
       indentPx: parseFloat(el.style.marginLeft) || undefined,
@@ -1564,8 +1566,11 @@ function htmlBlockToOdf(node: Node, ctx: OdfCtx): Element | null {
   const m = /^h([1-6])$/.exec(tag);
   if (m) {
     const h = ctx.doc.createElementNS(NS.text, "text:h");
-    h.setAttributeNS(NS.text, "text:outline-level", String(Math.min(3, Number(m[1]))));
-    applyAlign(h);
+    // h6 stands for levels 6-10 (data-rdoc-level), the levels ODF allows.
+    const deep = m[1] === "6" ? Number(el.getAttribute("data-rdoc-level")) : 0;
+    const level = deep >= 6 && deep <= 10 ? deep : Number(m[1]);
+    h.setAttributeNS(NS.text, "text:outline-level", String(level));
+    applyAlign(h, level);
     dropPlaceholderBr(el);
     htmlInlineToOdf(el, h, FMT0, ctx);
     return h;

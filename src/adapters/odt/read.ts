@@ -104,6 +104,7 @@ interface RCtx {
   shapes: ShapeCtx; // graphic styles and markers for drawing shapes
   controls?: Map<string, Element>; // form controls (office:forms) by id, for draw:control
   dataStyles?: Map<string, string>; // date/time data style name -> Word date pattern
+  autoParas?: Set<string>; // automatic paragraph style names (not usable as a parent)
 }
 
 /** Date and time data styles as Word patterns (dd/MM/yyyy, HH:mm), by style name. */
@@ -799,6 +800,14 @@ function readOdtStyles(stylesXml: Uint8Array | undefined, faces: FontFaces = new
 
 /** Map an automatic style-name -> its parent style-name (from content.xml), for the given
     family, so a block/run that uses an automatic style derived from a named one still shows it. */
+/** Names of the automatic styles of a family (office:automatic-styles). */
+function collectAutoNames(doc: Document, family: string): Set<string> {
+  const out = new Set<string>();
+  for (const auto of Array.from(doc.getElementsByTagName("office:automatic-styles")))
+    for (const s of Array.from(auto.children)) if (s.getAttribute("style:family") === family) out.add(s.getAttribute("style:name") ?? "");
+  return out;
+}
+
 function collectAutoParents(doc: Document, family: string): Map<string, string> {
   const map = new Map<string, string>();
   for (const s of Array.from(doc.getElementsByTagName("style:style"))) {
@@ -1176,6 +1185,20 @@ function withHoist(ctx: RCtx, f: () => string): [string, string] {
   return [html, boxes];
 }
 
+/** A text:h at its real outline level: h1-h6, levels 7-10 as h6 with data-rdoc-level. Its own
+    style (and level) ride along so a save keeps a custom heading style. */
+function headingHtml(el: Element, ctx: RCtx, attrs: string): string {
+  const lvl = Math.min(10, Math.max(1, parseInt(el.getAttribute("text:outline-level") ?? "1", 10) || 1));
+  const tag = `h${Math.min(6, lvl)}`;
+  const sn = el.getAttribute("text:style-name") ?? "";
+  // An automatic style stands for its parent; one without a parent names no style.
+  const named = ctx.autoParent.get(sn) ?? (ctx.autoParas?.has(sn) ? "" : sn);
+  let extra = lvl > 6 ? ` data-rdoc-level="${lvl}"` : "";
+  if (named) extra += ` data-odt-hstyle="${escapeAttr(named)}" data-odt-hlevel="${lvl}"`;
+  const [inner, boxes] = withHoist(ctx, () => inlineToHtml(el, ctx));
+  return `${boxes}<${tag}${attrs}${extra}>${inner || "<br>"}</${tag}>`;
+}
+
 function blockToHtml(el: Element, ctx: RCtx): string {
   const alignAttr = (): string => {
     const pf = ctx.paras.get(el.getAttribute("text:style-name") ?? "");
@@ -1229,9 +1252,7 @@ function blockToHtml(el: Element, ctx: RCtx): string {
   switch (el.tagName) {
     case "text:h": {
       ctx.script.script = leadingScript(el.textContent ?? "");
-      const lvl = Math.min(3, Math.max(1, parseInt(el.getAttribute("text:outline-level") ?? "1", 10) || 1));
-      const [inner, boxes] = withHoist(ctx, () => inlineToHtml(el, ctx));
-      return `${before}${boxes}<h${lvl}${alignAttr()}${breakAttr}${tabAttr}${pprAttr}>${inner || "<br>"}</h${lvl}>${after}`;
+      return `${before}${headingHtml(el, ctx, alignAttr() + breakAttr + tabAttr + pprAttr)}${after}`;
     }
     case "text:list":
       return listToHtml(el, ctx);
@@ -1264,7 +1285,7 @@ function collectMasterBands(files: Record<string, Uint8Array>): Map<string, { he
   if (!raw) return out;
   const doc = new DOMParser().parseFromString(strFromU8(raw), "application/xml");
   const faces = collectFontFaces(doc);
-  const ctx: RCtx = { files, styles: collectTextStyles(doc, faces), paras: collectParaStyles(doc), cellStyles: collectCellStyles(doc), tableMargins: collectTableMargins(doc), listStyles: collectListStyles(doc), listSpecs: collectListSpecs(doc), namedStyles: new Set(), autoParent: new Map(), namedCharStyles: new Set(), textAutoParent: new Map(), threads: [], rangedNames: new Set(), openComment: new Set(), changes: new Map(), openIns: new Set(), graphicStyles: collectGraphicStyles(doc, lenToPx), paraBreaks: collectParaBreaks(doc), listStarts: collectListStarts(doc), listRun: { last: 0 }, tabStops: collectTabStops(doc, lenToPx), textStash: collectStyleStashes(doc, "text"), paraStash: collectStyleStashes(doc, "paragraph"), masterGeoms: collectMasterGeoms(files["styles.xml"], lenToPx), paraText: collectParaTextCss(doc, faces), eaSplit: hasAsianProps(raw), script: { script: "l" }, shapes: collectShapeStyles([doc], lenToPx), dataStyles: collectDataStyles([doc]) };
+  const ctx: RCtx = { files, styles: collectTextStyles(doc, faces), paras: collectParaStyles(doc), cellStyles: collectCellStyles(doc), tableMargins: collectTableMargins(doc), listStyles: collectListStyles(doc), listSpecs: collectListSpecs(doc), namedStyles: new Set(), autoParent: new Map(), namedCharStyles: new Set(), textAutoParent: new Map(), threads: [], rangedNames: new Set(), openComment: new Set(), changes: new Map(), openIns: new Set(), graphicStyles: collectGraphicStyles(doc, lenToPx), paraBreaks: collectParaBreaks(doc), listStarts: collectListStarts(doc), listRun: { last: 0 }, tabStops: collectTabStops(doc, lenToPx), textStash: collectStyleStashes(doc, "text"), paraStash: collectStyleStashes(doc, "paragraph"), masterGeoms: collectMasterGeoms(files["styles.xml"], lenToPx), paraText: collectParaTextCss(doc, faces), eaSplit: hasAsianProps(raw), script: { script: "l" }, shapes: collectShapeStyles([doc], lenToPx), dataStyles: collectDataStyles([doc]), autoParas: collectAutoNames(doc, "paragraph") };
   const render = (master: Element, tag: string): string => {
     const el = master.getElementsByTagName(tag)[0];
     if (!el) return "";
@@ -1373,7 +1394,7 @@ export function odtToParts(bytes: Uint8Array, preunzipped?: Record<string, Uint8
     for (const [k, v] of collectListStarts(sdoc)) if (!listStarts.has(k)) listStarts.set(k, v);
     for (const [k, v] of collectTabStops(sdoc, lenToPx)) if (!tabStops.has(k)) tabStops.set(k, v);
   }
-  const ctx: RCtx = { files, styles: collectTextStyles(doc, fontFaces), paras: collectParaStyles(doc), cellStyles: collectCellStyles(doc), tableMargins: collectTableMargins(doc), listStyles: collectListStyles(doc), listSpecs: collectListSpecs(doc), namedStyles: ps.namedPara, autoParent: collectAutoParents(doc, "paragraph"), namedCharStyles: ps.namedChar, textAutoParent: collectAutoParents(doc, "text"), threads: [], rangedNames, openComment: new Set(), changes: readChanges(body), openIns: new Set(), graphicStyles, paraBreaks, listStarts, listRun: { last: 0 }, tabStops, textStash: collectStyleStashes(doc, "text"), paraStash: collectStyleStashes(doc, "paragraph"), masterGeoms: collectMasterGeoms(files["styles.xml"], lenToPx), masterBands, notes: [], paraText: collectParaTextCss(doc, fontFaces), eaSplit: hasAsianProps(files["styles.xml"], content), script: { script: "l" }, shapes: collectShapeStyles([doc, stylesDoc], lenToPx), dataStyles: collectDataStyles([doc, stylesDoc]) };
+  const ctx: RCtx = { files, styles: collectTextStyles(doc, fontFaces), paras: collectParaStyles(doc), cellStyles: collectCellStyles(doc), tableMargins: collectTableMargins(doc), listStyles: collectListStyles(doc), listSpecs: collectListSpecs(doc), namedStyles: ps.namedPara, autoParent: collectAutoParents(doc, "paragraph"), namedCharStyles: ps.namedChar, textAutoParent: collectAutoParents(doc, "text"), threads: [], rangedNames, openComment: new Set(), changes: readChanges(body), openIns: new Set(), graphicStyles, paraBreaks, listStarts, listRun: { last: 0 }, tabStops, textStash: collectStyleStashes(doc, "text"), paraStash: collectStyleStashes(doc, "paragraph"), masterGeoms: collectMasterGeoms(files["styles.xml"], lenToPx), masterBands, notes: [], paraText: collectParaTextCss(doc, fontFaces), eaSplit: hasAsianProps(files["styles.xml"], content), script: { script: "l" }, shapes: collectShapeStyles([doc, stylesDoc], lenToPx), dataStyles: collectDataStyles([doc, stylesDoc]), autoParas: collectAutoNames(doc, "paragraph") };
   ctx.controls = formControls(body);
   let html = "";
   for (const block of Array.from(body.children)) {
