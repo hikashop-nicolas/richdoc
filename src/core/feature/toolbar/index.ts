@@ -358,8 +358,8 @@ export function setupToolbar(deps: ToolbarDeps) {
 
   // Track changes (suggestion mode) lives in its own feature module; it builds its own
   // toolbar buttons and exposes beginFormatChange for the bold/italic/underline buttons.
-  const { beginFormatChange, suggestBtn, acceptAllBtn, rejectAllBtn, updateChangeButtons } = setupTrackChanges({
-    doc, wrap, regions, options, mark, positionCards, getActiveEl, iconBtn, btn,
+  const { beginFormatChange, suggestBtn, reviewBtn, updateChangeButtons } = setupTrackChanges({
+    doc, wrap, regions, options, mark, positionCards, getActiveEl, iconBtn, btn, caps, setActiveComment,
   });
 
   // Toolbar: shared controls always shown; image/comment/page-break/track-changes are
@@ -1408,8 +1408,7 @@ export function setupToolbar(deps: ToolbarDeps) {
     insert.btn,
     caps.trackChanges ? sep() : null,
     caps.trackChanges ? suggestBtn : null,
-    caps.trackChanges ? acceptAllBtn : null,
-    caps.trackChanges ? rejectAllBtn : null,
+    reviewBtn,
   ];
   // Overflow menu: anything that still does not fit after the groups collapse moves into a "…"
   // popover so nothing is lost on very narrow widths.
