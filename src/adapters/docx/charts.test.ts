@@ -95,4 +95,15 @@ describe("docx charts", () => {
     const re = asDom(docxToParts(htmlToDocx(host.innerHTML, d)).body).querySelector<HTMLElement>(".docx-chart")!;
     expect(createDocxAdapter(d).charts!.read(re)).toMatchObject({ fixed: false, type: "pie" });
   });
+  it("a 2016 chart (ChartEx) shows Word's fallback picture", () => {
+    const f = unzipSync(docx(false));
+    const pic = '<w:drawing><wp:inline><wp:extent cx="5486400" cy="3200400"/><wp:docPr id="2" name="Chart 2"/><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:blipFill><a:blip r:embed="rId9"/></pic:blipFill></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing>';
+    const cx = '<w:drawing><wp:inline><wp:extent cx="5486400" cy="3200400"/><wp:docPr id="2" name="Chart 2"/><a:graphic><a:graphicData uri="http://schemas.microsoft.com/office/drawing/2014/chartex"><cx:chart xmlns:cx="http://schemas.microsoft.com/office/drawing/2014/chartex" r:id="rId8"/></a:graphicData></a:graphic></wp:inline></w:drawing>';
+    const run = `<w:r><mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"><mc:Choice Requires="cx1">${cx}</mc:Choice><mc:Fallback>${pic}</mc:Fallback></mc:AlternateContent></w:r>`;
+    f["word/document.xml"] = strToU8(strFromU8(f["word/document.xml"]!).replace("<w:r><w:t>text</w:t></w:r>", run));
+    f["word/_rels/document.xml.rels"] = strToU8('<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId9" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/image1.png"/></Relationships>');
+    f["word/media/image1.png"] = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3]);
+    const img = asDom(docxToParts(zipSync(f)).body).querySelector("img");
+    expect(img?.getAttribute("src")).toMatch(/^data:image\/png;base64,/);
+  });
 });

@@ -13,6 +13,7 @@
  * OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE. */
 // Editable charts: the model, written as a chart part with literal data (c:strLit / c:numLit, no
 // embedded workbook), and read back only when re-writing it gives the same markup.
+import { t } from "../../core/i18n";
 import { ownText, parseChartXml, parseF64, parseUint, rustFloat } from "./chart";
 
 /** Most series in a chart. */
@@ -71,11 +72,12 @@ export const isRound = (t: ChartType): boolean => t === "pie" || t === "doughnut
 
 /** A new chart of type `type` with sample data: four quarters, three series (one for pie, x values for scatter), legend at the bottom. */
 export function sampleChart(type: ChartType): ChartSpec {
+  const sn = (n: number) => t("chartSeriesN", { n });
   const [categories, series]: [string[], [string, number[]][]] = isRound(type)
-    ? [["North", "East", "South", "West"], [["Share", [38, 24, 21, 17]]]]
+    ? [["North", "East", "South", "West"], [[t("chartSampleShare"), [38, 24, 21, 17]]]]
     : type === "scatter"
-      ? [["1", "2", "3", "4"], [["Series 1", [2.1, 3.4, 3.0, 4.6]], ["Series 2", [1.2, 1.9, 2.8, 3.1]]]]
-      : [["Q1", "Q2", "Q3", "Q4"], [["Series 1", [3.2, 4.1, 3.6, 5.0]], ["Series 2", [2.0, 2.7, 3.9, 3.3]], ["Series 3", [1.5, 2.2, 2.4, 3.8]]]];
+      ? [["1", "2", "3", "4"], [[sn(1), [2.1, 3.4, 3.0, 4.6]], [sn(2), [1.2, 1.9, 2.8, 3.1]]]]
+      : [["Q1", "Q2", "Q3", "Q4"], [[sn(1), [3.2, 4.1, 3.6, 5.0]], [sn(2), [2.0, 2.7, 3.9, 3.3]], [sn(3), [1.5, 2.2, 2.4, 3.8]]]];
   return { type, categories, series: series.map(([name, v]) => ({ name, values: v.slice() })), legend: "bottom", dataLabels: false };
 }
 
