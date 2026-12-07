@@ -4,7 +4,7 @@ import { createDocxAdapter, createDocxEditor } from "../../adapters/docx/index";
 import { createOdtAdapter, createOdtEditor } from "../../adapters/odt/index";
 import { createDocAdapter, createDocEditor, htmlToDoc } from "../../adapters/doc/index";
 import type { RichDoc } from "../types";
-import { formatDateTime, datePatternOf, numFmtOf } from "../fieldfmt";
+import { applyCase, fileNameValue, formatDateTime, datePatternOf, numFmtOf } from "../fieldfmt";
 import { withFormat } from "./field-bar";
 
 beforeAll(() => {
@@ -72,6 +72,48 @@ describe("field format helpers", () => {
     expect(numFmtOf("\\* roman")).toBe("lowerRoman");
     expect(withFormat('\\@ "dd/MM/yyyy" \\* MERGEFORMAT', '\\@ "yyyy-MM-dd"')).toBe('\\@ "yyyy-MM-dd" \\* MERGEFORMAT');
     expect(withFormat("\\* ROMAN", "")).toBe("");
+  });
+  it("applies case and path switches to a text result", () => {
+    expect(applyCase("ann smith", "\\* Upper")).toBe("ANN SMITH");
+    expect(applyCase("ann smith", "\\* Caps \\* MERGEFORMAT")).toBe("Ann Smith");
+    expect(applyCase("ann smith", "\\* FirstCap")).toBe("Ann smith");
+    expect(applyCase("Ann", "\\* MERGEFORMAT")).toBe("Ann");
+    expect(fileNameValue("report.doc", "", "C:\\docs\\old.doc")).toBe("report.doc");
+    expect(fileNameValue("report.doc", "\\p", "C:\\docs\\old.doc")).toBe("C:\\docs\\report.doc");
+    expect(fileNameValue("/home/a/report.doc", "", "old.doc")).toBe("report.doc");
+  });
+});
+
+describe("info fields of a .doc", () => {
+  const src = htmlToDoc('<p>A <span class="docx-field" data-field="DATE" data-field-fmt="\\@ &quot;dd/MM/yyyy&quot; \\* MERGEFORMAT" contenteditable="false">19/11/2010</span>'
+    + ' B <span class="docx-field" data-field="EDITTIME" data-field-fmt="\\* MERGEFORMAT" contenteditable="false">2</span>'
+    + ' C <span class="docx-field" data-field="FILENAME" data-field-fmt="\\p \\* Upper" contenteditable="false">C:\\DOCS\\OLD.DOC</span></p>');
+  it("keeps each cached result and its switches when nobody updates it", { timeout: 30000 }, async () => {
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    const ed = createDocEditor(host, src, { now: NOW, fileName: "report.doc" });
+    const body = (createDocAdapter(await ed.getBytes()).read() as RichDoc).body;
+    expect(body).toMatch(/data-field="DATE" data-field-fmt="\\@ &quot;dd\/MM\/yyyy&quot; \\\* MERGEFORMAT"[^>]*>19\/11\/2010</);
+    expect(body).toMatch(/data-field="EDITTIME" data-field-fmt="\\\* MERGEFORMAT"[^>]*>2</);
+    expect(body).toMatch(/data-field="FILENAME" data-field-fmt="\\p \\\* Upper"[^>]*>C:\\DOCS\\OLD.DOC</);
+    ed.destroy();
+    host.remove();
+  });
+  it("honours the switches when updated", { timeout: 30000 }, () => {
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    const ed = createDocEditor(host, src, { now: NOW, fileName: "report.doc" });
+    const doc = host.querySelector(".docxedit-doc") as HTMLElement;
+    const bar = host.querySelector<HTMLElement>(".rdoc-docfieldbar")!;
+    const update = (k: string) => {
+      doc.querySelector<HTMLElement>(`.docx-field[data-field="${k}"]`)!.click();
+      Array.from(bar.querySelectorAll<HTMLButtonElement>("button")).find((b) => b.getAttribute("aria-label") === "Update field")!.click();
+      return doc.querySelector<HTMLElement>(`.docx-field[data-field="${k}"]`)!.textContent;
+    };
+    expect(update("DATE")).toBe("05/03/2026");
+    expect(update("FILENAME")).toBe("C:\\DOCS\\REPORT.DOC");
+    ed.destroy();
+    host.remove();
   });
 });
 
