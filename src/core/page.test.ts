@@ -80,3 +80,37 @@ describe("paginate keep-with-next", () => {
     expect(paginate([100, 990, 200], { ...m, keepWithNext: new Set([1]) }).pageOfBlock).toEqual([0, 1, 2]);
   });
 });
+
+describe("paginate block splits", () => {
+  // 100px pages, no gap: a block of 10px lines can break after any line.
+  const lines = (from: number, room: number) => { const at = from + Math.floor(room / 10) * 10; return at > from ? at : null; };
+  it("fills the page with the start of a block that does not fit, then continues", () => {
+    const r = paginate([60, 80], { pageStep: 100, contentHeight: 100, splitAt: (i, from, room) => (i === 1 ? lines(from, room) : null) });
+    expect(r.splits).toEqual([{ block: 1, at: 40, spacer: 0 }]);
+    expect(r.spacerBefore.size).toBe(0);
+    expect(r.pageOfBlock).toEqual([0, 0]);
+    expect(r.cardCount).toBe(2);
+  });
+  it("breaks a block taller than several pages page by page", () => {
+    const r = paginate([250], { pageStep: 120, contentHeight: 100, splitAt: (_i, from, room) => lines(from, room) });
+    expect(r.splits.map((s) => s.at)).toEqual([100, 200]);
+    expect(r.splits.map((s) => s.spacer)).toEqual([20, 20]);
+    expect(r.cardCount).toBe(3);
+  });
+  it("moves the block whole when it cannot break", () => {
+    const r = paginate([60, 80], { pageStep: 100, contentHeight: 100, splitAt: () => null });
+    expect(r.splits).toEqual([]);
+    expect(r.spacerBefore.get(1)).toBe(40);
+  });
+});
+
+describe("paginate page fill", () => {
+  it("reports how far each page is filled and what starts it", () => {
+    const r = paginate([60, 80, 30], { pageStep: 120, contentHeight: 100 });
+    expect(r.usedOfPage).toEqual([60, 80, 30]);
+    expect(r.pageStart[1]).toEqual({ block: 1 });
+    const s = paginate([60, 80], { pageStep: 120, contentHeight: 100, splitAt: (_i, from, room) => from + Math.floor(room / 10) * 10 || null });
+    expect(s.pageStart[1]).toEqual({ split: 0 });
+    expect(s.usedOfPage).toEqual([100, 40]);
+  });
+});

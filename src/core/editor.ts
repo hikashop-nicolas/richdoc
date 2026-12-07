@@ -7,6 +7,7 @@ import { t, getLocale } from "./i18n";
 import { numFmtOf } from "./fieldfmt";
 import { formatPageNumber, firstFontFamily, fontSizeToHalfPt } from "./util";
 import { defaultPageGeometry, paginate } from "./page";
+import { createSplitter, removeInnerSpacers } from "./page-split";
 import type { Adapter, BlockChanges, BlockPosition, DocExtra, EditorOptions, RichEditor, RichDoc, SecGeom, Note, UndoHandler } from "./types";
 import { setupComments } from "./feature/comments";
 import { setupImages } from "./feature/images";
@@ -1348,6 +1349,11 @@ export function createRichEditor(container: HTMLElement, adapter: Adapter, optio
       (p) => `top:${p * pageStep + (geometry.heightPx - contentBottomInset) - (reserve[p] || 0)}px;left:${geometry.margin.left}px;width:${contentWidth}px`);
     page.style.minHeight = `${cardCount * pageStep - PAGE_GAP}px`;
     decorateFields(cardCount, pageStep, false);
+    if (geometry.lineNumbers) {
+      const pageOfBlock = new Map<HTMLElement, number>();
+      wrappers.forEach((w, i) => { for (const c of Array.from(w.children) as HTMLElement[]) pageOfBlock.set(c, i); });
+      drawLineNumbers([...pageOfBlock.keys()], (b) => pageOfBlock.get(b) ?? 0, boxLeftOf());
+    }
     if (caretBlock && caretBlock.isConnected) placeCaret(caretBlock, caretOffset);
   };
 
@@ -1608,14 +1614,25 @@ export function createRichEditor(container: HTMLElement, adapter: Adapter, optio
     });
     page.style.minHeight = "";
     decorateFields(0, 0, false); // refresh field text (page-number fields show no count here)
+    // Line numbers for horizontal sections that enable them, counted page by page (box by box).
+    const numbered = new Map<HTMLElement, number>();
+    boxMeta.forEach((m, i) => { if (m.g.lineNumbers && !m.g.vertical) for (const c of Array.from(m.box.children) as HTMLElement[]) numbered.set(c, i); });
+    if (numbered.size) drawLineNumbers([...numbered.keys()], (b) => numbered.get(b) ?? 0, boxLeftOf());
     if (caretBlock && caretBlock.isConnected) placeCaret(caretBlock, caretOffset);
   };
 
   // Line numbers in the margin, for the single-column horizontal layout. Counts every wrapped line
   // (via line-box rects), shows one every `interval`, optionally restarting each page. Other layouts
   // (sections / vertical / columns) round-trip the setting but do not render the numbers.
-  const drawLineNumbers = (kids: HTMLElement[], pageStep: number): void => {
-    if (!geometry.lineNumbers) return;
+  // Numbers beside each column / section box: left of the block's own box, less its indent.
+  const boxLeftOf = (): ((b: HTMLElement) => number) => {
+    const pr = page.getBoundingClientRect();
+    const z = page.offsetWidth ? pr.width / page.offsetWidth : 1;
+    return (b) => (b.getBoundingClientRect().left - pr.left) / (z || 1) - (parseFloat(getComputedStyle(b).marginLeft) || 0) - 36;
+  };
+  // `pageAt` gives the page a line at y (page px) is on; `leftOf` the x of a block's number, when
+  // numbers follow each column or section box rather than the page's left margin.
+  const drawLineNumbers = (kids: HTMLElement[], pageAt: (block: HTMLElement, y: number) => number, leftOf?: (block: HTMLElement) => number): void => {
     const interval = Math.max(1, Math.round(geometry.lineNumberInterval ?? 1));
     const start = geometry.lineNumberStart ?? 1;
     const perPage = geometry.lineNumberRestart === "newPage";
@@ -1630,22 +1647,25 @@ export function createRichEditor(container: HTMLElement, adapter: Adapter, optio
     let n = start, curPage = -1;
     for (const block of kids) {
       if (block.classList.contains("docxedit-pagespacer") || block.classList.contains("docx-pagebreak")) continue;
+      const left = leftOf ? leftOf(block) : rtl ? geometry.widthPx - geometry.margin.right + 8 : geometry.margin.left - 36;
       range.selectNodeContents(block);
       const tops: number[] = [];
+      // A page break inside the block is a spacer, not a line.
+      const gaps = Array.from(block.querySelectorAll(".docxedit-pagespacer")).map((g) => g.getBoundingClientRect());
       for (const r of Array.from(range.getClientRects())) {
-        if (r.height <= 1) continue;
+        if (r.height <= 1 || gaps.some((g) => Math.abs(g.top - r.top) < 1 && Math.abs(g.height - r.height) < 1)) continue;
         const yU = (r.top - pageRect.top) / z;
         if (!tops.some((y) => Math.abs(y - yU) < 4)) tops.push(yU); // collapse inline fragments to one line
       }
       for (const yU of tops) {
-        const pg = Math.floor(yU / pageStep);
+        const pg = pageAt(block, yU);
         if (perPage && pg !== curPage) { n = start; curPage = pg; }
         if (n % interval === 0) {
           const lab = document.createElement("div");
           lab.className = "docxedit-linenumber";
           lab.textContent = String(n);
           lab.style.top = `${yU}px`;
-          lab.style.left = rtl ? `${geometry.widthPx - geometry.margin.right + 8}px` : `${geometry.margin.left - 36}px`;
+          lab.style.left = `${left}px`;
           layer.appendChild(lab);
         }
         n++;
@@ -1675,6 +1695,7 @@ export function createRichEditor(container: HTMLElement, adapter: Adapter, optio
       w.remove();
     }
     for (const s of Array.from(doc.querySelectorAll(":scope > .docxedit-pagespacer"))) s.remove();
+    removeInnerSpacers(doc);
     pagelayer.replaceChildren();
     hflayer.replaceChildren();
 
@@ -1745,9 +1766,31 @@ export function createRichEditor(container: HTMLElement, adapter: Adapter, optio
     const kidIndexOf = (ref: HTMLElement) => kids.findIndex((k) => k.contains(ref));
     const { fnRow, fnSize } = measureFootnotes(footRefs, false, cw);
     const reserveFor = (pob: number[]): number[] => footnoteReserve(footRefs, fnSize, (ref) => { const ki = kidIndexOf(ref); return ki < 0 ? -1 : pob[ki]!; });
-    let reserve = footRefs.length ? reserveFor(paginate(heights, { pageStep, contentHeight, keepWithNext }, forceBreakBefore).pageOfBlock) : [];
-    const { spacerBefore, cardCount, pageOfBlock } = paginate(heights, { pageStep, contentHeight, keepWithNext, reserveOf: (p) => reserve[p] || 0 }, forceBreakBefore);
+    // Paragraphs and lists break at line / item boundaries instead of moving whole to the next page.
+    const zoomNow = page.offsetWidth ? page.getBoundingClientRect().width / page.offsetWidth : 1;
+    const splitter = createSplitter(kids, zoomNow || 1);
+    const splitAt = splitter.splitAt;
+    let reserve = footRefs.length ? reserveFor(paginate(heights, { pageStep, contentHeight, keepWithNext, splitAt }, forceBreakBefore).pageOfBlock) : [];
+    const { spacerBefore, cardCount, pageOfBlock, splits, usedOfPage, pageStart } = paginate(heights, { pageStep, contentHeight, keepWithNext, splitAt, reserveOf: (p) => reserve[p] || 0 }, forceBreakBefore);
     reserve = footRefs.length ? reserveFor(pageOfBlock) : [];
+    // Page vertical alignment (centre / bottom): each page's content moves down by its share of
+    // the room left, through the spacer that starts the page ("both" stays top in the preview).
+    let shift0 = 0;
+    if (geometry.pageVAlign === "center" || geometry.pageVAlign === "bottom") {
+      const part = geometry.pageVAlign === "center" ? 0.5 : 1;
+      const shift = (p: number) => Math.max(0, (contentHeight - (reserve[p] || 0) - (usedOfPage[p] ?? 0)) * part);
+      shift0 = shift(0);
+      let prev = shift0;
+      for (let p = 1; p < cardCount; p++) {
+        const st = pageStart[p];
+        if (!st) continue; // nothing to move this page by: it keeps the previous page's shift
+        const d = shift(p) - prev;
+        if ("block" in st) spacerBefore.set(st.block, (spacerBefore.get(st.block) ?? 0) + d);
+        else splits[st.split]!.spacer += d;
+        prev += d;
+      }
+    }
+    splitter.apply(splits);
 
     for (const [idx, h] of spacerBefore) {
       const sp = document.createElement("div");
@@ -1776,13 +1819,8 @@ export function createRichEditor(container: HTMLElement, adapter: Adapter, optio
 
     page.style.minHeight = `${cardCount * pageStep - PAGE_GAP}px`;
     decorateFields(cardCount, pageStep, false);
-    drawLineNumbers(kids, pageStep);
-    // Page vertical alignment: on a single page with spare room, push content down (centre /
-    // bottom). Multi-page and "both" (justified) stay top in the preview; all values round-trip.
-    if (cardCount === 1 && (geometry.pageVAlign === "center" || geometry.pageVAlign === "bottom")) {
-      const leftover = contentHeight - heights.reduce((a, b) => a + b, 0);
-      if (leftover > 0) doc.style.paddingTop = `${contentTop + (geometry.pageVAlign === "center" ? leftover / 2 : leftover)}px`;
-    }
+    if (geometry.lineNumbers) drawLineNumbers(kids, (_b, y) => Math.floor(y / pageStep));
+    if (shift0 > 0) doc.style.paddingTop = `${contentTop + shift0}px`;
   };
 
   // Body HTML for saving: the live doc minus pagination artifacts (inert spacers and the

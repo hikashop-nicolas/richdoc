@@ -1159,6 +1159,7 @@ interface PInfo {
   styleId?: string; // a named paragraph style (w:pStyle val) that is not a heading
   pageBreakBefore: boolean;
   keepNext?: boolean; // w:keepNext: paginate with the next paragraph
+  keepLines?: boolean; // w:keepLines: never break the paragraph across pages
   styleNum?: string; // "numId:level" when the numbering comes from the paragraph style
   dropCap?: string; // w:framePr/@w:dropCap: "drop" (in the text) or "margin"
   frame?: { side: "left" | "right" | "center"; widthPx?: number }; // a w:framePr text frame (not a drop cap)
@@ -1222,6 +1223,8 @@ function paragraphInfo(p: Element, numbering: Map<string, boolean>, numLevels?: 
   const stops = parseWTabs(pPr);
   const kn = pPr ? Array.from(pPr.children).find((c) => c.tagName === "w:keepNext") : undefined;
   const keepNext = !!kn && !/^(0|false|off)$/.test(kn.getAttribute("w:val") ?? "");
+  const kl = pPr ? Array.from(pPr.children).find((c) => c.tagName === "w:keepLines") : undefined;
+  const keepLines = !!kl && !/^(0|false|off)$/.test(kl.getAttribute("w:val") ?? "");
   const fp = pPr ? Array.from(pPr.children).find((c) => c.tagName === "w:framePr") : undefined;
   const dc = fp?.getAttribute("w:dropCap");
   const xAlign = fp?.getAttribute("w:xAlign");
@@ -1231,6 +1234,7 @@ function paragraphInfo(p: Element, numbering: Map<string, boolean>, numLevels?: 
     frame,
     dropCap: dc === "drop" || dc === "margin" ? dc : undefined,
     keepNext,
+    keepLines,
     styleNum: styleNum ? `${styleNum.numId}:${styleNum.level}` : undefined,
     heading,
     isList: !!numPr,
@@ -1282,7 +1286,7 @@ function blockStyleAttr(info: PInfo): string {
   const secGeomAttr = info.secGeom ? ` data-rdoc-secbreak="${escapeAttr(info.secGeom)}"` : "";
   const secHKey = info.secHeaderRid ? ` data-rdoc-secheaderkey="${escapeAttr(info.secHeaderRid)}"` : "";
   const secFKey = info.secFooterRid ? ` data-rdoc-secfooterkey="${escapeAttr(info.secFooterRid)}"` : "";
-  const tabAttr = (info.tabStops ? ` data-rdoc-tabstops="${escapeAttr(info.tabStops)}"` : "") + (info.keepNext ? " data-rdoc-keepnext" : "") + (info.dropCap ? ` data-rdoc-dropcap="${info.dropCap}"` : "") + (info.frame ? ` data-rdoc-frame="${info.frame.side}"` : "");
+  const tabAttr = (info.tabStops ? ` data-rdoc-tabstops="${escapeAttr(info.tabStops)}"` : "") + (info.keepNext ? " data-rdoc-keepnext" : "") + (info.keepLines ? " data-rdoc-keeplines" : "") + (info.dropCap ? ` data-rdoc-dropcap="${info.dropCap}"` : "") + (info.frame ? ` data-rdoc-frame="${info.frame.side}"` : "");
   // Unmodeled paragraph properties + the list's original numbering id, for merge-back on save.
   const pprAttr = info.pPrXml ? ` data-docx-ppr="${escapeAttr(info.pPrXml)}"` : "";
   const numAttr = (info.isList && info.numId ? ` data-docx-numid="${escapeAttr(info.numId)}"` : "") + (info.styleNum ? ` data-docx-stylenum="${info.styleNum}"` : "");
