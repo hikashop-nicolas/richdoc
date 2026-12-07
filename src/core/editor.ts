@@ -2265,7 +2265,7 @@ export function createRichEditor(container: HTMLElement, adapter: Adapter, optio
   updateChangeButtons();
 
   // Table editing toolbar (shown while the caret is in a table cell).
-  const tableEdit = caps.tables ? setupTableEdit({ wrap, scroll, mark: markInShape, scheduleReflow }) : null;
+  const tableEdit = caps.tables ? setupTableEdit({ wrap, scroll, mark: markInShape, scheduleReflow, tableProps: !!caps.tableProps }) : null;
 
   return {
     isDirty() {

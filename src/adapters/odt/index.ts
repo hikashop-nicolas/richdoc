@@ -101,6 +101,7 @@ export function createOdtAdapter(bytes: Uint8Array, preunzipped?: Record<string,
       trackChanges: true,
       images: true,
       tables: true,
+      tableProps: true,
       headerFooter: true,
       pageBreak: true, // written as a paragraph split with fo:break-before="page"
       textColor: true,

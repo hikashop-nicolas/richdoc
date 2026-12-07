@@ -472,6 +472,16 @@ function pageBreakRun(ctx: DocxCtx): Element {
 }
 
 /** Re-parse a passthrough fragment (stored in data-docx-xml) into the output document. */
+// w:tblPr children in schema order, for putting a property in its place.
+const TBLPR_ORDER = ["w:tblStyle", "w:tblpPr", "w:tblOverlap", "w:bidiVisual", "w:tblStyleRowBandSize", "w:tblStyleColBandSize", "w:tblW", "w:jc", "w:tblCellSpacing", "w:tblInd", "w:tblBorders", "w:shd", "w:tblLayout", "w:tblCellMar", "w:tblLook", "w:tblCaption", "w:tblDescription", "w:tblPrChange"];
+/** Replace (or add, in schema order) one child of a w:tblPr. */
+function setTblPr(_ctx: DocxCtx, tblPr: Element, el: Element): void {
+  for (const old of Array.from(tblPr.children)) if (old.tagName === el.tagName) tblPr.removeChild(old);
+  const at = TBLPR_ORDER.indexOf(el.tagName);
+  const next = Array.from(tblPr.children).find((c) => TBLPR_ORDER.indexOf(c.tagName) > at);
+  tblPr.insertBefore(el, next ?? null);
+}
+
 function importPassthrough(ctx: DocxCtx, xml: string): Element | null {
   try {
     const frag = new DOMParser().parseFromString(xml, "application/xml");
@@ -1430,6 +1440,21 @@ function buildNewTable(ctx: DocxCtx, tableEl: HTMLElement): Element {
     ind.setAttributeNS(W, "w:w", String(Math.round(indentPx * 15)));
     ind.setAttributeNS(W, "w:type", "dxa");
     tblPr.appendChild(ind);
+  }
+
+  // Width and alignment set in the table properties popover.
+  if (tableEl.hasAttribute("data-rdoc-tprops")) {
+    const css = (tableEl as HTMLElement).style.width;
+    const w = ctx.doc.createElementNS(W, "w:tblW");
+    if (css.endsWith("%")) { w.setAttributeNS(W, "w:w", String(Math.round(parseFloat(css) * 50))); w.setAttributeNS(W, "w:type", "pct"); }
+    else if (parseFloat(css) > 0) { w.setAttributeNS(W, "w:w", String(Math.round(parseFloat(css) * 15))); w.setAttributeNS(W, "w:type", "dxa"); }
+    else { w.setAttributeNS(W, "w:w", "0"); w.setAttributeNS(W, "w:type", "auto"); }
+    setTblPr(ctx, tblPr, w);
+    const al = tableEl.getAttribute("data-rdoc-talign");
+    const jc = ctx.doc.createElementNS(W, "w:jc");
+    jc.setAttributeNS(W, "w:val", al === "center" ? "center" : "right");
+    if (al === "center" || al === "right") setTblPr(ctx, tblPr, jc);
+    else for (const old of Array.from(tblPr.getElementsByTagName("w:jc"))) old.parentNode?.removeChild(old);
   }
 
   // Column widths from a <colgroup> (px) take precedence: it only exists once a column was

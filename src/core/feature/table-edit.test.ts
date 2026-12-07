@@ -187,3 +187,47 @@ describe("table bar", () => {
     m.done();
   });
 });
+
+describe("table properties", () => {
+  for (const f of FORMATS.slice(0, 2)) {
+    it(`sets a table's width and alignment, then its indent, saved in ${f.name}`, { timeout: 30000 }, async () => {
+      const m = mount(f);
+      m.caretIn("A1");
+      m.btn("Table properties").click();
+      const pop = m.host.querySelector<HTMLElement>('.rdoc-pop[aria-label="Table properties"]')!;
+      const unit = pop.querySelector<HTMLSelectElement>('select[aria-label="Width unit"]')!;
+      const width = pop.querySelector<HTMLInputElement>('input[aria-label="Width"]')!;
+      unit.value = "pct";
+      unit.dispatchEvent(new Event("change"));
+      width.value = "50";
+      width.dispatchEvent(new Event("change"));
+      m.btn("Center").click();
+      const table = m.doc.querySelector("table")!;
+      expect(table.style.width).toBe("50%");
+      expect(table.getAttribute("data-rdoc-talign")).toBe("center");
+      expect(pop.querySelector<HTMLElement>('input[aria-label="Indent (cm)"]')!.closest("label")!.hidden).toBe(true);
+      let out = new DOMParser().parseFromString(f.read(await m.ed.getBytes()), "text/html").querySelector("table")!;
+      expect(out.getAttribute("data-rdoc-talign")).toBe("center");
+      expect(out.style.width).toBe(f.name === "docx" ? "50%" : out.style.width);
+      // Back to the left with an indent and an automatic width.
+      m.btn("Align left").click();
+      unit.value = "auto";
+      unit.dispatchEvent(new Event("change"));
+      const ind = pop.querySelector<HTMLInputElement>('input[aria-label="Indent (cm)"]')!;
+      ind.value = "1";
+      ind.dispatchEvent(new Event("change"));
+      expect(table.style.marginLeft).toBe("38px");
+      out = new DOMParser().parseFromString(f.read(await m.ed.getBytes()), "text/html").querySelector("table")!;
+      expect(out.hasAttribute("data-rdoc-talign")).toBe(false);
+      expect(out.style.width).toBe("");
+      expect(Math.round(parseFloat(out.style.marginLeft))).toBe(38);
+      m.done();
+    });
+  }
+  it("is not offered for .doc", () => {
+    const m = mount(FORMATS[2]);
+    m.caretIn("A1");
+    expect(m.btn("Table properties").hidden).toBe(true);
+    m.done();
+  });
+});

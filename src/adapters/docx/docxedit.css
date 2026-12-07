@@ -851,6 +851,13 @@
 .docx-field.is-selected, .docx-field-toc.is-selected { outline: 1px solid #4472c4; outline-offset: 1px; }
 .rdoc-docfield-fmt .docxedit-menu-item[aria-pressed="true"] { font-weight: 600; }
 .rdoc-docfield-fmt .docxedit-menu-item[aria-pressed="true"]::before { content: "✓ "; }
+/* Table alignment on the page (table properties). */
+.docxedit-doc table[data-rdoc-talign="center"] { margin-left: auto !important; margin-right: auto; }
+.docxedit-doc table[data-rdoc-talign="right"] { margin-left: auto !important; margin-right: 0; }
+.rdoc-table-props { display: flex; flex-direction: column; gap: 6px; }
+.rdoc-table-props .rdoc-pop-row { display: flex; align-items: center; gap: 6px; }
+.rdoc-table-props .rdoc-pop-row[hidden] { display: none; }
+.rdoc-pop-label { font: 12px system-ui, sans-serif; min-width: 70px; }
 /* A short text on a floating bar: a kept field's code, a link's address. */
 .rdoc-docfield-code, .rdoc-bar-label { font: 12px system-ui, sans-serif; color: var(--rdoc-text, #e6e6e6); opacity: .85; padding: 0 6px; max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .rdoc-docfield-code[hidden], .rdoc-bar-label[hidden] { display: none; }

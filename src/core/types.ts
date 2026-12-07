@@ -185,6 +185,8 @@ export interface Capabilities {
   formFields?: ("checkbox" | "dropdown" | "combo" | "text" | "date")[];
   /** Inserting new tables (existing tables are always editable when present). */
   tables: boolean;
+  /** A table's width, alignment and indent are saved (the table properties popover). */
+  tableProps?: boolean;
   headerFooter: boolean;
   pageBreak: boolean;
   /** Text + background colour controls (needs inline run colour/shading on save). */

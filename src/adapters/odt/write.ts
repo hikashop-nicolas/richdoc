@@ -1444,6 +1444,33 @@ function tableIndentStyleFor(ctx: OdfCtx, px: number, baseName: string | null): 
   return name;
 }
 
+/** A table style for the width, alignment and indent set in the table properties popover,
+    cloned from the preserved table style. A percentage keeps the laid-out width beside it. */
+function tablePropsStyleFor(ctx: OdfCtx, el: HTMLElement, baseName: string | null): string {
+  const css = el.style.width, align = el.getAttribute("data-rdoc-talign") || "left";
+  const ind = parseFloat(el.style.marginLeft) || 0, laid = Number(el.getAttribute("data-rdoc-tprops")) || 0;
+  const key = `tprops:${baseName ?? ""}|${css}|${align}|${Math.round(ind)}|${laid}`;
+  const cached = ctx.created.get(key);
+  if (cached) return cached;
+  const name = `OTtbl${++odtTableIndentSeq}`;
+  const base = baseName ? findTableStyle(ctx, baseName) : undefined;
+  const st = base ? (base.cloneNode(true) as Element) : ctx.doc.createElementNS(NS.style, "style:style");
+  st.setAttributeNS(NS.style, "style:name", name);
+  st.setAttributeNS(NS.style, "style:family", "table");
+  const props = st.getElementsByTagName("style:table-properties")[0] ?? st.appendChild(ctx.doc.createElementNS(NS.style, "style:table-properties"));
+  for (const a of ["style:width", "style:rel-width", "fo:margin-left", "fo:margin-right", "table:align"]) props.removeAttribute(a);
+  const pct = css.endsWith("%") ? parseFloat(css) : 0;
+  const px = pct ? laid : parseFloat(css) || (align !== "left" ? laid : 0);
+  if (px > 0) props.setAttributeNS(NS.style, "style:width", pxToCm(px));
+  if (pct) props.setAttributeNS(NS.style, "style:rel-width", `${Math.round(pct)}%`);
+  // Without a width a table fills the margins; with one it sits left, centred or right.
+  props.setAttributeNS(NS.table, "table:align", px > 0 || align !== "left" ? align : ind > 0 ? "left" : "margins");
+  if (ind > 0 && align === "left") props.setAttributeNS(NS.fo, "fo:margin-left", pxToCm(ind));
+  ctx.auto.appendChild(st);
+  ctx.created.set(key, name);
+  return name;
+}
+
 /** A table-column automatic style carrying a resized column width (px). Cached per width. */
 function colStyleFor(ctx: OdfCtx, px: number): string {
   const key = `colw:${px}`;
@@ -1540,7 +1567,8 @@ function buildNewOdtTable(tableEl: HTMLElement, ctx: OdfCtx): Element {
   const tstyle = tableEl.getAttribute("data-odt-tablestyle");
   // Table indent (dragging the outer-left edge) -> a table style with fo:margin-left.
   const indentPx = parseFloat((tableEl as HTMLElement).style.marginLeft) || 0;
-  const styleName = indentPx > 0 ? tableIndentStyleFor(ctx, indentPx, tstyle) : tstyle;
+  const styleName = tableEl.hasAttribute("data-rdoc-tprops") ? tablePropsStyleFor(ctx, tableEl as HTMLElement, tstyle)
+    : indentPx > 0 ? tableIndentStyleFor(ctx, indentPx, tstyle) : tstyle;
   if (styleName) tbl.setAttributeNS(NS.table, "table:style-name", styleName);
   // Resized column widths from a <colgroup> (px) take precedence over the preserved columns.
   const cgEl = tableEl.querySelector(":scope > colgroup");

@@ -609,7 +609,11 @@ function tableHtml(tbl: Element, ctx: RenderCtx): string {
   if (kid(tblPr, "w:tblLayout")?.getAttribute("w:type") === "fixed" && colPx.length) tStyle.push("table-layout:fixed");
   const indStyle = tStyle.length ? ` style="${tStyle.join(";")}"` : "";
   const tsAttr = ts?.pCss ? ` data-rdoc-tstyle="${escapeAttr(kid(tblPr, "w:tblStyle")!.getAttribute("w:val")!)}"` : "";
-  return `<table class="docx-table" contenteditable="false"${passthroughAttr(tbl)}${indStyle}${tsAttr}${propAttr("tblpr", tblPr)}${propAttr("tblgrid", tblGrid)}>${rows}</table>`;
+  // Table alignment on the page (w:jc center / right; end and start in strict files).
+  const tjc = kid(tblPr, "w:jc")?.getAttribute("w:val");
+  const talign = tjc === "center" ? "center" : tjc === "right" || tjc === "end" ? "right" : "";
+  const taAttr = talign ? ` data-rdoc-talign="${talign}"` : "";
+  return `<table class="docx-table" contenteditable="false"${passthroughAttr(tbl)}${indStyle}${tsAttr}${taAttr}${propAttr("tblpr", tblPr)}${propAttr("tblgrid", tblGrid)}>${rows}</table>`;
 }
 
 // ---------------------------------------------------------------------------

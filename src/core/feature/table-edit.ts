@@ -12,6 +12,8 @@ export interface TableEditDeps {
   scroll: HTMLElement;
   mark: () => void;
   scheduleReflow: () => void;
+  /** The format saves a table's width, alignment and indent (the properties popover). */
+  tableProps?: boolean;
 }
 
 const GRIP =
@@ -33,10 +35,14 @@ export const TABLE_ICONS = {
   header: ic('<rect x="1.5" y="2.5" width="13" height="11" rx="1"/><path d="M1.5 6.5h13M6 6.5v7M10.5 6.5v7"/><path d="M2 3h12v3H2z" fill="currentColor" stroke="none"/>'),
   borders: ic('<rect x="2" y="2" width="12" height="12"/><path d="M8 2v12M2 8h12" stroke-dasharray="1.4 1.6"/>'),
   caption: ic('<rect x="2.5" y="2" width="11" height="7" rx="1"/><path d="M5 12h6M4 14.5h8"/>'),
+  props: ic('<rect x="1.5" y="3" width="13" height="10" rx="1"/><path d="M1.5 6.5h13M6 6.5V13"/><path d="M9 9.5h3.5M9 11.5h2"/>'),
+  aleft: ic('<path d="M2 2v12"/><rect x="4" y="5" width="8" height="6" rx="1"/>'),
+  acenter: ic('<path d="M8 2v3M8 11v3"/><rect x="4" y="5" width="8" height="6" rx="1"/>'),
+  aright: ic('<path d="M14 2v12"/><rect x="4" y="5" width="8" height="6" rx="1"/>'),
 };
 
 export function setupTableEdit(deps: TableEditDeps) {
-  const { wrap, scroll, mark, scheduleReflow } = deps;
+  const { wrap, scroll, mark, scheduleReflow, tableProps } = deps;
 
   let curTable: HTMLTableElement | null = null;
   let curCell: HTMLTableCellElement | null = null;
@@ -677,7 +683,9 @@ export function setupTableEdit(deps: TableEditDeps) {
   headerBtn.setAttribute("aria-pressed", "false");
   const bordersBtn = barBtn(TABLE_ICONS.borders, t("tableBorders"));
   const captionBtn = barBtn(TABLE_ICONS.caption, t("addCaption"));
-  bar.append(insertBtn, deleteBtn, mergeBtn, shadeBtn, valignBtn, headerBtn, bordersBtn, captionBtn);
+  const propsBtn = barBtn(TABLE_ICONS.props, t("tableProps"));
+  propsBtn.hidden = !tableProps;
+  bar.append(insertBtn, deleteBtn, mergeBtn, shadeBtn, valignBtn, headerBtn, bordersBtn, captionBtn, propsBtn);
   wrap.appendChild(bar);
   const pops = setupPopovers(wrap, bar);
 
@@ -855,6 +863,98 @@ export function setupTableEdit(deps: TableEditDeps) {
   bordersPanel.append(opts, grid);
   pops.add(bordersBtn, t("tableBorders"), bordersPanel);
   captionBtn.addEventListener("click", act(editTableCaption));
+
+  // Table properties: width (automatic, % of the column, or cm), alignment, indent from the left.
+  const PX_CM = 96 / 2.54;
+  const propsPanel = document.createElement("div");
+  propsPanel.className = "rdoc-pop-body rdoc-table-props";
+  const propRow = (label: string, ...els: HTMLElement[]) => {
+    const r = document.createElement("label");
+    r.className = "rdoc-pop-row";
+    const sp = document.createElement("span");
+    sp.className = "rdoc-pop-label";
+    sp.textContent = label;
+    r.append(sp, ...els);
+    return r;
+  };
+  const wUnit = document.createElement("select");
+  wUnit.setAttribute("aria-label", t("tableWidthUnit"));
+  for (const [v, key] of [["auto", "tableWidthAuto"], ["pct", "tableWidthPct"], ["cm", "tableWidthCm"]] as const) wUnit.add(new Option(t(key), v));
+  const numIn = (label: string, step: string) => {
+    const i = document.createElement("input");
+    i.type = "number"; i.min = "0"; i.step = step;
+    i.className = "docxedit-shapebar-num";
+    i.setAttribute("aria-label", label);
+    return i;
+  };
+  const wIn = numIn(t("tableWidth"), "1");
+  const indIn = numIn(t("tableIndent"), "0.1");
+  const alignRow = document.createElement("div");
+  alignRow.className = "rdoc-pop-row";
+  alignRow.setAttribute("role", "group");
+  alignRow.setAttribute("aria-label", t("tableAlign"));
+  const alignBtns = new Map<string, HTMLButtonElement>();
+  for (const [v, key, icon] of [["left", "alignLeft", TABLE_ICONS.aleft], ["center", "alignCenter", TABLE_ICONS.acenter], ["right", "alignRight", TABLE_ICONS.aright]] as const) {
+    const b = barBtn(icon, t(key));
+    b.addEventListener("click", () => applyProps({ align: v }));
+    alignBtns.set(v, b);
+    alignRow.appendChild(b);
+  }
+  const indRow = propRow(t("tableIndent"), indIn);
+  propsPanel.append(propRow(t("tableWidth"), wUnit, wIn), alignRow, indRow);
+  const tableOfBar = (): HTMLTableElement | null => (barCell?.isConnected ? barCell.closest("table") : null);
+  const showProps = (): void => {
+    const table = tableOfBar();
+    if (!table) return;
+    const w = table.style.width;
+    const unit = w.endsWith("%") ? "pct" : w.endsWith("px") ? "cm" : "auto";
+    wUnit.value = unit;
+    wIn.hidden = unit === "auto";
+    wIn.value = unit === "pct" ? String(Math.round(parseFloat(w))) : unit === "cm" ? String(Math.round((parseFloat(w) / PX_CM) * 100) / 100) : "";
+    const align = table.getAttribute("data-rdoc-talign") || "left";
+    for (const [v, b] of alignBtns) b.setAttribute("aria-pressed", String(v === align));
+    indRow.hidden = align !== "left";
+    indIn.value = String(Math.round(((parseFloat(table.style.marginLeft) || 0) / PX_CM) * 100) / 100);
+  };
+  const applyProps = (o: { align?: string }): void => {
+    const table = tableOfBar();
+    if (!table) return;
+    const unit = wUnit.value, v = parseFloat(wIn.value);
+    const cg = table.querySelector<HTMLElement>(":scope > colgroup");
+    if (unit === "auto") table.style.width = "";
+    else if (v > 0) {
+      const px = unit === "pct" ? 0 : v * PX_CM;
+      table.style.width = unit === "pct" ? `${Math.min(100, v)}%` : `${Math.round(px)}px`;
+      // Dragged column widths follow the new width (kept in proportion), or go for a percentage.
+      if (cg && px) {
+        const cols = Array.from(cg.children) as HTMLElement[];
+        const sum = cols.reduce((a, c) => a + (parseFloat(c.style.width) || 0), 0);
+        if (sum > 0) for (const c of cols) c.style.width = `${Math.round(((parseFloat(c.style.width) || 0) * px) / sum)}px`;
+      } else cg?.remove();
+    }
+    const align = o.align ?? (table.getAttribute("data-rdoc-talign") || "left");
+    if (align === "left") table.removeAttribute("data-rdoc-talign");
+    else table.setAttribute("data-rdoc-talign", align);
+    const ind = parseFloat(indIn.value);
+    table.style.marginLeft = align === "left" && ind > 0 ? `${Math.round(ind * PX_CM)}px` : "";
+    // The width in px as laid out, for a format that needs one besides a percentage (odt).
+    table.setAttribute("data-rdoc-tprops", String(Math.round(table.offsetWidth || 0)));
+    dirty(table);
+    showProps();
+    placeBar();
+  };
+  wUnit.addEventListener("change", () => {
+    const table = tableOfBar();
+    if (table && wUnit.value !== "auto" && !(parseFloat(wIn.value) > 0)) {
+      const col = (table.parentElement?.clientWidth || 0);
+      wIn.value = wUnit.value === "pct" ? "100" : String(Math.round(((table.offsetWidth || col || PX_CM * 15) / PX_CM) * 10) / 10);
+    }
+    wIn.hidden = wUnit.value === "auto";
+    applyProps({});
+  });
+  wIn.addEventListener("change", () => applyProps({}));
+  indIn.addEventListener("change", () => applyProps({}));
+  pops.add(propsBtn, t("tableProps"), propsPanel, () => { useCaret(); showProps(); });
 
   const rgbToHex = (c: string): string | null => {
     const m = /rgba?\((\d+),\s*(\d+),\s*(\d+)(?:,\s*([\d.]+))?/.exec(c);
