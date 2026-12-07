@@ -78,6 +78,7 @@ export function setupShapeEdit(deps: ShapeEditDeps) {
     const node = sel?.anchorNode;
     const body = (node?.nodeType === 1 ? (node as Element) : node?.parentElement)?.closest(".docx-shape-body");
     if (!sel || !sel.rangeCount || !body) return;
+    if (body.tagName === "DIV") return; // a block text box holds real paragraphs: Enter as in the body
     e.preventDefault();
     const range = sel.getRangeAt(0);
     range.deleteContents();
