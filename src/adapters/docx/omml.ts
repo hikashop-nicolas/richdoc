@@ -36,6 +36,9 @@ export function mathmlToOmml(math: Element): string {
 // text font, so the equation overlapped the text after it.
 const W_NS = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
 const MATH_FONT = '<w:rPr><w:rFonts w:ascii="Cambria Math" w:hAnsi="Cambria Math"/></w:rPr>';
+// A math object's control character (fraction bar, n-ary sign, brackets) takes the paragraph's
+// formatting unless its m:ctrlPr says otherwise (ECMA-376 22.1.2.23), so it names the math font too.
+const CTRL = '<m:ctrlPr><w:rPr><w:rFonts w:ascii="Cambria Math" w:hAnsi="Cambria Math"/><w:i/></w:rPr></m:ctrlPr>';
 const mRun = (text: string): string => { const t = text.replace(INVISIBLE, ""); return t ? `<m:r>${MATH_FONT}<m:t xml:space="preserve">${escXml(t)}</m:t></m:r>` : ""; };
 // mathvariant (or the MathML default that a multi-letter mi is upright) -> OMML run style. A math run
 // is italic by default, so only a non-italic style needs an m:sty; this keeps functions (sin, log)
@@ -56,7 +59,7 @@ const mmlSlot = (node: Element | null): string => {
 };
 const naryOmml = (chr: string, sub: Element | null, sup: Element | null, rest: ChildNode[]): string => {
   const pr = `<m:naryPr><m:chr m:val="${escAttr(chr)}"/><m:limLoc m:val="${NARY_OVER.includes(chr) ? "undOvr" : "subSup"}"/>` +
-    `${sub ? "" : '<m:subHide m:val="1"/>'}${sup ? "" : '<m:supHide m:val="1"/>'}</m:naryPr>`;
+    `${sub ? "" : '<m:subHide m:val="1"/>'}${sup ? "" : '<m:supHide m:val="1"/>'}${CTRL}</m:naryPr>`;
   return `<m:nary>${pr}<m:sub>${mmlSlot(sub)}</m:sub><m:sup>${mmlSlot(sup)}</m:sup><m:e>${mmlSeq(rest)}</m:e></m:nary>`;
 };
 // An mtable -> an OMML matrix (m:m). The column count comes from the widest row.
@@ -64,12 +67,12 @@ const matrixOmml = (table: Element): string => {
   const rows = elemChildren(table).filter((c) => ln(c) === "mtr");
   const cols = Math.max(0, ...rows.map((r) => elemChildren(r).filter((c) => ln(c) === "mtd").length));
   const mr = rows.map((r) => `<m:mr>${elemChildren(r).filter((c) => ln(c) === "mtd").map((c) => `<m:e>${mmlSeq(Array.from(c.childNodes))}</m:e>`).join("")}</m:mr>`).join("");
-  return `<m:m><m:mPr><m:mcs><m:mc><m:mcPr><m:count m:val="${cols}"/><m:mcJc m:val="center"/></m:mcPr></m:mc></m:mcs></m:mPr>${mr}</m:m>`;
+  return `<m:m><m:mPr><m:mcs><m:mc><m:mcPr><m:count m:val="${cols}"/><m:mcJc m:val="center"/></m:mcPr></m:mc></m:mcs>${CTRL}</m:mPr>${mr}</m:m>`;
 };
 // An over/underbrace -> an OMML group character over (top) or under (bottom) the base.
 const groupChrOmml = (chr: string, body: string): string => {
   const pos = chr === BRACE_OVER ? "top" : "bot";
-  return `<m:groupChr><m:groupChrPr><m:chr m:val="${escAttr(chr)}"/><m:pos m:val="${pos}"/><m:vertJc m:val="${pos === "top" ? "bot" : "top"}"/></m:groupChrPr><m:e>${body}</m:e></m:groupChr>`;
+  return `<m:groupChr><m:groupChrPr><m:chr m:val="${escAttr(chr)}"/><m:pos m:val="${pos}"/><m:vertJc m:val="${pos === "top" ? "bot" : "top"}"/>${CTRL}</m:groupChrPr><m:e>${body}</m:e></m:groupChr>`;
 };
 // A delimited matrix: an mrow of exactly [open mo, mtable, close mo] (what temml emits for
 // pmatrix / bmatrix / vmatrix / cases). Returns the brackets + table, or null if it is a plain mrow.
@@ -93,21 +96,21 @@ function mmlSeq(nodes: ChildNode[]): string {
       case "mn": case "mo": case "mtext": case "ms": out += mRun(el.textContent ?? ""); break;
       case "mrow": case "mstyle": case "mpadded": {
         const fm = fencedMatrix(el); // pmatrix / bmatrix / cases: brackets around a matrix
-        if (fm) out += `<m:d><m:dPr><m:begChr m:val="${escAttr(fm.open)}"/><m:endChr m:val="${escAttr(fm.close)}"/></m:dPr><m:e>${matrixOmml(fm.table)}</m:e></m:d>`;
+        if (fm) out += `<m:d><m:dPr><m:begChr m:val="${escAttr(fm.open)}"/><m:endChr m:val="${escAttr(fm.close)}"/>${CTRL}</m:dPr><m:e>${matrixOmml(fm.table)}</m:e></m:d>`;
         else out += mmlSeq(Array.from(el.childNodes));
         break;
       }
       case "semantics": out += mmlSeq(Array.from((kids[0] ?? el).childNodes)); break; // presentation child
-      case "mfrac": out += `<m:f><m:num>${mmlSlot(kids[0] ?? null)}</m:num><m:den>${mmlSlot(kids[1] ?? null)}</m:den></m:f>`; break;
-      case "msqrt": out += `<m:rad><m:radPr><m:degHide m:val="1"/></m:radPr><m:deg/><m:e>${mmlSeq(Array.from(el.childNodes))}</m:e></m:rad>`; break;
-      case "mroot": out += `<m:rad><m:deg>${mmlSlot(kids[1] ?? null)}</m:deg><m:e>${mmlSlot(kids[0] ?? null)}</m:e></m:rad>`; break;
+      case "mfrac": out += `<m:f><m:fPr>${CTRL}</m:fPr><m:num>${mmlSlot(kids[0] ?? null)}</m:num><m:den>${mmlSlot(kids[1] ?? null)}</m:den></m:f>`; break;
+      case "msqrt": out += `<m:rad><m:radPr><m:degHide m:val="1"/>${CTRL}</m:radPr><m:deg/><m:e>${mmlSeq(Array.from(el.childNodes))}</m:e></m:rad>`; break;
+      case "mroot": out += `<m:rad><m:radPr>${CTRL}</m:radPr><m:deg>${mmlSlot(kids[1] ?? null)}</m:deg><m:e>${mmlSlot(kids[0] ?? null)}</m:e></m:rad>`; break;
       case "msub": case "msup": case "msubsup": case "munder": case "mover": case "munderover": {
         const base = kids[0] ?? null;
         const tag = ln(el);
         // An accent (hat / bar / vec / ...): mover whose script is a single accent glyph -> m:acc.
         if (tag === "mover" && kids[1] && ln(kids[1]!) === "mo") {
           const comb = ACCENT_TO_COMBINING[(kids[1]!.textContent ?? "").trim()];
-          if (comb) { out += `<m:acc><m:accPr><m:chr m:val="${escAttr(comb)}"/></m:accPr><m:e>${mmlSlot(base)}</m:e></m:acc>`; break; }
+          if (comb) { out += `<m:acc><m:accPr><m:chr m:val="${escAttr(comb)}"/>${CTRL}</m:accPr><m:e>${mmlSlot(base)}</m:e></m:acc>`; break; }
         }
         // An over/underbrace: mover/munder with a brace glyph (bare), or a label wrapping one.
         if (tag === "mover" || tag === "munder") {
@@ -117,7 +120,7 @@ function mmlSeq(nodes: ChildNode[]): string {
           const bg = bk[1] && ln(bk[1]!) === "mo" ? (bk[1]!.textContent ?? "").trim() : "";
           if (bg === BRACE_OVER || bg === BRACE_UNDER) {
             const gc = groupChrOmml(bg, mmlSlot(bk[0] ?? null)), lim = mmlSlot(kids[1] ?? null);
-            out += bg === BRACE_OVER ? `<m:limUpp><m:e>${gc}</m:e><m:lim>${lim}</m:lim></m:limUpp>` : `<m:limLow><m:e>${gc}</m:e><m:lim>${lim}</m:lim></m:limLow>`;
+            out += bg === BRACE_OVER ? `<m:limUpp><m:limUppPr>${CTRL}</m:limUppPr><m:e>${gc}</m:e><m:lim>${lim}</m:lim></m:limUpp>` : `<m:limLow><m:limLowPr>${CTRL}</m:limLowPr><m:e>${gc}</m:e><m:lim>${lim}</m:lim></m:limLow>`;
             break;
           }
         }
@@ -127,22 +130,22 @@ function mmlSeq(nodes: ChildNode[]): string {
         // An n-ary operator (sum / integral / ...) absorbs the rest of the row as its body.
         if (chr && (NARY_OVER.includes(chr) || "∫∬∭∮".includes(chr))) { out += naryOmml(chr, sub, sup, nodes.slice(i + 1)); return out; }
         const e = `<m:e>${mmlSlot(base)}</m:e>`;
-        if (sub && sup) out += `<m:sSubSup>${e}<m:sub>${mmlSlot(sub)}</m:sub><m:sup>${mmlSlot(sup)}</m:sup></m:sSubSup>`;
-        else if (sub) out += `<m:sSub>${e}<m:sub>${mmlSlot(sub)}</m:sub></m:sSub>`;
-        else if (sup) out += `<m:sSup>${e}<m:sup>${mmlSlot(sup)}</m:sup></m:sSup>`;
+        if (sub && sup) out += `<m:sSubSup><m:sSubSupPr>${CTRL}</m:sSubSupPr>${e}<m:sub>${mmlSlot(sub)}</m:sub><m:sup>${mmlSlot(sup)}</m:sup></m:sSubSup>`;
+        else if (sub) out += `<m:sSub><m:sSubPr>${CTRL}</m:sSubPr>${e}<m:sub>${mmlSlot(sub)}</m:sub></m:sSub>`;
+        else if (sup) out += `<m:sSup><m:sSupPr>${CTRL}</m:sSupPr>${e}<m:sup>${mmlSlot(sup)}</m:sup></m:sSup>`;
         else out += mmlSlot(base);
         break;
       }
       case "mfenced": {
         const open = el.getAttribute("open") ?? "(", close = el.getAttribute("close") ?? ")";
-        out += `<m:d><m:dPr><m:begChr m:val="${escAttr(open)}"/><m:endChr m:val="${escAttr(close)}"/></m:dPr><m:e>${mmlSeq(Array.from(el.childNodes))}</m:e></m:d>`;
+        out += `<m:d><m:dPr><m:begChr m:val="${escAttr(open)}"/><m:endChr m:val="${escAttr(close)}"/>${CTRL}</m:dPr><m:e>${mmlSeq(Array.from(el.childNodes))}</m:e></m:d>`;
         break;
       }
       case "mtable": out += matrixOmml(el); break;
       case "menclose": { // overline / underline enclosure -> a bar
         const notation = el.getAttribute("notation") ?? "";
         const pos = notation.includes("bottom") || notation === "underline" ? "bot" : "top";
-        out += `<m:bar><m:barPr><m:pos m:val="${pos}"/></m:barPr><m:e>${mmlSeq(Array.from(el.childNodes))}</m:e></m:bar>`;
+        out += `<m:bar><m:barPr><m:pos m:val="${pos}"/>${CTRL}</m:barPr><m:e>${mmlSeq(Array.from(el.childNodes))}</m:e></m:bar>`;
         break;
       }
       default: out += mRun(el.textContent ?? ""); // unknown: keep its text
