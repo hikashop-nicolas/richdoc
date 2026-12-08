@@ -486,10 +486,16 @@ describe("toolbar keyboard", () => {
     expect(m.doc.contains(getSelection()!.anchorNode)).toBe(true);
     m.done();
   });
-  it("labels the two clear buttons and closes the comment dialog with Escape", () => {
+  it("labels the colour split buttons and closes the comment dialog with Escape", () => {
     const m = mount();
     expect(m.host.querySelector('button[aria-label="None"]')).toBeNull();
-    expect(m.btn("Remove highlight")).toBeTruthy();
+    // Removing a highlight or shading is the "No colour" entry of its menu, not a button of its own.
+    expect(m.btn("Remove highlight")).toBeNull();
+    expect(m.btn("Remove paragraph shading")).toBeNull();
+    for (const name of ["Text colour", "Highlight", "Paragraph shading"]) {
+      expect(m.btn(name)).toBeTruthy();
+      expect(m.btn(`${name}: choose colour`)?.getAttribute("aria-haspopup")).toBe("dialog");
+    }
     const overlay = Array.from(m.host.querySelectorAll<HTMLElement>(".docxedit-dialog-overlay")).find((o) => o.querySelector(".docxedit-dialog-title")?.textContent === "Add comment")!;
     overlay.hidden = false;
     overlay.querySelector("textarea")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));

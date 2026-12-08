@@ -109,8 +109,6 @@ const dict: Dict = {
   alignJustify: "İki yana yasla",
   textColor: "Yazı tipi rengi",
   highlight: "Vurgu",
-  removeHighlight: "Vurguyu kaldır",
-  removeParaShading: "Paragraf gölgelendirmesini kaldır",
   none: "Yok",
   hlYellow: "Sarı",
   hlGreen: "Yeşil",
@@ -779,6 +777,9 @@ const dict: Dict = {
   psLayout: "Düzen",
   psHeadersNumbers: "Üstbilgiler ve numaralandırma",
   psLook: "Kenarlıklar ve renk",
+  // Colour split buttons (text colour, highlight, paragraph shading).
+  noColor: "Renk yok",
+  pickColorFor: "{name}: renk seç",
 };
 
 export default dict;

@@ -99,19 +99,20 @@ export function setupPopovers(wrap: HTMLElement, bar: HTMLElement): Popovers {
 /** Colours offered as swatches: black, white, then Office's theme accents and greys. */
 const SWATCHES = ["#000000", "#ffffff", "#7f7f7f", "#c00000", "#ed7d31", "#ffc000", "#70ad47", "#4472c4", "#5b9bd5", "#7030a0"];
 
-/** A colour chooser: swatches, any other colour, and "none". Returns its element and a setter. */
-export function colorChooser(opts: { noneLabel: string; otherLabel: string; onPick: (c: string | null) => void }) {
+/** A colour chooser: swatches, any other colour, and "none". Returns its element and a setter.
+    `colors` replaces the default swatches ([hex, name]); `noneRow` puts "none" first as a labelled row. */
+export function colorChooser(opts: { noneLabel: string; otherLabel: string; onPick: (c: string | null) => void; colors?: [string, string?][]; noneRow?: boolean }) {
   const el = document.createElement("div");
   el.className = "rdoc-swatches";
   el.setAttribute("role", "group");
   const cells: HTMLButtonElement[] = [];
-  for (const c of SWATCHES) {
+  for (const [c, name] of opts.colors ?? SWATCHES.map((c): [string] => [c])) {
     const b = document.createElement("button");
     b.type = "button";
     b.className = "rdoc-swatch";
     b.style.background = c;
-    b.title = c;
-    b.setAttribute("aria-label", c);
+    b.title = name ?? c;
+    b.setAttribute("aria-label", name ?? c);
     b.dataset.color = c;
     b.addEventListener("mousedown", (e) => e.preventDefault());
     b.addEventListener("click", () => opts.onPick(c));
@@ -131,7 +132,14 @@ export function colorChooser(opts: { noneLabel: string; otherLabel: string; onPi
   other.title = opts.otherLabel;
   other.setAttribute("aria-label", opts.otherLabel);
   other.addEventListener("input", () => opts.onPick(other.value));
-  el.append(none, other);
+  if (opts.noneRow) {
+    none.className = "docxedit-menu-item rdoc-swatch-nonerow";
+    none.removeAttribute("aria-label"); // named by its text
+    none.innerHTML = '<span class="rdoc-swatch rdoc-swatch-none" aria-hidden="true"></span>';
+    none.append(opts.noneLabel);
+    el.prepend(none);
+    el.append(other);
+  } else el.append(none, other);
   return {
     el,
     set(c: string | null) {

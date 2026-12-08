@@ -28,8 +28,6 @@
   font: 13px system-ui, sans-serif; background: var(--rdoc-btn, #3a3f47); color: var(--rdoc-text, #e6e6e6); border: 1px solid var(--rdoc-btn-border, #4a4f57); border-radius: 5px;
   height: 26px; min-width: 28px; padding: 2px 6px; cursor: pointer;
 }
-.docxedit-floatbar-color { width: 28px; height: 26px; padding: 1px; background: var(--rdoc-btn, #3a3f47); border: 1px solid var(--rdoc-btn-border, #4a4f57); border-radius: 5px; cursor: pointer; box-sizing: border-box; }
-.docxedit-floatbar-color:hover { border-color: var(--rdoc-accent, #6e7bff); }
 .docxedit-floatbar-btn:hover { border-color: var(--rdoc-accent, #6e7bff); }
 .docxedit-floatbar-btn.is-on { background: var(--rdoc-accent, #6e7bff); border-color: var(--rdoc-accent, #6e7bff); color: #fff; }
 .docxedit-floatbar-btn.docxedit-tb-bold { font-weight: bold; }
@@ -223,9 +221,6 @@
 .docxedit-resize.dragging { background: var(--rdoc-accent, #6e7bff); z-index: 40; box-shadow: 0 0 0 1px rgba(110,123,255,.45); }
 .docxedit-resizing-col, .docxedit-resizing-col * { cursor: col-resize !important; }
 .docxedit-resizing-row, .docxedit-resizing-row * { cursor: row-resize !important; }
-.docxedit-color { width: 30px; padding: 1px; }
-.docxedit-bg { display: inline-flex; align-items: center; gap: 2px; }
-.docxedit-bg-clear { min-width: 26px; }
 
 /* The middle row: an optional outline pane on the left, then the scrolling page area. */
 .docxedit-main { display: flex; flex: 1; min-height: 0; }
@@ -851,6 +846,21 @@
 .rdoc-color-btn { position: relative; flex-direction: column; gap: 1px; padding-top: 2px; }
 .rdoc-colorbar { display: block; width: 16px; height: 3px; border-radius: 1px; background: transparent; box-shadow: inset 0 0 0 1px rgba(127,127,127,.5); }
 .rdoc-color-btn.is-none .rdoc-colorbar { background: linear-gradient(to top right, transparent 45%, #d33 45% 55%, transparent 55%) !important; }
+/* Colour split button: icon + colour bar applies the current colour, the arrow opens the list. */
+.rdoc-csplit { display: inline-flex; flex: 0 0 auto; align-items: stretch; }
+.rdoc-csplit > button.rdoc-csplit-main { display: inline-flex; align-items: center; justify-content: center; border-top-right-radius: 0; border-bottom-right-radius: 0; padding: 2px 5px 1px; min-width: 28px; }
+.rdoc-csplit > button.rdoc-csplit-arrow { display: inline-flex; align-items: center; justify-content: center; border-top-left-radius: 0; border-bottom-left-radius: 0; border-left-width: 0; min-width: 14px; padding: 0 3px; }
+.rdoc-csplit > button:hover + button.rdoc-csplit-arrow { border-left-color: var(--rdoc-accent, #6e7bff); }
+.rdoc-csplit > button.rdoc-csplit-arrow[aria-expanded="true"] { background: var(--rdoc-accent, #6e7bff); border-color: var(--rdoc-accent, #6e7bff); color: #fff; }
+.rdoc-csplit > button:focus-visible { position: relative; z-index: 1; }
+.rdoc-csplit-main .rdoc-colorbar { width: 16px; height: 4px; }
+.docxedit-floatbar.is-vertical .rdoc-csplit { flex-direction: column; }
+.docxedit-floatbar.is-vertical .rdoc-csplit > button.rdoc-csplit-main { border-radius: 5px 5px 0 0; }
+.docxedit-floatbar.is-vertical .rdoc-csplit > button.rdoc-csplit-arrow { border-radius: 0 0 5px 5px; border-left-width: 1px; border-top-width: 0; height: 14px; }
+.rdoc-csplit-menu { color: var(--rdoc-canvas, #e6e8ec); }
+.rdoc-swatch-nonerow { grid-column: 1 / -1; display: flex; align-items: center; gap: 8px; }
+.rdoc-swatch-nonerow > .rdoc-swatch { display: inline-block; width: 16px; height: 16px; box-sizing: border-box; flex: 0 0 auto; }
+.rdoc-swatch-nonerow[aria-pressed="true"] { background: var(--rdoc-btn, #3a3f47); }
 /* A floating toolbar's panel of settings, above it. */
 .rdoc-pop { position: absolute; z-index: 62; padding: 8px; background: var(--rdoc-chrome, #2b2f36); border: 1px solid var(--rdoc-border, #1c1f24); border-radius: 8px; box-shadow: 0 6px 20px rgba(0,0,0,.5); color: var(--rdoc-text, #e6e6e6); }
 .rdoc-pop[hidden] { display: none; }

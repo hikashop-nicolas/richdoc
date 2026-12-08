@@ -109,8 +109,6 @@ const dict: Dict = {
   alignJustify: "Giustifica",
   textColor: "Colore carattere",
   highlight: "Evidenziatore",
-  removeHighlight: "Rimuovi evidenziazione",
-  removeParaShading: "Rimuovi sfondo paragrafo",
   none: "Nessuno",
   hlYellow: "Giallo",
   hlGreen: "Verde",
@@ -779,6 +777,9 @@ const dict: Dict = {
   psLayout: "Layout",
   psHeadersNumbers: "Intestazioni e numerazione",
   psLook: "Bordi e colore",
+  // Colour split buttons (text colour, highlight, paragraph shading).
+  noColor: "Nessun colore",
+  pickColorFor: "{name}: scegli il colore",
 };
 
 export default dict;

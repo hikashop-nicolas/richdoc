@@ -16,12 +16,13 @@ import { setupEquation } from "../equation";
 import { setupSymbols } from "../symbols";
 import { setupFontPicker } from "./font-picker";
 import { setupTouchBar } from "./touch-bar";
+import { colorSlot, colorSplit, hiliteColors, shadeColors, type ColorSplitOptions } from "./color-split";
 import { askText, caretRect, fitX } from "../popover";
 import type { FieldKind } from "../form-fields";
 import { LIST_PRESETS, applyListPreset, customPreset, labelStyledLists, matchLevelIndent, shiftItemLevel, styleNewSublist, type ListPreset, type LvlFmt } from "../../liststyle";
 import {
   alignIcon, indentIcon, bulletIcon, numberIcon, linkIcon, pbIcon, imgIcon, cmtIcon,
-  supIcon, subIcon, lineSpacingIcon, textOptionsIcon, formatPainterIcon, clipboardIcon, tableIcon, fieldIcon, furiganaIcon, footnoteIcon, bookmarkIcon, xrefIcon, captionIcon, equationIcon, symbolIcon, borderIcon, undoIcon, redoIcon, caret, styleGroupSvg, insertGroupSvg, INSERT_ICONS, clearFormatIcon,
+  supIcon, subIcon, lineSpacingIcon, textOptionsIcon, formatPainterIcon, clipboardIcon, tableIcon, fieldIcon, furiganaIcon, footnoteIcon, bookmarkIcon, xrefIcon, captionIcon, equationIcon, symbolIcon, borderIcon, undoIcon, redoIcon, caret, styleGroupSvg, insertGroupSvg, INSERT_ICONS, clearFormatIcon, fontColorIcon, highlightIcon, paraShadingIcon,
 } from "./icons";
 import type { Adapter, Capabilities, CommentThread, EditorOptions, NewStyle, RichDoc } from "../../types";
 
@@ -163,36 +164,24 @@ export function setupToolbar(deps: ToolbarDeps) {
     return b;
   };
 
-  // Text colour: a native colour input that applies w:color via foreColor (CSS mode).
-  const colorInput = document.createElement("input");
-  colorInput.type = "color";
-  colorInput.value = "#000000";
-  colorInput.title = t("textColor");
-  colorInput.setAttribute("aria-label", t("textColor"));
-  colorInput.className = "docxedit-color";
-  colorInput.addEventListener("mousedown", () => getActiveEl().focus());
-  colorInput.addEventListener("input", () => {
-    beginFormatChange();
-    exec("foreColor", colorInput.value);
+  // Colour split buttons: text colour, highlight, paragraph shading (built below with paraShade).
+  // Their current colours are shared with the floating bar.
+  const fontColor = colorSlot("#c00000");
+  const hiliteColor = colorSlot("#ffff00");
+  const shadeColor = colorSlot("#fff2a8");
+  const split = (o: Pick<ColorSplitOptions, "icon" | "label" | "noneLabel" | "slot" | "colors" | "apply">) => colorSplit({
+    ...o, arrowLabel: t("pickColorFor", { name: o.label }), otherLabel: t("shapeOtherColor"),
+    host: wrap, fit: true, onOpen: captureSel, beforePick: restoreSel,
   });
-
-  // Background colour: a free colour picker (maps to w:highlight when it matches a named
-  // highlight exactly, otherwise to arbitrary w:shd shading). A button clears it.
-  const bgWrap = document.createElement("span");
-  bgWrap.className = "docxedit-bg";
-  const bgInput = document.createElement("input");
-  bgInput.type = "color";
-  bgInput.value = "#ffff00";
-  bgInput.title = t("highlight");
-  bgInput.setAttribute("aria-label", t("highlight"));
-  bgInput.className = "docxedit-color";
-  bgInput.addEventListener("mousedown", () => getActiveEl().focus());
-  bgInput.addEventListener("input", () => {
-    beginFormatChange();
-    exec("hiliteColor", bgInput.value);
+  const fontSplit = split({
+    icon: fontColorIcon, label: t("textColor"), noneLabel: t("automaticColor"), slot: fontColor,
+    apply: (c) => { beginFormatChange(); exec("foreColor", c ?? "#000000"); },
   });
-  const bgClear = btn("⌫", t("removeHighlight"), () => exec("hiliteColor", "transparent"), "docxedit-bg-clear");
-  bgWrap.append(bgInput, bgClear);
+  // A named highlight maps to w:highlight, any other colour to w:shd shading.
+  const hiliteSplit = split({
+    icon: highlightIcon, label: t("highlight"), noneLabel: t("noColor"), slot: hiliteColor, colors: hiliteColors(),
+    apply: (c) => { beginFormatChange(); exec("hiliteColor", c ?? "transparent"); },
+  });
 
   // Fonts/sizes the document actually uses but that are not in the defaults are added to
   // the pickers, so the caret-sync can show them instead of falling back to the placeholder.
@@ -883,7 +872,7 @@ export function setupToolbar(deps: ToolbarDeps) {
   const indentBtn = iconBtn(indentIcon(1), t("indent"), () => adjustIndent(1));
   const outdentBtn = iconBtn(indentIcon(-1), t("outdent"), () => adjustIndent(-1));
 
-  // Paragraph shading: a colour picker (+ clear) that fills the selected paragraphs' background,
+  // Paragraph shading: a colour split button that fills the selected paragraphs' background,
   // round-tripping as a pPr w:shd (docx) / paragraph-properties fo:background-color (odt).
   const paraShade = (color: string | null): void => {
     getActiveEl().focus();
@@ -893,20 +882,10 @@ export function setupToolbar(deps: ToolbarDeps) {
     }
     mark();
   };
-  const paraShadeWrap = caps.textColor ? document.createElement("span") : null;
-  if (paraShadeWrap) {
-    paraShadeWrap.className = "docxedit-bg docxedit-parashade";
-    const input = document.createElement("input");
-    input.type = "color";
-    input.value = "#fff2a8";
-    input.title = t("paraShading");
-    input.setAttribute("aria-label", t("paraShading"));
-    input.className = "docxedit-color";
-    input.addEventListener("mousedown", () => getActiveEl().focus());
-    input.addEventListener("input", () => paraShade(input.value));
-    const clear = btn("⌫", t("removeParaShading"), () => paraShade(null), "docxedit-bg-clear");
-    paraShadeWrap.append(input, clear);
-  }
+  const shadeSplit = caps.textColor ? split({
+    icon: paraShadingIcon, label: t("paraShading"), noneLabel: t("noColor"), slot: shadeColor, colors: shadeColors(),
+    apply: (c) => paraShade(c),
+  }) : null;
 
   // Paragraph border: a menu with colour / line-style / width controls plus side presets
   // (box / top / bottom / both / none). The chosen colour, style and width are applied to the
@@ -2019,7 +1998,7 @@ export function setupToolbar(deps: ToolbarDeps) {
 
   // Two clusters collapse into a single dropdown button when the toolbar runs out of room:
   // the character-formatting controls ("style"), and the insert controls.
-  const styleSrc: (HTMLElement | null)[] = [boldBtn, italicBtn, underlineBtn, strikeBtn, supBtn, subBtn, smallCapsBtn, allCapsBtn, textBtn, painterBtn, clearBtn, caps.textColor ? colorInput : null, caps.textColor ? bgWrap : null, caps.fontControls ? fontSel : null, caps.fontControls ? sizeSel : null];
+  const styleSrc: (HTMLElement | null)[] = [boldBtn, italicBtn, underlineBtn, strikeBtn, supBtn, subBtn, smallCapsBtn, allCapsBtn, textBtn, painterBtn, clearBtn, caps.textColor ? fontSplit.el : null, caps.textColor ? hiliteSplit.el : null, caps.fontControls ? fontSel : null, caps.fontControls ? sizeSel : null];
   const styleControls = styleSrc.filter((n): n is HTMLElement => n != null);
   // A collapsible cluster: a slot that holds the controls inline or a group button + a popover.
   const makeGroup = (controls: HTMLElement[], svg: string, title: string) => {
@@ -2078,7 +2057,7 @@ export function setupToolbar(deps: ToolbarDeps) {
     indentBtn,
     lineSpacingBtn,
     borderBtn,
-    paraShadeWrap,
+    shadeSplit?.el ?? null,
     sep(),
     insert.btn,
     caps.trackChanges ? sep() : null,
@@ -2121,7 +2100,7 @@ export function setupToolbar(deps: ToolbarDeps) {
   toolbar.append(...toolbarItems, moreBtn);
   wrap.append(sizeList, clipMenu, overflow, styleGroup.menu, insert.menu, tablePicker, lineSpacingMenu, fieldsMenu, shapesMenu, listMenu, borderMenu);
   // Any toolbar menu open: the contextual bars (table, picture, header/footer...) step aside (CSS).
-  const tbMenus = [clipMenu, overflow, styleGroup.menu, insert.menu, tablePicker, lineSpacingMenu, fieldsMenu, shapesMenu, listMenu, borderMenu, paraPop.el, textPop.el];
+  const tbMenus = [clipMenu, overflow, styleGroup.menu, insert.menu, tablePicker, lineSpacingMenu, fieldsMenu, shapesMenu, listMenu, borderMenu, paraPop.el, textPop.el, fontSplit.menu, hiliteSplit.menu, ...(shadeSplit ? [shadeSplit.menu] : [])];
   const syncMenuOpen = (): void => { wrap.classList.toggle("rdoc-tbmenu-open", tbMenus.some((m) => !m.hidden)); };
   const menuObserver = new MutationObserver(syncMenuOpen);
   for (const m of tbMenus) menuObserver.observe(m, { attributes: true, attributeFilter: ["hidden"] });
@@ -2164,7 +2143,7 @@ export function setupToolbar(deps: ToolbarDeps) {
   scheduleSync(); // reflect the initial caret position once mounted
 
   // The floating formatting bar and the keyboard shortcuts each live in a sibling module.
-  const floatBar = setupFloatBar({ wrap, regions, inEditingHost, getActiveEl, beginFormatChange, exec, queryState, withSc, vertical });
+  const floatBar = setupFloatBar({ wrap, regions, inEditingHost, getActiveEl, beginFormatChange, exec, queryState, withSc, vertical, fontColor, hiliteColor });
   // On touch, the selection gets its own bar; "more" opens the formatting controls.
   // Deferred: the tap that asked for it still has to reach the document click handler, which would close it.
   const touchBar = setupTouchBar({ wrap, inEditingHost, getActiveEl, beginFormatChange, exec, queryState, insertLink, clearFormatting: clearAllFormatting, openMore: () => setTimeout(() => {
@@ -2281,6 +2260,7 @@ export function setupToolbar(deps: ToolbarDeps) {
     document.removeEventListener("selectionchange", scheduleSync);
     floatBar.teardown();
     touchBar.teardown();
+    for (const sp of [fontSplit, hiliteSplit, shadeSplit]) sp?.teardown();
     shortcuts.teardown();
     equation?.teardown();
     teardownRefs();

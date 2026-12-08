@@ -134,3 +134,12 @@ export const INSERT_ICONS = {
 export const textOptionsIcon = '<svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M1 12 4.2 3h1.6L9 12H7.4l-.8-2.3H3.4L2.6 12H1zm2.9-3.6h2.2L5 5.2 3.9 8.4z"/><circle cx="11" cy="11.5" r="1"/><circle cx="13.5" cy="11.5" r="1"/></svg>';
 export const formatPainterIcon = '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><rect x="2" y="2" width="10" height="4" rx="1"/><path d="M12 4h2v4H8v2"/><rect x="6.8" y="10" width="2.4" height="4.5" rx=".6"/></svg>';
 export const clipboardIcon = '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><rect x="3" y="2.5" width="10" height="12" rx="1.2"/><rect x="5.5" y="1.2" width="5" height="2.6" rx=".6"/><path d="M5.5 7.5h5M5.5 10h5"/></svg>';
+
+// Colour tools: drawn in the top 13px, the button's colour bar sits under them.
+const colorIco = (body: string) => `<svg width="16" height="14" viewBox="0 0 16 14" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${body}</svg>`;
+/** Text colour: a plain capital A. */
+export const fontColorIcon = colorIco('<path d="M4 12.5 8 1.5l4 11M5.5 8.5h5"/>');
+/** Highlight: a slanted marker with a chisel nib, pointing down-left. */
+export const highlightIcon = colorIco('<path d="M10.5 1 14.5 5 8.5 11 4.5 7z"/><path d="M8.5 3 12.5 7"/><path d="M5.6 8.1 7.4 9.9 4.3 12.5 3 11.2z" fill="currentColor"/>');
+/** Paragraph shading: a tilted paint bucket pouring from its lip. */
+export const paraShadingIcon = colorIco('<path d="M2 7 6.5 2.5 12 8l-4.5 4.5z"/><path d="M2 7h9l1 1-4.5 4.5z" fill="currentColor" stroke="none"/><path d="M4.3 4.7 2.6 3a1.4 1.4 0 0 1 2-2l1.9 1.5"/><path d="M14 8.6s1.2 1.5 1.2 2.3a1.2 1.2 0 0 1-2.4 0c0-.8 1.2-2.3 1.2-2.3z" fill="currentColor" stroke="none"/>');
