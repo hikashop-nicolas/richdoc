@@ -1984,4 +1984,16 @@ describe("authored equations", () => {
     // It reads back as the same equation.
     expect(docxToHtml(htmlToDocx(`<p>inline ${eq} here.</p>`, makeDocx()))).toContain("<msup><mi>c</mi><mn>2</mn></msup>");
   });
+
+  it("gives each math object's control character the math font (m:ctrlPr, last in its properties)", () => {
+    const eq = '<span class="docx-eq" data-rdoc-eq contenteditable="false"><math><mfrac><mrow><mi>a</mi><mo>+</mo><mi>b</mi></mrow><mn>2</mn></mfrac><msqrt><mi>x</mi></msqrt><mfenced open="[" close="]"><mi>y</mi></mfenced><msub><mi>z</mi><mn>1</mn></msub></math></span>';
+    const xml = strFromU8(unzipSync(htmlToDocx(`<p>A fraction ${eq} then text.</p>`, makeDocx()))["word/document.xml"]!);
+    const ctrl = '<m:ctrlPr><w:rPr><w:rFonts w:ascii="Cambria Math" w:hAnsi="Cambria Math"/><w:i/></w:rPr></m:ctrlPr>';
+    expect(xml).toContain(`<m:f><m:fPr>${ctrl}</m:fPr><m:num>`);
+    expect(xml).toContain(`<m:radPr><m:degHide m:val="1"/>${ctrl}</m:radPr>`);
+    expect(xml).toContain(`<m:endChr m:val="]"/>${ctrl}</m:dPr>`);
+    expect(xml).toContain(`<m:sSub><m:sSubPr>${ctrl}</m:sSubPr><m:e>`);
+    // The properties are not glyphs: the equation reads back unchanged.
+    expect(docxToHtml(htmlToDocx(`<p>${eq}</p>`, makeDocx()))).toMatch(/<mfrac><mrow><mi>a<\/mi><mo>\+<\/mo><mi>b<\/mi><\/mrow><mn>2<\/mn><\/mfrac>/);
+  });
 });
