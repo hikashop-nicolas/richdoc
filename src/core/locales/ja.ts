@@ -109,8 +109,6 @@ const dict: Dict = {
   alignJustify: "両端揃え",
   textColor: "文字の色",
   highlight: "蛍光ペン",
-  removeHighlight: "蛍光ペンを解除",
-  removeParaShading: "段落の網かけを解除",
   none: "なし",
   hlYellow: "黄",
   hlGreen: "緑",
@@ -779,6 +777,9 @@ const dict: Dict = {
   psLayout: "レイアウト",
   psHeadersNumbers: "ヘッダーと番号",
   psLook: "罫線と色",
+  // Colour split buttons (text colour, highlight, paragraph shading).
+  noColor: "色なし",
+  pickColorFor: "{name}：色を選択",
 };
 
 export default dict;

@@ -109,8 +109,6 @@ const dict: Dict = {
   alignJustify: "两端对齐",
   textColor: "文字颜色",
   highlight: "突出显示",
-  removeHighlight: "取消突出显示",
-  removeParaShading: "取消段落底纹",
   none: "无",
   hlYellow: "黄色",
   hlGreen: "绿色",
@@ -779,6 +777,9 @@ const dict: Dict = {
   psLayout: "布局",
   psHeadersNumbers: "页眉和编号",
   psLook: "边框和颜色",
+  // Colour split buttons (text colour, highlight, paragraph shading).
+  noColor: "无颜色",
+  pickColorFor: "{name}：选择颜色",
 };
 
 export default dict;

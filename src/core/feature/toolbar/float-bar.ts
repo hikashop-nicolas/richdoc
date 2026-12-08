@@ -2,6 +2,8 @@
 // near the caret or selection when the mouse is close to it, for quick formatting without
 // reaching for the top toolbar. Hidden on coarse-pointer (touch) devices.
 import { t } from "../../i18n";
+import { colorSplit, hiliteColors, type ColorSlot } from "./color-split";
+import { fontColorIcon, highlightIcon } from "./icons";
 
 export interface FloatBarDeps {
   wrap: HTMLElement;
@@ -14,10 +16,13 @@ export interface FloatBarDeps {
   withSc: (title: string, key: string, opts?: { shift?: boolean; alt?: boolean }) => string;
   /** Vertical (tategaki) writing: stack the bar top-to-bottom beside the caret. */
   vertical: boolean;
+  /** Current colours, shared with the main toolbar's split buttons. */
+  fontColor: ColorSlot;
+  hiliteColor: ColorSlot;
 }
 
 export function setupFloatBar(deps: FloatBarDeps) {
-  const { wrap, regions, inEditingHost, getActiveEl, beginFormatChange, exec, queryState, withSc, vertical } = deps;
+  const { wrap, regions, inEditingHost, beginFormatChange, exec, queryState, withSc, vertical, fontColor, hiliteColor } = deps;
   const coarse = typeof window.matchMedia === "function" && window.matchMedia("(hover: none), (pointer: coarse)").matches;
   const floatBar = document.createElement("div");
   floatBar.className = `docxedit-floatbar${vertical ? " is-vertical" : ""}`;
@@ -38,36 +43,25 @@ export function setupFloatBar(deps: FloatBarDeps) {
     });
     return b;
   };
-  // A colour input applies foreColor / hiliteColor; keep the bar open while its picker is up.
-  const fcolor = (title: string, cmd: string, value: string): HTMLInputElement => {
-    const c = document.createElement("input");
-    c.type = "color";
-    c.value = value;
-    c.title = title;
-    c.className = "docxedit-floatbar-color";
-    c.addEventListener("mousedown", () => {
-      floatHovered = true;
-      window.clearTimeout(floatHideTimer);
-      getActiveEl().focus();
-    });
-    c.addEventListener("input", () => {
-      beginFormatChange();
-      exec(cmd, c.value);
-    });
-    c.addEventListener("change", () => {
-      floatHovered = false;
-    });
-    return c;
-  };
   const fBold = fbtn("B", withSc(t("bold"), "B"), "bold", "docxedit-tb-bold");
   const fItalic = fbtn("I", withSc(t("italic"), "I"), "italic", "docxedit-tb-italic");
   const fUnderline = fbtn("U", withSc(t("underline"), "U"), "underline", "docxedit-tb-underline");
   const fStrike = fbtn("S", t("strikethrough"), "strikeThrough", "docxedit-tb-strike");
   const fSup = fbtn("x²", t("superscript"), "superscript", "");
   const fSub = fbtn("x₂", t("subscript"), "subscript", "");
-  const fColor = fcolor(t("textColor"), "foreColor", "#000000");
-  const fBg = fcolor(t("highlight"), "hiliteColor", "#ffff00");
-  floatBar.append(fBold, fItalic, fUnderline, fStrike, fSup, fSub, fColor, fBg);
+  // Colour split buttons; their menus live in the bar, so hovering one keeps the bar up.
+  const split = (icon: string, label: string, noneLabel: string, slot: ColorSlot, apply: (c: string | null) => void, colors?: [string, string?][]) => colorSplit({
+    icon, label, arrowLabel: t("pickColorFor", { name: label }), noneLabel, otherLabel: t("shapeOtherColor"), colors, slot,
+    host: floatBar, btnClass: "docxedit-floatbar-btn", apply: (c) => { beginFormatChange(); apply(c); },
+  });
+  const fColor = split(fontColorIcon, t("textColor"), t("automaticColor"), fontColor, (c) => exec("foreColor", c ?? "#000000"));
+  const fBg = split(highlightIcon, t("highlight"), t("noColor"), hiliteColor, (c) => exec("hiliteColor", c ?? "transparent"), hiliteColors());
+  floatBar.append(fBold, fItalic, fUnderline, fStrike, fSup, fSub, fColor.el, fBg.el);
+  // Keep the bar open while a native colour picker (opened from a menu) is up.
+  floatBar.addEventListener("mousedown", (e) => {
+    if ((e.target as HTMLElement).matches?.("input[type=color]")) { floatHovered = true; window.clearTimeout(floatHideTimer); }
+  });
+  floatBar.addEventListener("change", () => { floatHovered = false; });
   wrap.appendChild(floatBar);
   const updateFloatStates = () => {
     fBold.classList.toggle("is-on", queryState("bold"));
@@ -79,6 +73,8 @@ export function setupFloatBar(deps: FloatBarDeps) {
   };
   const hideFloat = () => {
     floatBar.hidden = true;
+    fColor.close();
+    fBg.close();
   };
   const scheduleFloatHide = () => {
     window.clearTimeout(floatHideTimer);
@@ -163,6 +159,8 @@ export function setupFloatBar(deps: FloatBarDeps) {
   const teardown = () => {
     document.removeEventListener("mousemove", onFloatMouseMove);
     window.clearTimeout(floatHideTimer);
+    fColor.teardown();
+    fBg.teardown();
   };
   return { teardown };
 }

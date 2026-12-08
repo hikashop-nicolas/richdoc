@@ -109,8 +109,6 @@ const dict: Dict = {
   alignJustify: "양쪽 맞춤",
   textColor: "글꼴 색",
   highlight: "형광펜",
-  removeHighlight: "형광펜 제거",
-  removeParaShading: "단락 음영 제거",
   none: "없음",
   hlYellow: "노랑",
   hlGreen: "녹색",
@@ -779,6 +777,9 @@ const dict: Dict = {
   psLayout: "레이아웃",
   psHeadersNumbers: "머리글과 번호",
   psLook: "테두리와 색",
+  // Colour split buttons (text colour, highlight, paragraph shading).
+  noColor: "색 없음",
+  pickColorFor: "{name}: 색 선택",
 };
 
 export default dict;
