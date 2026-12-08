@@ -2037,8 +2037,9 @@ export function docListSource(bytes: Uint8Array): ListSource | undefined {
   }
 }
 
-/** The source's styles: resolved character props by istd (stc in Word 2) and heading levels. */
-function sourceStyles(bytes: Uint8Array): { chps: Map<number, StyleProps>; levels: Map<number, number>; legacy: boolean } | undefined {
+/** The source's styles: resolved character props by istd (stc in Word 2), heading levels, and the
+ *  font a style naming none takes (STSHI rgftcStandardChpStsh, else the first font). */
+function sourceStyles(bytes: Uint8Array): { chps: Map<number, StyleProps>; levels: Map<number, number>; stdFont?: string } | undefined {
   const w2 = isWord2(bytes);
   const cfb = w2 ? new Map([["WordDocument", bytes]]) : readCfb(bytes);
   const wd = cfb.get("WordDocument");
@@ -2050,23 +2051,25 @@ function sourceStyles(bytes: Uint8Array): { chps: Map<number, StyleProps>; level
   const fonts = parseFontTable(table, sttb.fc, sttb.lcb, fib.ww6);
   const levels = new Map<number, number>();
   const chps = w2 && fib.ww6 ? word2StyleProps(wd, stsh, fonts, fib.ww6, levels) : parseStyleChps(table, stsh.fc, stsh.lcb, fonts, fib.ww6);
-  return { chps, levels: w2 ? levels : parseStyleHeadings(table, stsh.fc, stsh.lcb), legacy: !!fib.ww6 };
+  const cbStshi = !w2 && stsh.lcb >= 16 ? table[stsh.fc]! | (table[stsh.fc + 1]! << 8) : 0;
+  const ftc = cbStshi >= 14 ? table[stsh.fc + 14]! | (table[stsh.fc + 15]! << 8) : 0;
+  return { chps, levels: w2 ? levels : parseStyleHeadings(table, stsh.fc, stsh.lcb), stdFont: fonts[ftc] ?? fonts[0] };
 }
 
 // A CHP sets 10 pt when no style names a size ([MS-DOC] Chp hps default 20)
 const DEFAULT_HPS = 20;
 
-/** The source's Heading 1..9 styles, by level: size (half-points), bold and italic as resolved. */
-export function docHeadingStyles(bytes: Uint8Array): Map<number, { sizeHalf?: number; b?: boolean; i?: boolean }> {
-  const out = new Map<number, { sizeHalf?: number; b?: boolean; i?: boolean }>();
+/** The source's Heading 1..9 styles, by level: size (half-points), font, bold and italic as resolved.
+ *  A heading naming no size or font has Normal's. */
+export function docHeadingStyles(bytes: Uint8Array): Map<number, { sizeHalf?: number; font?: string; b?: boolean; i?: boolean }> {
+  const out = new Map<number, { sizeHalf?: number; font?: string; b?: boolean; i?: boolean }>();
   try {
     const st = sourceStyles(bytes);
     if (!st) return out;
-    // a Word 6 or older heading that names no size has Normal's
-    const normal = st.legacy ? st.chps.get(0)?.chp.sizeHalf ?? DEFAULT_HPS : undefined;
+    const normal = st.chps.get(0)?.chp;
     for (const [istd, sti] of st.levels) {
       const c = st.chps.get(istd)?.chp;
-      if (c && !out.has(sti)) out.set(sti, { sizeHalf: c.sizeHalf ?? normal, b: c.b, i: c.i });
+      if (c && !out.has(sti)) out.set(sti, { sizeHalf: c.sizeHalf ?? normal?.sizeHalf ?? DEFAULT_HPS, font: c.font ?? normal?.font ?? st.stdFont, b: c.b, i: c.i });
     }
   } catch {
     // an unreadable source keeps the default heading styles
@@ -2074,13 +2077,13 @@ export function docHeadingStyles(bytes: Uint8Array): Map<number, { sizeHalf?: nu
   return out;
 }
 
-/** A Word 6 or older source's Normal size and font, which the writer's Normal takes over. */
-export function docLegacyNormal(bytes: Uint8Array): { sizeHalf: number; font?: string } | undefined {
+/** The source's Normal size and font, which the writer's Normal takes over. */
+export function docSourceNormal(bytes: Uint8Array): { sizeHalf: number; font?: string } | undefined {
   try {
     const st = sourceStyles(bytes);
-    if (!st?.legacy) return undefined;
+    if (!st) return undefined;
     const c = st.chps.get(0)?.chp;
-    return { sizeHalf: c?.sizeHalf ?? DEFAULT_HPS, font: c?.font };
+    return { sizeHalf: c?.sizeHalf ?? DEFAULT_HPS, font: c?.font ?? st.stdFont };
   } catch {
     return undefined;
   }
