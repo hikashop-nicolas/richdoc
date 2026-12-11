@@ -227,3 +227,21 @@ describe("docx text frames and list overrides", () => {
     expect(parts.styleCss).toContain("@counter-style rdoc-num-o2-0{system:extends upper-alpha;");
   });
 });
+
+describe("docx list indents", () => {
+  // Each paragraph repeats its level's indent, as Google Docs exports do: 720 twips (48px) a level.
+  const ind = (lvl: number, text: string) => `<w:p><w:pPr><w:numPr><w:ilvl w:val="${lvl}"/><w:numId w:val="1"/></w:numPr><w:ind w:left="${720 * (lvl + 1)}" w:hanging="360"/></w:pPr><w:r><w:t>${text}</w:t></w:r></w:p>`;
+  const num = `<w:abstractNum w:abstractNumId="0">${[0, 1, 2, 3].map((i) => lvl(i, "bullet", "o")).join("")}</w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>`;
+  const d = docx(ind(0, "a") + ind(1, "b") + ind(2, "c") + ind(3, "d") + ind(1, "e"), num);
+
+  it("indents a nested item from its parent, not from the page margin again", () => {
+    const margins = [...docxToParts(d).body.matchAll(/<li style="margin-left:(-?\d+)px/g)].map((m) => Number(m[1]));
+    // 48px from the margin for level 0, 48px more each level; the nested lists give 40px of it
+    expect(margins).toEqual([8, 8, 8, 8, 8]);
+  });
+
+  it("saves each item's indent from the page margin again", () => {
+    const out = strFromU8(unzipSync(htmlToDocx(docxToParts(d).body, d))["word/document.xml"]!);
+    expect([...out.matchAll(/<w:ind w:left="(\d+)"/g)].map((m) => Number(m[1]))).toEqual([720, 1440, 2160, 2880, 1440]);
+  });
+});

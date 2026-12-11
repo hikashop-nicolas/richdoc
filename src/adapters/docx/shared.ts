@@ -94,3 +94,6 @@ export function cutDeepTables(xml: string, max: number): { xml: string; raws: st
   }
   return raws.length ? { xml: out + xml.slice(from), raws } : { xml, raws };
 }
+
+/** The indent each nested <ul>/<ol> adds (the browser's list padding), in px. */
+export const LIST_PAD_PX = 40;
