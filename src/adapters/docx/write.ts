@@ -12,7 +12,7 @@ import { toHex6, fontSizeToHalfPt, firstFontFamily, imageLayoutFromEl, blockBord
 import type { DocDefaultsEdit, ImageLayout, NewStyle, Note, PageBorder, PageGeometry } from "../../core/types";
 import { readDocDefaults, readThemeFonts, rFontsLatin } from "./fonts";
 import type { ThemeFonts } from "./fonts";
-import { W, R, PKG, REL_HYPERLINK, NS_DECLS, FMT0, HL_BY_HEX, JC_BY_ALIGN, MAX_TABLE_DEPTH, cutDeepTables } from "./shared";
+import { W, R, PKG, REL_HYPERLINK, NS_DECLS, FMT0, HL_BY_HEX, JC_BY_ALIGN, MAX_TABLE_DEPTH, LIST_PAD_PX, cutDeepTables } from "./shared";
 import type { Fmt } from "./shared";
 import { EMU_PER_PX, makeContainer, vmlLayoutKey, wrapElement, writeVmlLayout } from "./image-layout";
 import { mathmlToOmml } from "./omml";
@@ -1322,12 +1322,12 @@ function wTabsEl(doc: Document, tabStops: string | null): Element | null {
     return null;
   }
 }
-function makeParagraph(ctx: DocxCtx, src: HTMLElement, opts: { heading?: number; listLevel?: number; listNumId?: string }): Element {
+function makeParagraph(ctx: DocxCtx, src: HTMLElement, opts: { heading?: number; listLevel?: number; listNumId?: string; indentPx?: number }): Element {
   const p = ctx.doc.createElementNS(W, "w:p");
   const rtl = (src.getAttribute("dir") || "").toLowerCase() === "rtl";
   // In a right-to-left paragraph Word's left / right mean start / end.
   const jc = rtl ? ({ left: "right", right: "left" } as Record<string, string>)[src.style.textAlign] ?? JC_BY_ALIGN[src.style.textAlign || ""] : JC_BY_ALIGN[src.style.textAlign || ""];
-  const indentPx = parseFloat(src.style.marginLeft) || 0;
+  const indentPx = opts.indentPx ?? (parseFloat(src.style.marginLeft) || 0);
   const rightPx = parseFloat(src.style.marginRight) || 0;
   const firstPx = parseFloat(src.style.textIndent) || 0; // > 0 first line, < 0 hanging
   // A unitless line-height is a multiple; pt / px is an exact (or at-least) height.
@@ -1854,9 +1854,12 @@ function newOrderedNumId(ctx: DocxCtx, start: number): string {
 
 /** Flatten a (possibly nested) <ul>/<ol> into list paragraphs, carrying the nesting depth as
     w:ilvl and a numId per ordered list (so separate lists restart); recurses into nested lists.
-    A nested ordered list under an ordered ancestor reuses its numId (one sequence across levels). */
-function appendList(ctx: DocxCtx, body: Element, listEl: Element, depth: number, orderedNumId: string | null, forced?: string): void {
+    A nested ordered list under an ordered ancestor reuses its numId (one sequence across levels).
+    An item's margin-left counts from where its nesting puts it and Word's indent from the page
+    margin, so the nesting is added back. `parentLeft` is where the parent item's text starts. */
+function appendList(ctx: DocxCtx, body: Element, listEl: Element, depth: number, orderedNumId: string | null, forced?: string, parentLeft = 0): void {
   const ordered = listEl.tagName.toLowerCase() === "ol";
+  const natural = parentLeft + LIST_PAD_PX;
   // Items that came from the file carry their original numId (data-docx-numid) and keep
   // it, so the file's numbering definitions (roman, custom bullets, multilevel labels)
   // survive a save. A generic definition is minted lazily, only for items without one.
@@ -1865,7 +1868,7 @@ function appendList(ctx: DocxCtx, body: Element, listEl: Element, depth: number,
   for (const li of Array.from(listEl.children)) {
     const tag = li.tagName.toLowerCase();
     // A list that starts below level 0 (or skips a level) nests a list straight inside a list.
-    if (tag === "ul" || tag === "ol") { appendList(ctx, body, li, depth + 1, ordered ? lastId ?? defaultId : null, forced); continue; }
+    if (tag === "ul" || tag === "ol") { appendList(ctx, body, li, depth + 1, ordered ? lastId ?? defaultId : null, forced, natural); continue; }
     if (tag !== "li") continue;
     let numId = forced ?? (li as HTMLElement).getAttribute("data-docx-numid");
     if (!numId) {
@@ -1873,13 +1876,15 @@ function appendList(ctx: DocxCtx, body: Element, listEl: Element, depth: number,
       numId = defaultId;
     }
     lastId = numId;
-    const para = makeParagraph(ctx, li as HTMLElement, { listLevel: Math.min(8, depth), listNumId: numId });
+    const ml = (li as HTMLElement).style.marginLeft;
+    const left = ml !== "" ? natural + (parseFloat(ml) || 0) : natural;
+    const para = makeParagraph(ctx, li as HTMLElement, { listLevel: Math.min(8, depth), listNumId: numId, indentPx: ml !== "" ? Math.max(0, left) : 0 });
     const wrap = li.getAttribute("data-docx-bsdt"); // an item inside a content control
     if (wrap) para.setAttribute(BSDT, wrap);
     body.appendChild(para);
     for (const child of Array.from(li.children)) {
       const ct = child.tagName.toLowerCase();
-      if (ct === "ul" || ct === "ol") appendList(ctx, body, child, depth + 1, ordered ? lastId : null, forced);
+      if (ct === "ul" || ct === "ol") appendList(ctx, body, child, depth + 1, ordered ? lastId : null, forced, left);
     }
   }
 }

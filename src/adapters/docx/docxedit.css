@@ -979,3 +979,5 @@
 }
 /* While a toolbar menu is open the contextual bars step aside instead of covering it. */
 .rdoc-tbmenu-open .docxedit-imgbar { visibility: hidden; }
+/* Each nested list indents by 40px; the reader and writer count list indents with it (LIST_PAD_PX). */
+.docxedit-doc :is(ul, ol) { padding-inline-start: 40px; }

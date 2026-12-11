@@ -6,7 +6,7 @@ import { t } from "../../core/i18n";
 import { bytesToBase64, imageLayoutAttrs, placeholderPictureUrl } from "../../core/util";
 import type { CommentEntry, CommentThread, PageBorder, PageGeometry } from "../../core/types";
 import { columnBreakHtml } from "../../core/page";
-import { W, R, XMLNS, NS_DECLS, IMG_MIME, escapeHtml, escapeAttr, HL_CSS, JC_TO_ALIGN, JC_TO_ALIGN_RTL, RAW_NS, MAX_TABLE_DEPTH, cutDeepTables } from "./shared";
+import { W, R, XMLNS, NS_DECLS, IMG_MIME, escapeHtml, escapeAttr, HL_CSS, JC_TO_ALIGN, JC_TO_ALIGN_RTL, RAW_NS, MAX_TABLE_DEPTH, LIST_PAD_PX, cutDeepTables } from "./shared";
 import { ommlToMathml } from "./omml";
 import { ensureDingsFont } from "./materialdings";
 import { SYMBOL, WEBDINGS, WINGDINGS2, WINGDINGS3 } from "./dingbats";
@@ -1544,9 +1544,12 @@ function blockStyleAttr(info: PInfo): string {
 
 /** Build nested <ul>/<ol> from a flat list of items carrying their nesting level (w:ilvl).
     A deeper item opens new lists inside the current <li>; a shallower one closes them. */
-function buildNestedList(items: { level: number; ordered: boolean; li: string; listStyle?: string; listCls?: string }[], rootStart = 1): string {
+function buildNestedList(items: { level: number; ordered: boolean; li: string; indentPx?: number; listStyle?: string; listCls?: string }[], rootStart = 1): string {
   let html = "";
   const open: string[] = []; // stack of open list tags
+  // A file's indent counts from the page margin, but a nested item already sits inside its
+  // parents' lists, so its margin-left is the indent less where the nesting puts it.
+  const textLeft: (number | undefined)[] = []; // per level: where the open item's text starts
   for (const it of items) {
     const depth = it.level + 1; // number of lists that should be open
     while (open.length > depth) html += `</li></${open.pop()}>`;
@@ -1559,7 +1562,19 @@ function buildNestedList(items: { level: number; ordered: boolean; li: string; l
       html += `<${tag}${startAttr}${lsAttr}${clsAttr}>`;
       open.push(tag);
     }
-    html += `<li${it.li}`;
+    textLeft.length = it.level;
+    let k = it.level - 1;
+    while (k >= 0 && textLeft[k] === undefined) k--;
+    const natural = (k >= 0 ? textLeft[k]! : 0) + (it.level - k) * LIST_PAD_PX;
+    textLeft[it.level] = it.indentPx ?? natural;
+    let li = it.li;
+    if (it.indentPx !== undefined) {
+      const ml = `margin-left:${it.indentPx - natural}px`;
+      const end = li.indexOf(">");
+      const at = li.indexOf(' style="');
+      li = at >= 0 && at < end ? `${li.slice(0, at)} style="${ml};${li.slice(at + 8)}` : ` style="${ml}"${li}`;
+    }
+    html += `<li${li}`;
   }
   while (open.length) html += `</li></${open.pop()}>`;
   return html;
@@ -1653,7 +1668,7 @@ function rawText(xml: string): string {
 /** Render a block container (w:body or a header/footer root) to HTML. */
 function renderBlocks(container: Element, ctx: RenderCtx): string {
   let html = "";
-  let listBuf: { level: number; ordered: boolean; li: string; numId?: string; listStyle?: string; listCls?: string }[] = [];
+  let listBuf: { level: number; ordered: boolean; li: string; indentPx?: number; numId?: string; listStyle?: string; listCls?: string }[] = [];
   // Running count of level-0 items per ordered numId across the document, so a list that
   // continues an earlier one (same numId) gets the right <ol start>, not a fresh 1.
   const numRun = new Map<string, number>();
@@ -1715,7 +1730,7 @@ function renderBlocks(container: Element, ctx: RenderCtx): string {
       // A top-level item of another list (another numId) starts a new list rather than joining.
       const top = listBuf.find((i) => i.level === 0);
       if (info.level === 0 && top && info.numId && top.numId && info.numId !== top.numId) flushList();
-      listBuf.push({ level: info.level, ordered: info.ordered, listStyle: info.listStyle, listCls: info.listCls, numId: info.numId, li: `${sdtAttr}${pbbAttr}${blockStyleAttr(info)}>${inner || "<br>"}` });
+      listBuf.push({ level: info.level, ordered: info.ordered, listStyle: info.listStyle, listCls: info.listCls, numId: info.numId, indentPx: info.indentPx, li: `${sdtAttr}${pbbAttr}${blockStyleAttr({ ...info, indentPx: undefined })}>${inner || "<br>"}` });
       continue;
     }
     flushList();
