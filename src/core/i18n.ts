@@ -26,8 +26,21 @@ const LOADERS: Record<string, () => Promise<{ default: Dict }>> = {
   pl: () => import("./locales/pl"),
   ko: () => import("./locales/ko"),
   tr: () => import("./locales/tr"),
-  // Simplified; also serves a browser asking for zh-TW, since detection matches the base tag.
   zh: () => import("./locales/zh"),
+  nl: () => import("./locales/nl"),
+  sv: () => import("./locales/sv"),
+  nb: () => import("./locales/nb"),
+  da: () => import("./locales/da"),
+  uk: () => import("./locales/uk"),
+  cs: () => import("./locales/cs"),
+  sk: () => import("./locales/sk"),
+  bg: () => import("./locales/bg"),
+  sr: () => import("./locales/sr"),
+  hr: () => import("./locales/hr"),
+  he: () => import("./locales/he"),
+  ar: () => import("./locales/ar"),
+  fa: () => import("./locales/fa"),
+  "zh-TW": () => import("./locales/zh-TW"),
 };
 
 const loaded: Record<string, Dict> = { en };
@@ -49,7 +62,7 @@ export function getLocale(): string {
 export function detectLocale(): string {
   const prefs = (typeof navigator !== "undefined" && navigator.languages) || ["en"];
   for (const tag of prefs) {
-    const base = tag.toLowerCase().split("-")[0]!;
+    const base = localeOf(tag);
     if (base === "en" || LOADERS[base]) return base;
   }
   return "en";
@@ -64,7 +77,7 @@ export async function setLocale(code: string): Promise<void> {
 }
 
 async function applyLocale(code: string): Promise<void> {
-  const base = code.toLowerCase().split("-")[0]!;
+  const base = localeOf(code);
   if (base === "en" || !LOADERS[base]) {
     active = en;
     activeCode = "en";
@@ -87,10 +100,10 @@ async function applyLocale(code: string): Promise<void> {
     MM), from the tag set or else the browser's first tag of the same language; cm otherwise. */
 export function rulerUnit(): "cm" | "in" {
   const region = (tag: string) => tag.split(/[-_]/).slice(1).find((p) => /^[A-Za-z]{2}$/.test(p))?.toUpperCase();
-  let r = activeTag.toLowerCase().split("-")[0] === activeCode ? region(activeTag) : undefined;
+  let r = localeOf(activeTag) === activeCode ? region(activeTag) : undefined;
   if (!r) {
     const prefs = (typeof navigator !== "undefined" && navigator.languages) || [];
-    r = prefs.filter((p) => p.toLowerCase().split("-")[0] === activeCode).map(region).find(Boolean);
+    r = prefs.filter((p) => localeOf(p) === activeCode).map(region).find(Boolean);
   }
   return r === "US" || r === "LR" || r === "MM" ? "in" : "cm";
 }
@@ -104,4 +117,13 @@ export function t(key: string, params?: Record<string, string | number>): string
   let s = active[key] ?? en[key] ?? key;
   if (params) s = s.replace(/\{(\w+)\}/g, (_, k: string) => (k in params ? String(params[k]) : `{${k}}`));
   return s;
+}
+
+/** Dictionary code for a language tag: zh-TW/HK/MO/Hant is Traditional Chinese, no/nn Bokmål, iw Hebrew. */
+function localeOf(tag: string): string {
+  const parts = tag.toLowerCase().split("-");
+  const base = parts[0]!;
+  if (base === "zh" && parts.some((p) => p === "tw" || p === "hk" || p === "mo" || p === "hant")) return "zh-TW";
+  if (base === "no" || base === "nn") return "nb";
+  return base === "iw" ? "he" : base;
 }

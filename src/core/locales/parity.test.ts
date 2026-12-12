@@ -13,8 +13,22 @@ import pt from "./pt";
 import ru from "./ru";
 import tr from "./tr";
 import zh from "./zh";
+import nl from "./nl";
+import sv from "./sv";
+import nb from "./nb";
+import da from "./da";
+import uk from "./uk";
+import cs from "./cs";
+import sk from "./sk";
+import bg from "./bg";
+import sr from "./sr";
+import hr from "./hr";
+import he from "./he";
+import ar from "./ar";
+import fa from "./fa";
+import zhTW from "./zh-TW";
 
-const LOCALES: Record<string, Dict> = { de, es, fr, it: itDict, ja, ko, pl, pt, ru, tr, zh };
+const LOCALES: Record<string, Dict> = { de, es, fr, it: itDict, ja, ko, pl, pt, ru, tr, zh, nl, sv, nb, da, uk, cs, sk, bg, sr, hr, he, ar, fa, "zh-TW": zhTW };
 const placeholders = (s: string) => [...s.matchAll(/\{\w+\}|%\d/g)].map((m) => m[0]).sort();
 
 describe("locale parity with en.ts", () => {
