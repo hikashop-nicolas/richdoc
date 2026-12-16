@@ -245,14 +245,18 @@ export function setupToolbar(deps: ToolbarDeps) {
   sizeSel.className = "docxedit-tb-size";
   sizeSel.title = t("size");
   sizeSel.setAttribute("aria-label", t("size"));
-  sizeSel.setAttribute("role", "combobox");
   sizeSel.placeholder = t("size");
-  const sizeList = document.createElement("datalist");
-  sizeList.id = `rdoc-sizes-${Math.random().toString(36).slice(2, 8)}`;
+  // The sizes are a real select beside the box: Android's web view shows no datalist.
+  const sizeList = document.createElement("select");
+  sizeList.className = "docxedit-tb-sizes";
+  sizeList.title = t("size");
+  sizeList.setAttribute("aria-label", t("size"));
   for (const v of SIZES) sizeList.appendChild(new Option(v, v));
-  sizeSel.setAttribute("list", sizeList.id);
+  sizeList.selectedIndex = -1;
+  const sizeBox = document.createElement("span");
+  sizeBox.className = "docxedit-tb-sizebox";
+  sizeBox.append(sizeSel, sizeList);
   let applied = ""; // Enter applies, and leaving the box then reports the same change again
-  let before = "";
   const applySize = (): void => {
     const v = parseFloat(sizeSel.value.replace(",", "."));
     if (!(v >= 1 && v <= 1638)) return;
@@ -264,26 +268,24 @@ export function setupToolbar(deps: ToolbarDeps) {
     styleSel("fontSize", `${pt}pt`);
   };
   sizeSel.addEventListener("mousedown", captureSel);
-  // Emptied while in use: the list only offers the sizes that match what is in the box.
   sizeSel.addEventListener("focus", () => {
     captureSel();
     applied = "";
-    before = sizeSel.value;
-    sizeSel.placeholder = before || t("size");
-    sizeSel.value = "";
-  });
-  sizeSel.addEventListener("blur", () => {
-    sizeSel.placeholder = t("size");
-    if (!sizeSel.value) sizeSel.value = before;
+    sizeSel.select(); // typing replaces the size
   });
   sizeSel.addEventListener("change", applySize);
-  sizeSel.addEventListener("input", (e) => {
+  sizeSel.addEventListener("input", () => { applied = ""; });
+  sizeList.addEventListener("mousedown", captureSel);
+  sizeList.addEventListener("focus", captureSel);
+  sizeList.addEventListener("change", () => {
+    sizeSel.value = sizeList.value;
+    sizeList.selectedIndex = -1; // so the same size can be picked again
     applied = "";
-    if (!(e as InputEvent).inputType || (e as InputEvent).inputType === "insertReplacementText") applySize(); // picked from the list
+    applySize();
   });
   sizeSel.addEventListener("keydown", (e) => {
     if (e.key === "Enter") { e.preventDefault(); applySize(); }
-    else if (e.key === "Escape") { e.preventDefault(); sizeSel.value = ""; restoreSel(); getActiveEl().focus(); }
+    else if (e.key === "Escape") { e.preventDefault(); restoreSel(); getActiveEl().focus(); }
   });
 
   // A new (empty) document gets a default font + size, shown in the pickers and applied so
@@ -2044,7 +2046,7 @@ export function setupToolbar(deps: ToolbarDeps) {
 
   // Two clusters collapse into a single dropdown button when the toolbar runs out of room:
   // the character-formatting controls ("style"), and the insert controls.
-  const styleSrc: (HTMLElement | null)[] = [boldBtn, italicBtn, underlineBtn, strikeBtn, supBtn, subBtn, smallCapsBtn, allCapsBtn, textBtn, painterBtn, clearBtn, caps.textColor ? fontSplit.el : null, caps.textColor ? hiliteSplit.el : null, caps.fontControls ? fontSel : null, caps.fontControls ? sizeSel : null];
+  const styleSrc: (HTMLElement | null)[] = [boldBtn, italicBtn, underlineBtn, strikeBtn, supBtn, subBtn, smallCapsBtn, allCapsBtn, textBtn, painterBtn, clearBtn, caps.textColor ? fontSplit.el : null, caps.textColor ? hiliteSplit.el : null, caps.fontControls ? fontSel : null, caps.fontControls ? sizeBox : null];
   const styleControls = styleSrc.filter((n): n is HTMLElement => n != null);
   // A collapsible cluster: a slot that holds the controls inline or a group button + a popover.
   const makeGroup = (controls: HTMLElement[], svg: string, title: string) => {
@@ -2144,7 +2146,7 @@ export function setupToolbar(deps: ToolbarDeps) {
   };
   document.addEventListener("click", closeOverflow);
   toolbar.append(...toolbarItems, moreBtn);
-  wrap.append(sizeList, clipMenu, overflow, styleGroup.menu, insert.menu, tablePicker, lineSpacingMenu, fieldsMenu, shapesMenu, listMenu, borderMenu);
+  wrap.append(clipMenu, overflow, styleGroup.menu, insert.menu, tablePicker, lineSpacingMenu, fieldsMenu, shapesMenu, listMenu, borderMenu);
   // Any toolbar menu open: the contextual bars (table, picture, header/footer...) step aside (CSS).
   const tbMenus = [clipMenu, overflow, styleGroup.menu, insert.menu, tablePicker, lineSpacingMenu, fieldsMenu, shapesMenu, listMenu, borderMenu, paraPop.el, textPop.el, fontSplit.menu, hiliteSplit.menu, ...(shadeSplit ? [shadeSplit.menu] : [])];
   const syncMenuOpen = (): void => { wrap.classList.toggle("rdoc-tbmenu-open", tbMenus.some((m) => !m.hidden)); };

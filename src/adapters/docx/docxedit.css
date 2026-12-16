@@ -958,6 +958,10 @@
 .docxedit-doc [data-rdoc-pbb="1"]::before { content: ""; position: absolute; left: 0; right: 0; top: -5px; border-top: 1px dashed #9aa3ad; pointer-events: none; }
 .docxedit-toolbar input.docxedit-tb-size { font: inherit; width: 52px; height: 28px; box-sizing: border-box; padding: 3px 6px; background: var(--rdoc-btn, #3a3f47); color: var(--rdoc-text, #e6e6e6); border: 1px solid var(--rdoc-btn-border, #4a4f57); border-radius: 5px; }
 .docxedit-toolbar input.docxedit-tb-size:focus-visible { outline: 2px solid #fff; outline-offset: 1px; }
+.docxedit-toolbar .docxedit-tb-sizebox { display: inline-flex; align-items: stretch; }
+.docxedit-toolbar .docxedit-tb-sizebox input.docxedit-tb-size { width: 44px; border-start-end-radius: 0; border-end-end-radius: 0; }
+.docxedit-toolbar select.docxedit-tb-sizes { appearance: none; width: 26px; min-width: 0; height: 28px; padding: 0; margin: 0; border-inline-start: 0; border-start-start-radius: 0; border-end-start-radius: 0; color: transparent; background: linear-gradient(45deg, transparent 50%, var(--rdoc-text, #e6e6e6) 50%) 8px 11px / 5px 5px no-repeat, linear-gradient(-45deg, transparent 50%, var(--rdoc-text, #e6e6e6) 50%) 12px 11px / 5px 5px no-repeat, var(--rdoc-btn, #3a3f47); }
+.docxedit-toolbar select.docxedit-tb-sizes option { color: var(--rdoc-text, #e6e6e6); background: var(--rdoc-btn, #3a3f47); }
 .docxedit-text-pop .docxedit-dialog-row[role="group"] { gap: 2px; }
 /* Table picker: any size by fields, a keyboard focus ring, bigger squares for touch. */
 .docxedit-table-size { display: flex; align-items: flex-end; gap: 6px; margin-top: 8px; }

@@ -289,14 +289,18 @@ describe("text options", () => {
     }
   });
 
-  it("offers every size, and keeps the current one when left alone", () => {
+  it("applies a size picked from the list, the same one twice too", () => {
     const m = mount();
-    const size = m.host.querySelector<HTMLInputElement>('input[aria-label="Size"]')!;
-    size.value = "12";
-    size.dispatchEvent(new Event("focus"));
-    expect([size.value, size.placeholder]).toEqual(["", "12"]);
-    size.dispatchEvent(new Event("blur"));
-    expect(size.value).toBe("12");
+    const list = m.host.querySelector<HTMLSelectElement>('select[aria-label="Size"]')!;
+    expect(list.previousElementSibling).toBe(m.host.querySelector('input[aria-label="Size"]')); // beside its box
+    for (const word of ["one", "two"]) {
+      m.select(word);
+      list.dispatchEvent(new Event("focus"));
+      list.value = "24";
+      list.dispatchEvent(new Event("change"));
+    }
+    expect(Array.from(m.doc.querySelectorAll<HTMLElement>("span[style*='font-size']"), (e) => [e.textContent, e.style.fontSize])).toEqual([["one", "24pt"], ["two", "24pt"]]);
+    expect(m.host.querySelector<HTMLInputElement>('input[aria-label="Size"]')!.value).toBe("24");
     m.done();
   });
 });
