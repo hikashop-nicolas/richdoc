@@ -116,15 +116,44 @@ export function setupToolbar(deps: ToolbarDeps) {
       ? `${opts.alt ? "⌥" : ""}${opts.shift ? "⇧" : ""}⌘${key.toUpperCase()}`
       : `Ctrl+${opts.alt ? "Alt+" : ""}${opts.shift ? "Shift+" : ""}${key.toUpperCase()}`;
   const withSc = (title: string, key: string, opts?: { shift?: boolean; alt?: boolean }): string => `${title} (${sc(key, opts)})`;
+  // A size chosen with nothing selected: the browser marks what is typed next with its own largest
+  // size, as it does for bold, and the mark is then given the real size.
+  let nextSize: { val: string; node: Node; offset: number } | null = null;
+  const sizeNextTyping = (val: string, at: Range): void => {
+    document.execCommand("styleWithCSS", false, "true");
+    document.execCommand("fontSize", false, "7");
+    const now = window.getSelection()?.rangeCount ? window.getSelection()!.getRangeAt(0) : at;
+    nextSize = { val, node: now.startContainer, offset: now.startOffset };
+    syncToolbarState();
+  };
+  /** The chosen size, while the caret has not moved from where it was chosen. */
+  const waitingSize = (): string | null => {
+    const sel = window.getSelection();
+    return nextSize && sel?.isCollapsed && sel.anchorNode === nextSize.node && sel.anchorOffset === nextSize.offset ? nextSize.val : null;
+  };
+  wrap.addEventListener("input", (e) => {
+    if (!nextSize || !inEditingHost(e.target as HTMLElement)) return;
+    const val = nextSize.val;
+    for (const el of Array.from((e.target as HTMLElement).querySelectorAll<HTMLElement>("[style*='xxx-large'], font[size='7']"))) {
+      el.removeAttribute("size");
+      el.style.fontSize = val;
+      el.style.setProperty("--rdoc-ea-size", val);
+    }
+    nextSize = null;
+    syncToolbarState();
+  }, true);
   // Wrap the current selection in a span carrying one CSS property (for font size, which
-  // has no execCommand equivalent in CSS mode). No-op on a collapsed selection.
+  // has no execCommand equivalent in CSS mode). With only a caret, a size waits for the next typing.
   const styleSel = (prop: string, val: string) => {
     lastAction = () => { beginFormatChange(); styleSel(prop, val); };
     getActiveEl().focus();
     const sel = window.getSelection();
     if (!sel || !sel.rangeCount) return;
     const range = sel.getRangeAt(0);
-    if (range.collapsed) return;
+    if (range.collapsed) {
+      if (prop === "fontSize") sizeNextTyping(val, range);
+      return;
+    }
     const span = document.createElement("span");
     (span.style as unknown as Record<string, string>)[prop] = val;
     // A size set here applies to East Asian text too (its own size otherwise wins, see odt).
@@ -222,22 +251,39 @@ export function setupToolbar(deps: ToolbarDeps) {
   sizeList.id = `rdoc-sizes-${Math.random().toString(36).slice(2, 8)}`;
   for (const v of SIZES) sizeList.appendChild(new Option(v, v));
   sizeSel.setAttribute("list", sizeList.id);
+  let applied = ""; // Enter applies, and leaving the box then reports the same change again
+  let before = "";
   const applySize = (): void => {
     const v = parseFloat(sizeSel.value.replace(",", "."));
     if (!(v >= 1 && v <= 1638)) return;
     const pt = String(Math.round(v * 2) / 2); // Word sizes go by half points
-    sizeSel.value = pt;
+    if (applied === pt) return;
+    sizeSel.value = applied = pt;
     restoreSel();
     beginFormatChange();
     styleSel("fontSize", `${pt}pt`);
   };
   sizeSel.addEventListener("mousedown", captureSel);
-  sizeSel.addEventListener("focus", captureSel);
+  // Emptied while in use: the list only offers the sizes that match what is in the box.
+  sizeSel.addEventListener("focus", () => {
+    captureSel();
+    applied = "";
+    before = sizeSel.value;
+    sizeSel.placeholder = before || t("size");
+    sizeSel.value = "";
+  });
+  sizeSel.addEventListener("blur", () => {
+    sizeSel.placeholder = t("size");
+    if (!sizeSel.value) sizeSel.value = before;
+  });
   sizeSel.addEventListener("change", applySize);
-  sizeSel.addEventListener("input", (e) => { if (!(e as InputEvent).inputType || (e as InputEvent).inputType === "insertReplacementText") applySize(); }); // picked from the list
+  sizeSel.addEventListener("input", (e) => {
+    applied = "";
+    if (!(e as InputEvent).inputType || (e as InputEvent).inputType === "insertReplacementText") applySize(); // picked from the list
+  });
   sizeSel.addEventListener("keydown", (e) => {
     if (e.key === "Enter") { e.preventDefault(); applySize(); }
-    else if (e.key === "Escape") { e.preventDefault(); restoreSel(); getActiveEl().focus(); }
+    else if (e.key === "Escape") { e.preventDefault(); sizeSel.value = ""; restoreSel(); getActiveEl().focus(); }
   });
 
   // A new (empty) document gets a default font + size, shown in the pickers and applied so
@@ -1735,7 +1781,7 @@ export function setupToolbar(deps: ToolbarDeps) {
     if (caps.fontControls) {
       const fam = firstFontFamily(cs.fontFamily);
       fontPicker.set(fam && fontPicker.has(fam) ? fam : "");
-      const hp = fontSizeToHalfPt(cs.fontSize);
+      const hp = fontSizeToHalfPt(waitingSize() ?? cs.fontSize);
       if (document.activeElement !== sizeSel) sizeSel.value = hp ? String(hp / 2) : "";
     }
     styles?.syncStyleState(el); // paragraph + character style dropdowns

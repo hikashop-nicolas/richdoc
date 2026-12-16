@@ -260,6 +260,45 @@ describe("text options", () => {
     expect(m.doc.querySelector<HTMLElement>("span[style*='font-size']")!.style.fontSize).toBe("10.5pt");
     m.done();
   });
+
+  it("gives a size chosen with only a caret to what is typed next", () => {
+    const m = mount();
+    const d = document as unknown as { execCommand: (c: string, u?: boolean, v?: string) => boolean };
+    const orig = d.execCommand, calls: string[] = [];
+    d.execCommand = (c, _u, v) => { calls.push(`${c}:${v}`); return true; };
+    try {
+      m.select("two");
+      getSelection()!.collapseToEnd();
+      const size = m.host.querySelector<HTMLInputElement>('input[aria-label="Size"]')!;
+      size.dispatchEvent(new Event("focus"));
+      size.value = "24";
+      size.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter" }));
+      size.dispatchEvent(new Event("change")); // the box reports it again when left
+      expect(calls.filter((c) => c.startsWith("fontSize"))).toEqual(["fontSize:7"]);
+      expect(size.value).toBe("24");
+      // What the browser then makes of the typing.
+      const span = document.createElement("span");
+      span.setAttribute("style", "font-size: xxx-large");
+      span.textContent = "new";
+      getSelection()!.getRangeAt(0).insertNode(span);
+      m.doc.dispatchEvent(new Event("input", { bubbles: true }));
+      expect(span.style.fontSize).toBe("24pt");
+    } finally {
+      d.execCommand = orig;
+      m.done();
+    }
+  });
+
+  it("offers every size, and keeps the current one when left alone", () => {
+    const m = mount();
+    const size = m.host.querySelector<HTMLInputElement>('input[aria-label="Size"]')!;
+    size.value = "12";
+    size.dispatchEvent(new Event("focus"));
+    expect([size.value, size.placeholder]).toEqual(["", "12"]);
+    size.dispatchEvent(new Event("blur"));
+    expect(size.value).toBe("12");
+    m.done();
+  });
 });
 
 describe("Word shortcuts", () => {
