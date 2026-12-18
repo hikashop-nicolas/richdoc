@@ -20,6 +20,10 @@
       "types": "./dist/adapters/odt/index.d.ts",
       "import": "./dist/adapters/odt/index.js"
     },
+    "./metafile": {
+      "types": "./dist/adapters/docx/metafile.d.ts",
+      "import": "./dist/adapters/docx/metafile.js"
+    },
     "./docx.css": "./dist/adapters/docx/docxedit.css"
   },
   "files": [
