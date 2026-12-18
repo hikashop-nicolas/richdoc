@@ -1,4 +1,4 @@
-import { beforeAll, describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it, vi } from "vitest";
 import { strFromU8, strToU8, unzipSync, zipSync } from "fflate";
 import { createDocxAdapter, createDocxEditor, docxToParts, htmlToDocx } from "./index";
 
@@ -124,4 +124,26 @@ describe("docx fonts", () => {
     expect(parts.defaultFont).toBe("Georgia");
     expect(parts.defaultSizeHalfPt).toBe(24);
   });
+});
+
+it("reads styles once per import, with no defaults leaking to the next document", () => {
+  const parse = vi.spyOn(DOMParser.prototype, "parseFromString");
+  try {
+    expect(createDocxAdapter(wordDocx("<w:p/>")).read().defaultFont).toBe("Calibri");
+    expect(createDocxAdapter(BLANK).read().defaultFont).toBeUndefined();
+    expect(parse.mock.calls.filter(([xml]) => xml === STYLES)).toHaveLength(1);
+  } finally {
+    parse.mockRestore();
+  }
+});
+
+it("preserves changed cell properties after a run of identical ones", () => {
+  const cell = (color: string) => `<w:tc><w:tcPr><w:shd w:fill="${color}"/></w:tcPr><w:p/></w:tc>`;
+  const html = docxToParts(wordDocx(`<w:tbl><w:tr>${cell("112233").repeat(2)}${cell("ABCDEF")}</w:tr></w:tbl>`)).body;
+  const root = document.createElement("div");
+  root.innerHTML = html;
+  const props = Array.from(root.querySelectorAll("td"), td => td.getAttribute("data-docx-tcpr"));
+  expect(props[0]).toContain("112233");
+  expect(props[1]).toEqual(props[0]);
+  expect(props[2]).toContain("ABCDEF");
 });

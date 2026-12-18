@@ -12,10 +12,9 @@ import { zipNames } from "../../core/zip";
 import "./docxedit.css";
 import { W } from "./shared";
 import { docxToParts, loadEmbeddedFonts } from "./read";
-import { readAutoHyphenation, readDocDefaults, readThemeColors } from "./fonts";
+import { readAutoHyphenation, readThemeColors } from "./fonts";
 import { chartHooks } from "./charts";
 import { docxShapeHooks } from "./shape-hooks";
-import type { DocDefaults } from "./fonts";
 import type { DocxParts } from "./read";
 import { htmlToDocxAsync } from "./write";
 
@@ -73,17 +72,16 @@ export function createDocxAdapter(bytes: Uint8Array, preunzipped?: Record<string
     read(): RichDoc {
       // Let a parse failure propagate: the engine latches the editor read-only so a
       // blank surface can never overwrite the real file on save.
-      const parts: DocxParts = docxToParts(bytes, preunzipped);
+      const fileMap = preunzipped ?? unzipSync(bytes);
+      const parts: DocxParts = docxToParts(bytes, fileMap);
       let fontCss = "";
       let fontUrls: string[] = [];
-      let defs: DocDefaults = {};
+      const defs = parts.defaults ?? {};
       let hyphenate = false;
       try {
-        const fileMap = preunzipped ?? unzipSync(bytes);
         const ff = loadEmbeddedFonts(fileMap);
         fontCss = ff.css;
         fontUrls = ff.urls;
-        defs = readDocDefaults(fileMap);
         hyphenate = readAutoHyphenation(fileMap);
       } catch {
         /* no embedded fonts */

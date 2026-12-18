@@ -400,10 +400,9 @@ let TBL_STYLES = new Map<string, TblStyle>();
 // Paragraph styles that number their paragraphs (w:pPr/w:numPr in the style, along basedOn),
 // such as Word's "List Number" / "List Bullet": styleId -> numId + level. Set by docxToParts.
 let STYLE_NUM = new Map<string, { numId: string; level: number }>();
-function readStyleNumbering(stylesXml: Uint8Array | undefined): Map<string, { numId: string; level: number }> {
+function readStyleNumbering(doc: Document | undefined): Map<string, { numId: string; level: number }> {
   const out = new Map<string, { numId: string; level: number }>();
-  if (!stylesXml) return out;
-  const doc = new DOMParser().parseFromString(strFromU8(stylesXml), "application/xml");
+  if (!doc) return out;
   const byId = new Map<string, Element>();
   for (const st of Array.from(doc.getElementsByTagName("w:style"))) {
     if ((st.getAttribute("w:type") ?? "paragraph") === "paragraph" && st.getAttribute("w:styleId")) byId.set(st.getAttribute("w:styleId")!, st);
@@ -425,10 +424,9 @@ function readStyleNumbering(stylesXml: Uint8Array | undefined): Map<string, { nu
 let STYLE_HEADING = new Map<string, number>();
 // Paragraph styles whose paragraphs start a new page (w:pageBreakBefore along basedOn).
 let STYLE_PBB = new Set<string>();
-function readStyleHeadings(stylesXml: Uint8Array | undefined, pbb?: Set<string>): Map<string, number> {
+function readStyleHeadings(doc: Document | undefined, pbb?: Set<string>): Map<string, number> {
   const out = new Map<string, number>();
-  if (!stylesXml) return out;
-  const doc = new DOMParser().parseFromString(strFromU8(stylesXml), "application/xml");
+  if (!doc) return out;
   const byId = new Map<string, Element>();
   for (const st of Array.from(doc.getElementsByTagName("w:style"))) {
     if ((st.getAttribute("w:type") ?? "paragraph") === "paragraph" && st.getAttribute("w:styleId")) byId.set(st.getAttribute("w:styleId")!, st);
@@ -462,10 +460,9 @@ const fillOf = (tcPr: Element | undefined): string | undefined => {
 const bordersOf = (el: Element | undefined, into: Map<string, Element>): void => {
   for (const b of Array.from(el?.children ?? [])) into.set(b.tagName, b);
 };
-function readTableStyles(stylesXml: Uint8Array | undefined): Map<string, TblStyle> {
+function readTableStyles(doc: Document | undefined): Map<string, TblStyle> {
   const out = new Map<string, TblStyle>();
-  if (!stylesXml) return out;
-  const doc = new DOMParser().parseFromString(strFromU8(stylesXml), "application/xml");
+  if (!doc) return out;
   const byId = new Map<string, Element>();
   for (const st of Array.from(doc.getElementsByTagName("w:style"))) {
     if (st.getAttribute("w:type") === "table" && st.getAttribute("w:styleId")) byId.set(st.getAttribute("w:styleId")!, st);
@@ -654,6 +651,18 @@ function tableHtml(tbl: Element, ctxIn: RenderCtx): string {
   // Column widths from w:tblGrid (twips -> px), only when the grid matches the cells.
   const gridW = kids(tblGrid, "w:gridCol").map((g) => twipToPx(g.getAttribute("w:w")) ?? 0);
   const colPx = gridW.length === totalCols && gridW.every((w) => w > 0) ? gridW.map((w) => Math.round(w)) : [];
+  // Consecutive cells often repeat the entire property tree. Reuse its escaped
+  // standalone XML only on exact DOM equality, scoped to this table.
+  let previousPr: Element | undefined;
+  let previousAttr = "";
+  const cellProperties = (pr: Element | undefined): string => {
+    if (!pr) return "";
+    if (!previousPr?.isEqualNode(pr)) {
+      previousPr = pr;
+      previousAttr = propAttr("tcpr", pr);
+    }
+    return previousAttr;
+  };
   let rows = "";
   let thead = "";
   let head = 0;
@@ -714,7 +723,7 @@ function tableHtml(tbl: Element, ctxIn: RenderCtx): string {
       if (rowH?.exact) box.push(`max-height:${rowH.px}px;overflow:hidden`);
       const boxAttr = box.length ? ` style="${box.join(";")}"` : "";
       const rev = kid(ci.tcPr, "w:cellIns") ? ' class="docx-cell-ins"' : kid(ci.tcPr, "w:cellDel") ? ' class="docx-cell-del"' : "";
-      cells += `<td${cs}${rs}${rev}${bg}${propAttr("tcpr", ci.tcPr)}${borders}><div class="docx-cell" contenteditable="true"${boxAttr}>${inner || "<br>"}</div></td>`;
+      cells += `<td${cs}${rs}${rev}${bg}${cellProperties(ci.tcPr)}${borders}><div class="docx-cell" contenteditable="true"${boxAttr}>${inner || "<br>"}</div></td>`;
     }
     // Row height (exact or at least) and a tracked row insertion / deletion, shown.
     const rowRev = kid(trPr, "w:ins") ? "ins" : kid(trPr, "w:del") ? "del" : "";
@@ -1978,6 +1987,7 @@ function refTarget(sectPr: Element | undefined, tag: string, rels: Map<string, s
 }
 
 export interface DocxParts {
+  defaults?: import("./fonts").DocDefaults;
   body: string;
   header: string;
   footer: string;
@@ -2103,15 +2113,14 @@ const atLeastCss = (sel: string): string => `${sel} *{line-height:normal}\n`;
 /** Read named paragraph and character styles from styles.xml into picker lists plus the CSS
     that gives each its appearance (keyed on data-rdoc-style / data-rdoc-cstyle), resolving the
     w:basedOn chain. Character styles contribute run properties only. */
-function readStyles(stylesXml: Uint8Array | undefined): {
+function readStyles(doc: Document | undefined): {
   paragraphStyles: { id: string; name: string }[];
   characterStyles: { id: string; name: string }[];
   styleDefs: { id: string; kind: "paragraph" | "character"; css: Record<string, string> }[];
   css: string;
   noteCss: string;
 } {
-  if (!stylesXml) return { paragraphStyles: [], characterStyles: [], styleDefs: [], css: "", noteCss: "" };
-  const doc = new DOMParser().parseFromString(strFromU8(stylesXml), "application/xml");
+  if (!doc) return { paragraphStyles: [], characterStyles: [], styleDefs: [], css: "", noteCss: "" };
   const wv = (el: Element | undefined, name: string): string | null => el?.getAttributeNS(W, name) ?? el?.getAttribute("w:" + name) ?? null;
   const paraById = new Map<string, Element>();
   const charById = new Map<string, Element>();
@@ -2287,10 +2296,13 @@ export function docxToParts(bytes: Uint8Array, preunzipped?: Record<string, Uint
   const files = preunzipped ?? unzipSync(bytes);
   THEME = readThemeFonts(files);
   THEME_COLORS = readThemeColors(files);
-  TBL_STYLES = readTableStyles(files["word/styles.xml"]);
-  STYLE_NUM = readStyleNumbering(files["word/styles.xml"]);
+  // All style readers use the same read-only DOM for this import.
+  const xml = files["word/styles.xml"];
+  const styles = xml ? new DOMParser().parseFromString(strFromU8(xml), "application/xml") : undefined;
+  TBL_STYLES = readTableStyles(styles);
+  STYLE_NUM = readStyleNumbering(styles);
   STYLE_PBB = new Set();
-  STYLE_HEADING = readStyleHeadings(files["word/styles.xml"], STYLE_PBB);
+  STYLE_HEADING = readStyleHeadings(styles, STYLE_PBB);
   const docXml = files["word/document.xml"];
   if (!docXml) return empty;
   const cut = cutDeepTables(strFromU8(docXml), MAX_TABLE_DEPTH);
@@ -2381,7 +2393,7 @@ export function docxToParts(bytes: Uint8Array, preunzipped?: Record<string, Uint
       parentThread.replies.push(entry(id));
     }
   }
-  const ps = readStyles(files["word/styles.xml"]);
+  const ps = readStyles(styles);
   // The page colour (w:background), shown on the page cards.
   const bg = kid(doc.documentElement ?? undefined, "w:background")?.getAttribute("w:color");
   // A page colour with no section geometry still needs a page to ride on (Word's default Letter).
@@ -2403,6 +2415,7 @@ export function docxToParts(bytes: Uint8Array, preunzipped?: Record<string, Uint
   };
   const fnFmt = noteFmt("w:footnotePr"), enFmt = noteFmt("w:endnotePr");
   return {
+    defaults: readDocDefaults(files, THEME, styles),
     body: html || "<p><br></p>",
     header: renderRefPart(files, headerTarget),
     footer: renderRefPart(files, footerTarget),

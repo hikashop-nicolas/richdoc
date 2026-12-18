@@ -2123,6 +2123,8 @@ export function createRichEditor(container: HTMLElement, adapter: Adapter, optio
       },
     };
   };
+  // Include comment cards in the first undo snapshot without serializing the body twice.
+  for (const thread of parts.comments) addThreadCard(thread);
   const history = setupHistory({
     doc,
     cleanBody,
@@ -2332,8 +2334,6 @@ export function createRichEditor(container: HTMLElement, adapter: Adapter, optio
     });
   }
 
-  for (const thread of parts.comments) addThreadCard(thread);
-  history.rebase(); // the comment cards are part of the undoable state from the start
   // Lay out pages + comment cards now and once the layout settles (rAF is throttled in
   // background tabs, so also use a timeout), and again whenever heights can shift: after
   // fonts and images load, on container width change, and (debounced) on every edit.

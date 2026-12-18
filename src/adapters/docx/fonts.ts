@@ -70,10 +70,10 @@ const childEl = (el: Element | undefined | null, tag: string): Element | undefin
 
 /** Resolve the document default font/size: docDefaults, then the default paragraph style
     (Word's "Normal") with its basedOn chain, theme references resolved. */
-export function readDocDefaults(files: Record<string, Uint8Array>, theme: ThemeFonts = readThemeFonts(files)): DocDefaults {
+export function readDocDefaults(files: Record<string, Uint8Array>, theme: ThemeFonts = readThemeFonts(files), styles?: Document): DocDefaults {
   const sx = files["word/styles.xml"];
   if (!sx) return {};
-  const doc = parse(sx);
+  const doc = styles ?? parse(sx);
   const out: DocDefaults = {};
   const apply = (rPr: Element | undefined) => {
     if (!rPr) return;

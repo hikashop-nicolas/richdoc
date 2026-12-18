@@ -85,12 +85,14 @@ export function setupHistory({ doc, cleanBody, charOffsetIn, placeCaret, onResto
     return { block: idx, off: charOffsetIn(blocks[idx]!, r.startContainer, r.startOffset) };
   };
 
-  const snap = (): Snap => ({ html: intern(cleanBody()), caret: captureCaret(), extra: captureExtra?.() ?? null });
+  const snap = (caret = captureCaret()): Snap => ({ html: intern(cleanBody()), caret, extra: captureExtra?.() ?? null });
   const same = (a: Snap, b: Snap): boolean => a.html === b.html && a.extra?.sig === b.extra?.sig;
 
   const undoStack: Snap[] = [];
   const redoStack: Snap[] = [];
-  let base = snap(); // the state at the last recorded boundary
+  // The newly mounted body has no caret yet. Querying the selection here forces
+  // a full layout in WebView just before pagination changes the geometry.
+  let base = snap(null);
   let pendingKey: string | null = null;
   let restoring = false;
   let composing = false;
@@ -190,10 +192,6 @@ export function setupHistory({ doc, cleanBody, charOffsetIn, placeCaret, onResto
     redo,
     canUndo: () => undoStack.length > 0 || pendingKey !== null,
     canRedo: () => redoStack.length > 0,
-    /** Take the current state as the starting point (after mount-time setup that is not an edit). */
-    rebase: () => {
-      if (!undoStack.length && !pendingKey) base = snap();
-    },
     teardown() {
       window.clearTimeout(runTimer);
       doc.removeEventListener("compositionstart", onCompStart);
