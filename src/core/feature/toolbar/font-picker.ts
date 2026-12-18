@@ -41,6 +41,8 @@ export function setupFontPicker(deps: FontPickerDeps) {
     has: (family: string): boolean => picker.has(family),
     /** Show a value (caret sync); it is also what an action entry restores. */
     set: (value: string): void => picker.set(value),
+    /** Replace the document's own fonts (the first group). */
+    setDocFonts: (names: readonly string[]): void => picker.setDocFonts(names),
     teardown: (): void => picker.teardown(),
   };
 }

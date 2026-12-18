@@ -217,12 +217,15 @@ export function setupToolbar(deps: ToolbarDeps) {
   const BASE_SIZES = ["8", "9", "10", "11", "12", "14", "16", "18", "20", "24", "28", "32", "48"];
   const docFonts = new Set<string>();
   const docSizes = new Set<string>();
-  for (const el of Array.from(doc.querySelectorAll<HTMLElement>("[style]"))) {
-    const fam = firstFontFamily(el.style.fontFamily);
-    if (fam) docFonts.add(fam);
-    const hp = fontSizeToHalfPt(el.style.fontSize);
-    if (hp) docSizes.add(String(Math.round(hp / 2)));
-  }
+  const scanStyles = (root: Element): void => {
+    for (const el of Array.from(root.querySelectorAll<HTMLElement>("[style]"))) {
+      const fam = firstFontFamily(el.style.fontFamily);
+      if (fam) docFonts.add(fam);
+      const hp = fontSizeToHalfPt(el.style.fontSize);
+      if (hp) docSizes.add(String(Math.round(hp / 2)));
+    }
+  };
+  scanStyles(doc);
   if (parts.defaultFont) docFonts.add(parts.defaultFont);
   // A new (empty) document starts in its default font, or Arial.
   const isNewDoc = caps.fontControls && !doc.textContent?.trim();
@@ -2317,5 +2320,23 @@ export function setupToolbar(deps: ToolbarDeps) {
     fontPicker.teardown();
     teardownTrack();
   };
-  return { updateChangeButtons, teardown };
+  /** Offer the fonts and sizes of body blocks added after setup (the rest of a long body). */
+  const addDocStyles = (blocks: readonly Element[]): void => {
+    const fonts = docFonts.size, sizes = docSizes.size;
+    for (const b of blocks) {
+      if (b instanceof HTMLElement && b.hasAttribute("style")) {
+        const fam = firstFontFamily(b.style.fontFamily);
+        if (fam) docFonts.add(fam);
+        const hp = fontSizeToHalfPt(b.style.fontSize);
+        if (hp) docSizes.add(String(Math.round(hp / 2)));
+      }
+      scanStyles(b);
+    }
+    if (docFonts.size !== fonts) fontPicker.setDocFonts([...docFonts]);
+    if (docSizes.size !== sizes) {
+      sizeList.replaceChildren(...[...new Set([...BASE_SIZES, ...docSizes])].sort((a, b) => Number(a) - Number(b)).map((v) => new Option(v, v)));
+      sizeList.selectedIndex = -1;
+    }
+  };
+  return { updateChangeButtons, addDocStyles, teardown };
 }

@@ -1688,7 +1688,14 @@ function rawText(xml: string): string {
 
 /** Render a block container (w:body or a header/footer root) to HTML. */
 function renderBlocks(container: Element, ctx: RenderCtx): string {
+  return blockRenderer(container, ctx).run();
+}
+
+/** Renders a container's blocks in order, in one or more runs: `run(stop)` ends before the
+    first block (outside a list) for which `stop` is true, and the next run continues there. */
+function blockRenderer(container: Element, ctx: RenderCtx): { run: (stop?: (node: Element) => boolean) => string; done: () => boolean } {
   let html = "";
+  let before = false; // a block was rendered by an earlier run
   let listBuf: { level: number; ordered: boolean; li: string; indentPx?: number; numId?: string; listStyle?: string; listCls?: string }[] = [];
   // Running count of level-0 items per ordered numId across the document, so a list that
   // continues an earlier one (same numId) gets the right <ol start>, not a fresh 1.
@@ -1708,70 +1715,77 @@ function renderBlocks(container: Element, ctx: RenderCtx): string {
     listBuf = [];
   };
   const items = flatBlocks(container);
-  for (let k = 0; k < items.length; k++) {
-    const { node, wrap } = items[k]!;
-    // Blocks inside a content control carry its shell, so the writer can wrap them again.
-    const sdtAttr = wrap ? ` data-docx-bsdt="${escapeAttr(wrap)}"` : "";
-    const toc = node.tagName === "w:p" ? tocRange(items, k) : null;
-    if (toc) {
-      flushList();
-      html += tocHtml(items.slice(k, toc.end + 1).map((i) => i.node), toc.instr, sdtAttr);
-      k = toc.end;
-      continue;
-    }
-    if (node.tagName === "w:tbl") {
-      flushList();
-      html += tableHtml(node, ctx).replace(/^<table/, `<table${sdtAttr}`);
-      continue;
-    }
-    if (node.namespaceURI === RAW_NS) {
-      // An over-deep table cut before parsing: kept as its text, shown read-only.
-      flushList();
-      const raw = ctx.raws?.[Number(node.getAttribute("n"))] ?? "";
-      html += `<div class="docx-pass-block" contenteditable="false"${sdtAttr} data-docx-raw="${escapeAttr(raw)}">${escapeHtml(rawText(raw))}</div>`;
-      continue;
-    }
-    if (node.tagName !== "w:p") {
-      flushList();
-      // w:sectPr is re-appended separately on save and w:tcPr is preserved by the table
-      // rebuild; any other block is preserved verbatim so an edit doesn't drop it.
-      if (node.tagName !== "w:sectPr" && node.tagName !== "w:tcPr") {
-        html += `<div class="docx-pass-block" contenteditable="false"${sdtAttr}${passthroughAttr(node)}>${escapeHtml(visibleText(node))}</div>`;
+  let k = 0;
+  const run = (stop?: (node: Element) => boolean): string => {
+    html = "";
+    for (; k < items.length; k++) {
+      const { node, wrap } = items[k]!;
+      if (stop && !listBuf.length && html && stop(node)) break; // every run renders a block
+      // Blocks inside a content control carry its shell, so the writer can wrap them again.
+      const sdtAttr = wrap ? ` data-docx-bsdt="${escapeAttr(wrap)}"` : "";
+      const toc = node.tagName === "w:p" ? tocRange(items, k) : null;
+      if (toc) {
+        flushList();
+        html += tocHtml(items.slice(k, toc.end + 1).map((i) => i.node), toc.instr, sdtAttr);
+        k = toc.end;
+        continue;
       }
-      continue;
+      if (node.tagName === "w:tbl") {
+        flushList();
+        html += tableHtml(node, ctx).replace(/^<table/, `<table${sdtAttr}`);
+        continue;
+      }
+      if (node.namespaceURI === RAW_NS) {
+        // An over-deep table cut before parsing: kept as its text, shown read-only.
+        flushList();
+        const raw = ctx.raws?.[Number(node.getAttribute("n"))] ?? "";
+        html += `<div class="docx-pass-block" contenteditable="false"${sdtAttr} data-docx-raw="${escapeAttr(raw)}">${escapeHtml(rawText(raw))}</div>`;
+        continue;
+      }
+      if (node.tagName !== "w:p") {
+        flushList();
+        // w:sectPr is re-appended separately on save and w:tcPr is preserved by the table
+        // rebuild; any other block is preserved verbatim so an edit doesn't drop it.
+        if (node.tagName !== "w:sectPr" && node.tagName !== "w:tcPr") {
+          html += `<div class="docx-pass-block" contenteditable="false"${sdtAttr}${passthroughAttr(node)}>${escapeHtml(visibleText(node))}</div>`;
+        }
+        continue;
+      }
+      const info = paragraphInfo(node, ctx.numbering, ctx.numLevels);
+      // w:pageBreakBefore stays a paragraph property (the marker before it is display only).
+      const pbbAttr = info.pageBreakBefore ? " data-rdoc-pbb" : "";
+      // A real trailing line break needs a second <br> to show (and to survive the writer's
+      // placeholder-<br> drop); an empty paragraph gets the placeholder.
+      const raw = inlineToHtml(node, ctx);
+      const inner = /<br>(?:<\/[a-z]+>)*$/.test(raw) ? raw + "<br>" : raw;
+      if (info.isList) {
+        // A top-level item of another list (another numId) starts a new list rather than joining.
+        const top = listBuf.find((i) => i.level === 0);
+        if (info.level === 0 && top && info.numId && top.numId && info.numId !== top.numId) flushList();
+        listBuf.push({ level: info.level, ordered: info.ordered, listStyle: info.listStyle, listCls: info.listCls, numId: info.numId, indentPx: info.indentPx, li: `${sdtAttr}${pbbAttr}${blockStyleAttr({ ...info, indentPx: undefined })}>${inner || "<br>"}` });
+        continue;
+      }
+      flushList();
+      if (info.pageBreakBefore) html += pageBreakHtml("manual").replace("<span ", "<span data-rdoc-pbb ");
+      else if (info.stylePbb && (html || before) && !ctx.tblDepth) html += pageBreakHtml("auto"); // the style's break, shown only
+      if (info.heading) {
+        const lvl = Math.min(6, info.heading); // levels 7-9 are h6 with data-rdoc-level
+        html += `<h${lvl}${sdtAttr}${pbbAttr}${blockStyleAttr(info)}>${inner || "<br>"}</h${lvl}>`;
+      } else {
+        // A paragraph carrying a caption sequence field is a figure/table/equation caption (type from the seq id).
+        const capKind = /data-seq="Table"/i.test(inner) ? "table" : /data-seq="Equation"/i.test(inner) ? "equation" : "figure";
+        const capAttr = inner.includes('data-field="seq"') ? ` data-rdoc-caption="${capKind}"` : "";
+        html += `<p${sdtAttr}${pbbAttr}${blockStyleAttr(info)}${capAttr}>${inner || "<br>"}</p>`;
+      }
+      // A next-page section break ends the page after its paragraph; show it (display only, the
+      // real break rides the preserved w:sectPr re-injected on save).
+      if (info.sectPr && info.sectBreak) html += pageBreakHtml("auto");
     }
-    const info = paragraphInfo(node, ctx.numbering, ctx.numLevels);
-    // w:pageBreakBefore stays a paragraph property (the marker before it is display only).
-    const pbbAttr = info.pageBreakBefore ? " data-rdoc-pbb" : "";
-    // A real trailing line break needs a second <br> to show (and to survive the writer's
-    // placeholder-<br> drop); an empty paragraph gets the placeholder.
-    const raw = inlineToHtml(node, ctx);
-    const inner = /<br>(?:<\/[a-z]+>)*$/.test(raw) ? raw + "<br>" : raw;
-    if (info.isList) {
-      // A top-level item of another list (another numId) starts a new list rather than joining.
-      const top = listBuf.find((i) => i.level === 0);
-      if (info.level === 0 && top && info.numId && top.numId && info.numId !== top.numId) flushList();
-      listBuf.push({ level: info.level, ordered: info.ordered, listStyle: info.listStyle, listCls: info.listCls, numId: info.numId, indentPx: info.indentPx, li: `${sdtAttr}${pbbAttr}${blockStyleAttr({ ...info, indentPx: undefined })}>${inner || "<br>"}` });
-      continue;
-    }
-    flushList();
-    if (info.pageBreakBefore) html += pageBreakHtml("manual").replace("<span ", "<span data-rdoc-pbb ");
-    else if (info.stylePbb && html && !ctx.tblDepth) html += pageBreakHtml("auto"); // the style's break, shown only
-    if (info.heading) {
-      const lvl = Math.min(6, info.heading); // levels 7-9 are h6 with data-rdoc-level
-      html += `<h${lvl}${sdtAttr}${pbbAttr}${blockStyleAttr(info)}>${inner || "<br>"}</h${lvl}>`;
-    } else {
-      // A paragraph carrying a caption sequence field is a figure/table/equation caption (type from the seq id).
-      const capKind = /data-seq="Table"/i.test(inner) ? "table" : /data-seq="Equation"/i.test(inner) ? "equation" : "figure";
-      const capAttr = inner.includes('data-field="seq"') ? ` data-rdoc-caption="${capKind}"` : "";
-      html += `<p${sdtAttr}${pbbAttr}${blockStyleAttr(info)}${capAttr}>${inner || "<br>"}</p>`;
-    }
-    // A next-page section break ends the page after its paragraph; show it (display only, the
-    // real break rides the preserved w:sectPr re-injected on save).
-    if (info.sectPr && info.sectBreak) html += pageBreakHtml("auto");
-  }
-  flushList();
-  return html;
+    if (k >= items.length) flushList();
+    before ||= !!html;
+    return html;
+  };
+  return { run, done: () => k >= items.length };
 }
 
 /** Render a referenced header/footer part (header1.xml etc.) to read-only HTML, or "". */
@@ -2001,6 +2015,7 @@ function refTarget(sectPr: Element | undefined, tag: string, rels: Map<string, s
 export interface DocxParts {
   defaults?: import("./fonts").DocDefaults;
   body: string;
+  bodyRest?: (maxChars?: number) => string;
   header: string;
   footer: string;
   headerPath?: string; // archive key of the header part, for write-back
@@ -2303,7 +2318,12 @@ function readStyles(doc: Document | undefined): {
 }
 
 /** Parse a .docx into the editable body HTML plus the header/footer HTML and part keys. */
-export function docxToParts(bytes: Uint8Array, preunzipped?: Record<string, Uint8Array>): DocxParts {
+// A long body renders this much text first; the editor shows it, then asks for the rest.
+const SPLIT_MIN_BLOCKS = 120;
+const SPLIT_FIRST_CHARS = 15000;
+
+/** `split`: false renders the body whole; the numbers override the thresholds (tests). */
+export function docxToParts(bytes: Uint8Array, preunzipped?: Record<string, Uint8Array>, opts: { split?: false | { minBlocks?: number; firstChars?: number } } = {}): DocxParts {
   const empty: DocxParts = { body: "", header: "", footer: "", comments: [] };
   const files = preunzipped ?? unzipSync(bytes);
   THEME = readThemeFonts(files);
@@ -2339,8 +2359,25 @@ export function docxToParts(bytes: Uint8Array, preunzipped?: Record<string, Uint
     bmNames: new Map(),
   };
 
-  const html = renderBlocks(body, ctx);
-  const sectPr = Array.from(body.getElementsByTagName("w:sectPr")).pop();
+  const renderer = blockRenderer(body, ctx);
+  // Split only a long single-section body without comments: comment threads come from the
+  // whole body, and sections lay out in boxes the editor builds from every block at once.
+  const sectPrs = body.getElementsByTagName("w:sectPr");
+  const lim = opts.split === false ? null : { minBlocks: SPLIT_MIN_BLOCKS, firstChars: SPLIT_FIRST_CHARS, ...opts.split };
+  const split = !!lim && !comments.size && sectPrs.length <= 1 && body.childElementCount >= lim.minBlocks;
+  let chars = 0;
+  const html = renderer.run(split ? (node) => (chars += node.textContent?.length ?? 0) > lim!.firstChars : undefined);
+  let bodyRest: (() => string) | undefined;
+  if (!renderer.done()) {
+    // The reader's style tables are module state: put this document's back before resuming.
+    const state = { THEME, THEME_COLORS, TBL_STYLES, STYLE_NUM, STYLE_PBB, STYLE_HEADING };
+    bodyRest = (maxChars?: number) => {
+      ({ THEME, THEME_COLORS, TBL_STYLES, STYLE_NUM, STYLE_PBB, STYLE_HEADING } = state);
+      let n = 0;
+      return renderer.run(maxChars ? (node) => (n += node.textContent?.length ?? 0) > maxChars : undefined);
+    };
+  }
+  const sectPr = Array.from(sectPrs).pop();
   const headerTarget = refTarget(sectPr, "w:headerReference", rels);
   const footerTarget = refTarget(sectPr, "w:footerReference", rels);
   // First-page / even-page header & footer variant parts (read whichever the document declares).
@@ -2429,6 +2466,7 @@ export function docxToParts(bytes: Uint8Array, preunzipped?: Record<string, Uint
   return {
     defaults: readDocDefaults(files, THEME, styles),
     body: html || "<p><br></p>",
+    bodyRest,
     header: renderRefPart(files, headerTarget),
     footer: renderRefPart(files, footerTarget),
     headerPath: partKey(headerTarget, files),

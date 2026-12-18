@@ -176,6 +176,7 @@ function fillBoxes(parent: HTMLElement, blocks: HTMLElement[], newBox: (index: n
 const PREVIEW_ATTR = "data-rdoc-preview";
 const PREVIEW_MIN_BLOCKS = 120; // shorter bodies lay out whole at once
 const PREVIEW_CHARS = 9000; // roughly the first three or four pages of text
+const REST_PIECE_CHARS = 20000; // text rendered per task while the rest of a long body loads
 
 export function createRichEditor(container: HTMLElement, adapter: Adapter, options: EditorOptions = {}): RichEditor {
   const original = adapter.original;
@@ -213,6 +214,8 @@ export function createRichEditor(container: HTMLElement, adapter: Adapter, optio
     readProblem = classifyReadFailure(original, adapter.format);
   }
   doc.innerHTML = parts.body || "<p><br></p>";
+  // A long body arrives in two parts: the rest is rendered and appended after the first paint.
+  let pendingRest = parts.bodyRest ?? null;
   // Identity for every block, before anything can edit one. Assigned here rather than on
   // demand so that an id is never newly minted for a block that already existed, which is
   // what makes "these blocks changed" a smaller answer than "the document changed".
@@ -2080,10 +2083,11 @@ export function createRichEditor(container: HTMLElement, adapter: Adapter, optio
   };
   // Hide every top-level block past the first few pages' worth of text (a style rule, so
   // the body itself is untouched). Only the plain single-flow layout takes this path.
+  const singleFlow = (): boolean =>
+    !isVertical() && !((geometry.columns ?? 0) > 1) && !geometry.gutter && !geometry.mirrorMargins && !doc.querySelector("[data-rdoc-secbreak], [data-rdoc-secstart]");
   const startPreview = (): HTMLStyleElement | null => {
     const kids = doc.children;
-    if (kids.length < PREVIEW_MIN_BLOCKS || isVertical() || (geometry.columns ?? 0) > 1 || geometry.gutter || geometry.mirrorMargins) return null;
-    if (doc.querySelector("[data-rdoc-secbreak], [data-rdoc-secstart]")) return null;
+    if (kids.length < PREVIEW_MIN_BLOCKS || !singleFlow()) return null;
     let chars = 0, cut = 0;
     while (cut < kids.length && chars < PREVIEW_CHARS) chars += (kids[cut++]!.textContent?.length ?? 0) + 200;
     if (cut > kids.length * 0.7) return null;
@@ -2170,6 +2174,51 @@ export function createRichEditor(container: HTMLElement, adapter: Adapter, optio
     },
   });
   commitHistory = (key) => history.commit(key);
+
+  // Render and append the rest of a split body. Everything that read the body at setup
+  // (borders, picture loads, the toolbar's fonts, the undo baseline) takes the new blocks too.
+  let addDocStyles: ((blocks: readonly Element[]) => void) | null = null;
+  // Blocks of the rest already rendered and parsed, out of the document until all are in.
+  const restHold = document.createDocumentFragment();
+  const restHtml: string[] = []; // the same blocks serialized, for the undo baseline
+  /** Render the next piece of the rest (all of it without a size) and prepare its blocks as
+      setup prepared the first ones; false when none is left. */
+  const pullRest = (maxChars?: number): boolean => {
+    const piece = pendingRest!(maxChars);
+    if (!piece) return false;
+    const holder = document.createElement("div");
+    holder.innerHTML = piece;
+    tableEdit?.paintImported(holder);
+    assignBlockIds(holder);
+    restHtml.push(holder.innerHTML);
+    const blocks = Array.from(holder.children);
+    for (const b of blocks) for (const img of b.tagName === "IMG" ? [b] : Array.from(b.querySelectorAll("img"))) img.addEventListener("load", scheduleSettle);
+    addDocStyles?.(blocks);
+    while (holder.firstChild) restHold.appendChild(holder.firstChild);
+    return true;
+  };
+  function appendRest(): void {
+    if (!pendingRest) return;
+    try {
+      while (pullRest());
+    } catch (e) {
+      // Same latch as a failed parse: a part-read body must never be saved over the file.
+      console.warn("richdoc: failed to read the rest of the document", e);
+      pendingRest = null;
+      readFailed = true;
+      doc.setAttribute("contenteditable", "false");
+      doc.setAttribute("aria-readonly", "true");
+      return;
+    }
+    pendingRest = null;
+    doc.appendChild(restHold);
+    assignBlockIds(doc); // an id minted in two pieces alike
+    history.extendBase(restHtml.join(""));
+    restHtml.length = 0;
+    scheduleCount();
+  }
+  // Anything the person does first needs the whole body.
+  for (const type of ["pointerdown", "keydown", "beforeinput", "paste", "drop"]) wrap.addEventListener(type, () => appendRest(), { capture: true });
   // A view change that hides or shows text (the Review menu's markup modes) re-lays the pages.
   wrap.addEventListener("rdoc-relayout", () => reflow());
 
@@ -2370,15 +2419,34 @@ export function createRichEditor(container: HTMLElement, adapter: Adapter, optio
   // fonts and images load, on container width change, and (debounced) on every edit.
   // A long single-flow document first lays out its opening blocks only, so page 1 paints
   // before the whole body is measured; the full layout follows in the next task.
+  // Only the plain single flow can take the rest of a split body after its first layout.
+  if (pendingRest && paginated && !singleFlow()) appendRest();
   const previewStyle = paginated ? startPreview() : null;
   reflow();
   let previewTimer = 0;
+  // After the first paint: render the rest a piece per task, then append it and lay out the
+  // whole body once. Input before then appends the rest at once (appendRest).
+  const stepLoad = (): void => {
+    if (destroyed) return;
+    if (pendingRest) {
+      let more = false;
+      try {
+        more = pullRest(REST_PIECE_CHARS);
+      } catch {
+        /* appendRest below meets the same failure and latches read-only */
+      }
+      if (more) {
+        previewTimer = window.setTimeout(stepLoad, 0);
+        return;
+      }
+      appendRest();
+    }
+    previewStyle?.remove();
+    doc.removeAttribute(PREVIEW_ATTR);
+    reflow();
+  };
   const firstFrame = requestAnimationFrame(() => {
-    if (previewStyle) previewTimer = window.setTimeout(() => {
-      previewStyle.remove();
-      doc.removeAttribute(PREVIEW_ATTR);
-      if (!destroyed) reflow();
-    }, 0);
+    if (previewStyle || pendingRest) previewTimer = window.setTimeout(stepLoad, 0);
     else settleReflow();
   });
   settleTimer = window.setTimeout(settleReflow, 150);
@@ -2569,7 +2637,7 @@ export function createRichEditor(container: HTMLElement, adapter: Adapter, optio
   }
   // The toolbar (formatting controls + track-changes wiring + the overflow row) lives in
   // its own module; it returns the change-button toggle to hook into the reflow cycle.
-  const { updateChangeButtons, teardown: teardownToolbar } = setupToolbar({
+  const { updateChangeButtons, addDocStyles: addToolbarStyles, teardown: teardownToolbar } = setupToolbar({
     toolbar, wrap, doc, regions, caps, options, parts, adapter, getActiveEl: () => activeEl, mark,
     // Through the handler when a session owns the stack, exactly as Ctrl+Z does: a toolbar
     // button that went straight to the snapshot history would undo a peer's work.
@@ -2588,6 +2656,7 @@ export function createRichEditor(container: HTMLElement, adapter: Adapter, optio
     editBand: paginated && caps.headerFooter ? (kind) => editBand(kind) : undefined,
     updateAllFields: () => fieldBar.updateAll(),
   });
+  addDocStyles = addToolbarStyles;
   // Find/replace lives at the right end of the top toolbar (its own margin
   // pushes it past the layout-managed items; the overflow logic ignores it).
   findReplace.toggleBtn.className = "";
@@ -2604,7 +2673,7 @@ export function createRichEditor(container: HTMLElement, adapter: Adapter, optio
 
   if (options.readOnly) readOnly.set(true);
 
-  return {
+  const api: RichEditor = {
     isDirty() {
       return !readFailed && dirty;
     },
@@ -2792,4 +2861,14 @@ export function createRichEditor(container: HTMLElement, adapter: Adapter, optio
       wrap.remove();
     },
   };
+  // A host reading or changing the document before the rest of a split body arrived gets it first.
+  const BODY_METHODS = ["getBytes", "getText", "undo", "redo", "blockSnapshot", "applyRemoteBlocks", "setBlockReporter", "saveLosses", "printClone", "applyRemoteDocExtras"] as const;
+  for (const key of BODY_METHODS) {
+    const fn = api[key];
+    if (typeof fn === "function") (api as unknown as Record<string, unknown>)[key] = (...args: unknown[]) => {
+      appendRest();
+      return (fn as (...a: unknown[]) => unknown).apply(api, args);
+    };
+  }
+  return api;
 }

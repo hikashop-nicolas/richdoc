@@ -192,6 +192,11 @@ export function setupHistory({ doc, cleanBody, charOffsetIn, placeCaret, onResto
     redo,
     canUndo: () => undoStack.length > 0 || pendingKey !== null,
     canRedo: () => redoStack.length > 0,
+    /** The body grew by `html` at its end without an edit (the rest of a long body). */
+    extendBase(html: string): void {
+      if (undoStack.length || pendingKey) base = snap(null); // cannot happen: input loads the rest first
+      else base = { ...base, html: base.html + intern(html) };
+    },
     teardown() {
       window.clearTimeout(runTimer);
       doc.removeEventListener("compositionstart", onCompStart);

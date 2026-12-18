@@ -1259,9 +1259,12 @@ export function setupTableEdit(deps: TableEditDeps) {
   document.addEventListener("click", onDocClick);
 
   // Paint borders the reader resolved from the document so they show on load (not just on edit).
-  for (const td of Array.from(wrap.querySelectorAll<HTMLTableCellElement>(".docx-table td"))) {
-    if (SIDES.some((s) => td.hasAttribute(`data-rdoc-b${s}`))) paintBorders(td);
-  }
+  const paintImported = (root: ParentNode): void => {
+    for (const td of Array.from(root.querySelectorAll<HTMLTableCellElement>(".docx-table td"))) {
+      if (SIDES.some((s) => td.hasAttribute(`data-rdoc-b${s}`))) paintBorders(td);
+    }
+  };
+  paintImported(wrap);
 
   const teardown = (): void => {
     document.removeEventListener("selectionchange", onSelChange);
@@ -1280,5 +1283,5 @@ export function setupTableEdit(deps: TableEditDeps) {
     document.removeEventListener("pointermove", onResizeMove);
     document.removeEventListener("pointerup", onResizeUp);
   };
-  return { teardown };
+  return { paintImported, teardown };
 }

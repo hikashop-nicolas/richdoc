@@ -136,6 +136,9 @@ export type SectionStart = "nextPage" | "continuous" | "evenPage" | "oddPage";
 /** The editable model the engine renders: body + header/footer HTML, comments, fonts. */
 export interface RichDoc {
   body: string;
+  /** When `body` holds only the first blocks: renders the next ones, about `maxChars` of
+      text (all of them without it), and "" once every block is out. */
+  bodyRest?: (maxChars?: number) => string;
   header: string;
   footer: string;
   headerPath?: string; // adapter-specific key of the header part, for write-back

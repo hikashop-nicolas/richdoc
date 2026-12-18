@@ -58,23 +58,62 @@ const longDocx = (paras: number): Uint8Array => zipSync({
 });
 
 describe("shared engine mount", () => {
-  it("lays out a long body's first pages, then the whole body after the first frame", async () => {
+  it("mounts a long body's first part, then the rest after the first frame", async () => {
     const host = document.createElement("div");
     document.body.appendChild(host);
     const bytes = longDocx(400);
     const ed = createDocxEditor(host, bytes);
     const docEl = host.querySelector(".docxedit-doc") as HTMLElement;
-    expect(docEl.hasAttribute("data-rdoc-preview")).toBe(true);
-    expect(docEl.children.length).toBe(400); // hidden by a style rule, never removed
-    const html = docEl.innerHTML;
-    await new Promise((r) => requestAnimationFrame(() => setTimeout(r, 5)));
+    const first = docEl.querySelectorAll(":scope > p").length;
+    expect(first).toBeGreaterThan(0);
+    expect(first).toBeLessThan(400);
+    // A piece per task, then the whole body at once.
+    for (let i = 0; i < 100 && docEl.querySelectorAll(":scope > p").length < 400; i++) await new Promise((r) => setTimeout(r, 10));
+    expect(docEl.querySelectorAll(":scope > p").length).toBe(400);
     expect(docEl.hasAttribute("data-rdoc-preview")).toBe(false);
-    expect(host.querySelector("style")?.textContent ?? "").not.toContain("data-rdoc-preview");
-    expect(docEl.innerHTML.replace(/<div class="docxedit-pagespacer"[^>]*><\/div>/g, "")).toBe(html.replace(/<div class="docxedit-pagespacer"[^>]*><\/div>/g, ""));
+    expect(new Set(Array.from(docEl.querySelectorAll(":scope > p"), (p) => p.getAttribute("data-rdoc-bid"))).size).toBe(400);
     expect(ed.isDirty()).toBe(false);
+    expect(ed.canUndo()).toBe(false);
     expect(Array.from(await ed.getBytes())).toEqual(Array.from(bytes));
     ed.destroy();
     host.remove();
+  });
+
+  it("undoes the first edit after a long body loaded back to the whole body", async () => {
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    const ed = createDocxEditor(host, longDocx(400));
+    const docEl = host.querySelector(".docxedit-doc") as HTMLElement;
+    for (let i = 0; i < 100 && docEl.querySelectorAll(":scope > p").length < 400; i++) await new Promise((r) => setTimeout(r, 10));
+    const last = Array.from(docEl.querySelectorAll<HTMLElement>(":scope > p")).pop()!;
+    const was = last.textContent;
+    last.textContent = "changed";
+    docEl.dispatchEvent(new Event("input", { bubbles: true }));
+    expect(ed.canUndo()).toBe(true);
+    ed.undo();
+    const ps = Array.from(docEl.querySelectorAll<HTMLElement>(":scope > p"));
+    expect(ps.length).toBe(400);
+    expect(ps.pop()!.textContent).toBe(was);
+    ed.destroy();
+    host.remove();
+  });
+
+  it("brings in the whole body when the person types before it loaded", () => {
+    const host = document.createElement("div");
+    const ed = createDocxEditor(host, longDocx(400));
+    const docEl = host.querySelector(".docxedit-doc") as HTMLElement;
+    docEl.dispatchEvent(new KeyboardEvent("keydown", { key: "a", bubbles: true }));
+    expect(docEl.querySelectorAll(":scope > p").length).toBe(400);
+    expect(ed.canUndo()).toBe(false);
+    ed.destroy();
+  });
+
+  it("hands a host the whole body even before the first frame", () => {
+    const host = document.createElement("div");
+    const ed = createDocxEditor(host, longDocx(400));
+    expect(ed.getText()).toContain("Paragraph 399");
+    expect(host.querySelectorAll(".docxedit-doc > p").length).toBe(400);
+    ed.destroy();
   });
 
   it("lays a short body out whole at once", () => {
