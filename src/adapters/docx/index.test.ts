@@ -238,7 +238,8 @@ describe("docx <-> html", () => {
   });
 
   it("renders an inline image and preserves the drawing through a save", () => {
-    const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 1, 2, 3, 4]);
+    // IHDR gives a fractional display height at the declared 120 px width.
+    const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 1, 45, 0, 0, 0, 150]);
     const drawing =
       '<w:r><w:drawing><wp:inline xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing">' +
       '<wp:extent cx="1143000" cy="571500"/>' +
@@ -260,6 +261,7 @@ describe("docx <-> html", () => {
     const docx = zipSync(files);
     const html = docxToHtml(docx);
     expect(html).toContain("data:image/png;base64,");
+    expect(html).toContain("aspect-ratio:auto 301/150");
     expect(html).toContain("data-docx-xml");
     const out = htmlToDocx(html.replace("keep me", "KEEP ME"), docx);
     const files2 = unzipSync(out);

@@ -3,7 +3,7 @@
 import { croppedUrl, pictureLookAttrs, withStyle } from "../../core/picture-look";
 import { strFromU8, unzipSync } from "fflate";
 import { t } from "../../core/i18n";
-import { bytesToBase64, imageLayoutAttrs, placeholderPictureUrl } from "../../core/util";
+import { bytesToBase64, imageLayoutAttrs, imageSizePx, placeholderPictureUrl } from "../../core/util";
 import type { CommentEntry, CommentThread, PageBorder, PageGeometry } from "../../core/types";
 import { columnBreakHtml } from "../../core/page";
 import { W, R, XMLNS, NS_DECLS, IMG_MIME, escapeHtml, escapeAttr, HL_CSS, JC_TO_ALIGN, JC_TO_ALIGN_RTL, RAW_NS, MAX_TABLE_DEPTH, LIST_PAD_PX, cutDeepTables } from "./shared";
@@ -335,6 +335,15 @@ function imageHtml(run: Element, ctx: RenderCtx): string {
   const src = (cl || ct || cr || cb) && 100 - cl - cr > 0 && 100 - ct - cb > 0 ? croppedUrl(dataUrl, [cl, ct, cr, cb], wpx, cy) : dataUrl;
   const cropAttr = src !== dataUrl ? ` data-rdoc-crop="${[cl, ct, cr, cb].join(",")}"` : "";
   const look = picLook(run);
+  // Word's rounded width/height can differ fractionally from the decoded image.
+  // Reserve its intrinsic ratio before layout. CSS auto lets the decoder win
+  // (including EXIF orientation), and cropped previews have their own ratio.
+  if (wpx && src === dataUrl) {
+    const [width, height] = imageSizePx(bytes);
+    if (width > 0 && height > 0) {
+      look.css = [look.css, `aspect-ratio:auto ${width}/${height}`].filter(Boolean).join(";");
+    }
+  }
   // A floating (anchored) image: its wrap mode + position (lay) render it out of line for the bar.
   return `<img src="${escapeAttr(src)}" alt="${escapeAttr(altText)}" contenteditable="false"${pass}${dims}${withStyle(lay, look.css)}${look.attrs}${linkAttr}${vml}${cropAttr}>`;
 }

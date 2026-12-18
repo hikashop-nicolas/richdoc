@@ -2123,6 +2123,18 @@ export function createRichEditor(container: HTMLElement, adapter: Adapter, optio
       },
     };
   };
+  // An edit by the picture or table tools inside a text box flags its text as changed.
+  let lastImgShape: Element | null = null;
+  const markInShape = () => {
+    const n: Node | null | undefined = wrap.querySelector("img.sel") ?? getSelection()?.anchorNode;
+    const s = (n?.nodeType === 1 ? (n as Element) : n?.parentElement)?.closest(".docx-shape") ?? (lastImgShape?.isConnected ? lastImgShape : null);
+    if (s && regions.some((r) => r.contains(s))) markShapeDirty(s, "text");
+    mark();
+  };
+  // Paint imported borders before the undo baseline and page measurements.
+  // Painting them afterwards invalidates every table and schedules a second layout.
+  const tableEdit = caps.tables ? setupTableEdit({ wrap, scroll, mark: markInShape, scheduleReflow, tableProps: !!caps.tableProps }) : null;
+
   // Include comment cards in the first undo snapshot without serializing the body twice.
   for (const thread of parts.comments) addThreadCard(thread);
   const history = setupHistory({
@@ -2364,14 +2376,6 @@ export function createRichEditor(container: HTMLElement, adapter: Adapter, optio
 
   // Image select/resize/delete + insert live in the images module; the layout toolbar (wrap
   // mode, alignment, alt, drag-to-position) is a sibling module driven by the selection.
-  // An edit by the picture or table tools inside a text box flags its text as changed.
-  let lastImgShape: Element | null = null;
-  const markInShape = () => {
-    const n: Node | null | undefined = wrap.querySelector("img.sel") ?? getSelection()?.anchorNode;
-    const s = (n?.nodeType === 1 ? (n as Element) : n?.parentElement)?.closest(".docx-shape") ?? (lastImgShape?.isConnected ? lastImgShape : null);
-    if (s && regions.some((r) => r.contains(s))) markShapeDirty(s, "text");
-    mark();
-  };
   let images: ReturnType<typeof setupImages>;
   const imageLayout = caps.images
     ? setupImageLayout({ wrap, doc, scroll, mark: markInShape, getZoom: effectiveZoom, reposition: () => images.repositionHandles(), replace: (img) => images.pickReplacement(img), resetSize: (img) => images.resetSize(img), setSize: (img, w, h) => images.setSize(img, w, h), editChart: (chart) => chartEdit?.open(chart), look: caps.pictureLook, crop: caps.pictureCrop })
@@ -2567,9 +2571,6 @@ export function createRichEditor(container: HTMLElement, adapter: Adapter, optio
 
   afterReflow = () => { updateChangeButtons(); outline.refresh(); };
   updateChangeButtons();
-
-  // Table editing toolbar (shown while the caret is in a table cell).
-  const tableEdit = caps.tables ? setupTableEdit({ wrap, scroll, mark: markInShape, scheduleReflow, tableProps: !!caps.tableProps }) : null;
 
   if (options.readOnly) readOnly.set(true);
 

@@ -184,7 +184,7 @@ describe("shared engine mount", () => {
     const img = host.querySelector("img") as HTMLImageElement;
     expect(img).toBeTruthy();
     expect(img.getAttribute("data-rdoc-wrap")).toBe("square"); // read as floating
-    const bar = host.querySelector(".docxedit-imgbar:not(.docxedit-touchbar):not(.docxedit-hfbar)") as HTMLElement;
+    const bar = host.querySelector(".docxedit-imgbar:not(.docxedit-tablebar):not(.docxedit-shapebar):not(.docxedit-touchbar):not(.docxedit-hfbar)") as HTMLElement;
     expect(bar.hidden).toBe(true); // hidden until an image is selected
     img.click(); // select it -> the layout toolbar appears
     expect(bar.hidden).toBe(false);

@@ -27,10 +27,10 @@ const DOCX = zipSync({
   ),
 });
 
-function mount() {
+function mount(bytes = DOCX) {
   const host = document.createElement("div");
   document.body.appendChild(host);
-  const ed = createDocxEditor(host, DOCX);
+  const ed = createDocxEditor(host, bytes);
   const docEl = host.querySelector(".docxedit-doc") as HTMLElement;
   return { host, ed, docEl };
 }
@@ -158,4 +158,27 @@ describe("undo/redo history", () => {
     ed.destroy();
     host.remove();
   });
+});
+
+it("keeps imported table borders through the first undo and redo", () => {
+  const bytes = zipSync({
+    "word/document.xml": strToU8(`<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+      <w:body><w:p><w:r><w:t>Start</w:t></w:r></w:p><w:tbl><w:tr><w:tc>
+      <w:tcPr><w:tcBorders><w:top w:val="single" w:sz="8" w:color="222222"/></w:tcBorders></w:tcPr>
+      <w:p/></w:tc></w:tr></w:tbl></w:body></w:document>`),
+  });
+  const { host, ed, docEl } = mount(bytes);
+  try {
+    const bordered = () => docEl.querySelector("td")?.classList.contains("rdoc-bordered");
+    expect(bordered()).toBe(true);
+    typeInto(docEl, "changed");
+    ed.undo();
+    expect(docEl.textContent).toContain("Start");
+    expect(bordered()).toBe(true);
+    ed.redo();
+    expect(bordered()).toBe(true);
+  } finally {
+    ed.destroy();
+    host.remove();
+  }
 });
