@@ -461,7 +461,10 @@ function readStyleHeadings(doc: Document | undefined, pbb?: Set<string>): Map<st
   return out;
 }
 const kids = (el: Element | undefined, tag: string): Element[] => (el ? Array.from(el.children).filter((c) => c.tagName === tag) : []);
-const kid = (el: Element | undefined, tag: string): Element | undefined => kids(el, tag)[0];
+const kid = (el: Element | undefined, tag: string): Element | undefined => {
+  for (let c = el?.firstElementChild; c; c = c.nextElementSibling) if (c.tagName === tag) return c;
+  return undefined;
+};
 const fillOf = (tcPr: Element | undefined): string | undefined => {
   const f = kid(tcPr, "w:shd")?.getAttribute("w:fill");
   return f && /^[0-9a-f]{6}$/i.test(f) ? f.toUpperCase() : undefined;
