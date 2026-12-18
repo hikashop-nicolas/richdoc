@@ -48,7 +48,42 @@ const ODT = zipSync({
   ),
 });
 
+const longDocx = (paras: number): Uint8Array => zipSync({
+  "[Content_Types].xml": strToU8("<Types/>"),
+  "_rels/.rels": strToU8("<Relationships/>"),
+  "word/document.xml": strToU8(
+    `<?xml version="1.0"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>${Array.from({ length: paras }, (_, i) => `<w:p><w:r><w:t>Paragraph ${i} ${"text ".repeat(30)}</w:t></w:r></w:p>`).join("")}</w:body></w:document>`,
+  ),
+  "word/_rels/document.xml.rels": strToU8(`<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"></Relationships>`),
+});
+
 describe("shared engine mount", () => {
+  it("lays out a long body's first pages, then the whole body after the first frame", async () => {
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    const bytes = longDocx(400);
+    const ed = createDocxEditor(host, bytes);
+    const docEl = host.querySelector(".docxedit-doc") as HTMLElement;
+    expect(docEl.hasAttribute("data-rdoc-preview")).toBe(true);
+    expect(docEl.children.length).toBe(400); // hidden by a style rule, never removed
+    const html = docEl.innerHTML;
+    await new Promise((r) => requestAnimationFrame(() => setTimeout(r, 5)));
+    expect(docEl.hasAttribute("data-rdoc-preview")).toBe(false);
+    expect(host.querySelector("style")?.textContent ?? "").not.toContain("data-rdoc-preview");
+    expect(docEl.innerHTML.replace(/<div class="docxedit-pagespacer"[^>]*><\/div>/g, "")).toBe(html.replace(/<div class="docxedit-pagespacer"[^>]*><\/div>/g, ""));
+    expect(ed.isDirty()).toBe(false);
+    expect(Array.from(await ed.getBytes())).toEqual(Array.from(bytes));
+    ed.destroy();
+    host.remove();
+  });
+
+  it("lays a short body out whole at once", () => {
+    const host = document.createElement("div");
+    const ed = createDocxEditor(host, longDocx(20));
+    expect(host.querySelector(".docxedit-doc")!.hasAttribute("data-rdoc-preview")).toBe(false);
+    ed.destroy();
+  });
+
   it("latches read-only on unreadable docx input and returns the original bytes", async () => {
     const host = document.createElement("div");
     const garbage = new Uint8Array([1, 2, 3, 4, 5]);

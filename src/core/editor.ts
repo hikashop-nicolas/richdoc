@@ -173,6 +173,10 @@ function fillBoxes(parent: HTMLElement, blocks: HTMLElement[], newBox: (index: n
   return boxes;
 }
 
+const PREVIEW_ATTR = "data-rdoc-preview";
+const PREVIEW_MIN_BLOCKS = 120; // shorter bodies lay out whole at once
+const PREVIEW_CHARS = 9000; // roughly the first three or four pages of text
+
 export function createRichEditor(container: HTMLElement, adapter: Adapter, options: EditorOptions = {}): RichEditor {
   const original = adapter.original;
   const caps = adapter.capabilities;
@@ -2074,6 +2078,21 @@ export function createRichEditor(container: HTMLElement, adapter: Adapter, optio
     bodyMutated = false;
     laidOut = layoutKey();
   };
+  // Hide every top-level block past the first few pages' worth of text (a style rule, so
+  // the body itself is untouched). Only the plain single-flow layout takes this path.
+  const startPreview = (): HTMLStyleElement | null => {
+    const kids = doc.children;
+    if (kids.length < PREVIEW_MIN_BLOCKS || isVertical() || (geometry.columns ?? 0) > 1 || geometry.gutter || geometry.mirrorMargins) return null;
+    if (doc.querySelector("[data-rdoc-secbreak], [data-rdoc-secstart]")) return null;
+    let chars = 0, cut = 0;
+    while (cut < kids.length && chars < PREVIEW_CHARS) chars += (kids[cut++]!.textContent?.length ?? 0) + 200;
+    if (cut > kids.length * 0.7) return null;
+    const style = document.createElement("style");
+    style.textContent = `.docxedit-doc[${PREVIEW_ATTR}] > :nth-child(n+${cut + 1}) { display: none !important; }`;
+    wrap.appendChild(style);
+    doc.setAttribute(PREVIEW_ATTR, "");
+    return style;
+  };
   const settleReflow = () => {
     if (destroyed) return;
     if (!bodyMutated && !(bodyWatch?.takeRecords().length) && laidOut === layoutKey()) return;
@@ -2349,8 +2368,19 @@ export function createRichEditor(container: HTMLElement, adapter: Adapter, optio
   // Lay out pages + comment cards now and once the layout settles (rAF is throttled in
   // background tabs, so also use a timeout), and again whenever heights can shift: after
   // fonts and images load, on container width change, and (debounced) on every edit.
+  // A long single-flow document first lays out its opening blocks only, so page 1 paints
+  // before the whole body is measured; the full layout follows in the next task.
+  const previewStyle = paginated ? startPreview() : null;
   reflow();
-  const firstFrame = requestAnimationFrame(settleReflow);
+  let previewTimer = 0;
+  const firstFrame = requestAnimationFrame(() => {
+    if (previewStyle) previewTimer = window.setTimeout(() => {
+      previewStyle.remove();
+      doc.removeAttribute(PREVIEW_ATTR);
+      if (!destroyed) reflow();
+    }, 0);
+    else settleReflow();
+  });
   settleTimer = window.setTimeout(settleReflow, 150);
   // Vertical reads right-to-left, so start scrolled to the rightmost page (page 1).
   if (isVertical()) {
@@ -2736,6 +2766,7 @@ export function createRichEditor(container: HTMLElement, adapter: Adapter, optio
     destroy() {
       destroyed = true;
       cancelAnimationFrame(firstFrame);
+      window.clearTimeout(previewTimer);
       document.removeEventListener("selectionchange", onSelectionChange);
       peerCarets.teardown();
       for (const u of fontUrls) URL.revokeObjectURL(u);
