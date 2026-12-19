@@ -19,6 +19,9 @@ beforeAll(() => {
   const zeroRect = () => ({ x: 0, y: 0, top: 0, left: 0, right: 0, bottom: 0, width: 0, height: 0, toJSON() {} }) as DOMRect;
   if (!Range.prototype.getBoundingClientRect) Range.prototype.getBoundingClientRect = zeroRect;
   if (!Range.prototype.getClientRects) Range.prototype.getClientRects = () => Object.assign([], { item: () => null }) as unknown as DOMRectList;
+  // jsdom has no CSS.escape, which the comment panel uses while placing its cards.
+  const g = globalThis as unknown as { CSS?: { escape?: (s: string) => string } };
+  if (!g.CSS?.escape) g.CSS = { ...g.CSS, escape: (s: string) => s.replace(/[^a-zA-Z0-9_-]/g, (c) => `\\${c}`) };
 });
 
 /** Answer the one-line question panel that replaced window.prompt. */
@@ -94,6 +97,30 @@ describe("shared engine mount", () => {
     const ps = Array.from(docEl.querySelectorAll<HTMLElement>(":scope > p"));
     expect(ps.length).toBe(400);
     expect(ps.pop()!.textContent).toBe(was);
+    ed.destroy();
+    host.remove();
+  });
+
+  it("shows the comment of a long body's rest before the rest loaded", async () => {
+    const W = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"';
+    const paras = Array.from({ length: 400 }, (_, i) =>
+      i === 390
+        ? `<w:p><w:commentRangeStart w:id="7"/><w:r><w:t>commented</w:t></w:r><w:commentRangeEnd w:id="7"/><w:r><w:commentReference w:id="7"/></w:r></w:p>`
+        : `<w:p><w:r><w:t>Paragraph ${i} ${"text ".repeat(30)}</w:t></w:r></w:p>`).join("");
+    const bytes = zipSync({
+      "[Content_Types].xml": strToU8("<Types/>"),
+      "word/document.xml": strToU8(`<?xml version="1.0"?><w:document ${W}><w:body>${paras}</w:body></w:document>`),
+      "word/comments.xml": strToU8(`<?xml version="1.0"?><w:comments ${W}><w:comment w:id="7" w:author="Ann"><w:p><w:r><w:t>Check this</w:t></w:r></w:p></w:comment></w:comments>`),
+      "word/_rels/document.xml.rels": strToU8(`<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"></Relationships>`),
+    });
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    const ed = createDocxEditor(host, bytes);
+    const docEl = host.querySelector(".docxedit-doc") as HTMLElement;
+    expect(docEl.querySelector('[data-comment-id="7"]')).toBeNull(); // still in the rest
+    expect(host.textContent).toContain("Check this"); // its card is already there
+    for (let i = 0; i < 100 && docEl.querySelectorAll(":scope > p").length < 400; i++) await new Promise((r) => setTimeout(r, 10));
+    expect(docEl.querySelector('.docx-comment[data-comment-id="7"]')?.textContent).toBe("commented");
     ed.destroy();
     host.remove();
   });

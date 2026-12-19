@@ -17,12 +17,15 @@ export interface CommentsDeps {
 export function setupComments(deps: CommentsDeps) {
   const { wrap, cmtPanel, pagebox, options, caps, mark } = deps;
 
-  // Next comment id: one past the highest already present.
+  // Next comment id: one past the highest present when one is needed (a long body may
+  // still be appending its rest at setup).
   let nextCommentId = 0;
-  for (const m of Array.from(wrap.querySelectorAll("[data-comment-id]"))) {
-    const n = Number(m.getAttribute("data-comment-id"));
-    if (Number.isFinite(n)) nextCommentId = Math.max(nextCommentId, n + 1);
-  }
+  const seenIds = (): void => {
+    for (const m of Array.from(wrap.querySelectorAll("[data-comment-id]"))) {
+      const n = Number(m.getAttribute("data-comment-id"));
+      if (Number.isFinite(n)) nextCommentId = Math.max(nextCommentId, n + 1);
+    }
+  };
 
   // Comments side panel: one card per thread (replies grouped), anchored vertically to the
   // commented range, with reactions and a "more" toggle for long text.
@@ -35,7 +38,11 @@ export function setupComments(deps: CommentsDeps) {
   const threadMembers = new Map<string, string[]>();
   const registerThread = (threadId: string, memberIds: string[]) => {
     threadMembers.set(threadId, memberIds);
-    for (const m of memberIds) threadOf.set(m, threadId);
+    for (const m of memberIds) {
+      threadOf.set(m, threadId);
+      const n = Number(m);
+      if (Number.isFinite(n)) nextCommentId = Math.max(nextCommentId, n + 1);
+    }
   };
   let paraSeed = 0x7f000000;
   const freshParaId = () => (paraSeed++).toString(16).toUpperCase().padStart(8, "0");
@@ -241,7 +248,7 @@ export function setupComments(deps: CommentsDeps) {
   };
 
   const addReplyToThread = (card: HTMLElement, threadId: string, parentParaId: string, text: string) => {
-    const id = String(nextCommentId++);
+    const id = allocId();
     const paraId = freshParaId();
     const author = options.author || t("defaultAuthor");
     const date = options.now || new Date().toISOString();
@@ -401,7 +408,10 @@ export function setupComments(deps: CommentsDeps) {
   });
 
   // Allocate the next comment id (used by the engine when inserting a brand-new comment).
-  const allocId = (): string => String(nextCommentId++);
+  const allocId = (): string => {
+    seenIds();
+    return String(nextCommentId++);
+  };
   // The pending comment edits the adapter applies on save.
   const getEdits = (): CommentEdits => ({
     reactions: pendingReactions.map((r) => ({ ...r, date: options.now || new Date().toISOString() })),

@@ -2360,11 +2360,11 @@ export function docxToParts(bytes: Uint8Array, preunzipped?: Record<string, Uint
   };
 
   const renderer = blockRenderer(body, ctx);
-  // Split only a long single-section body without comments: comment threads come from the
-  // whole body, and sections lay out in boxes the editor builds from every block at once.
+  // Split only a long single-section body: sections lay out in boxes the editor builds from
+  // every block at once.
   const sectPrs = body.getElementsByTagName("w:sectPr");
   const lim = opts.split === false ? null : { minBlocks: SPLIT_MIN_BLOCKS, firstChars: SPLIT_FIRST_CHARS, ...opts.split };
-  const split = !!lim && !comments.size && sectPrs.length <= 1 && body.childElementCount >= lim.minBlocks;
+  const split = !!lim && sectPrs.length <= 1 && body.childElementCount >= lim.minBlocks;
   let chars = 0;
   const html = renderer.run(split ? (node) => (chars += node.textContent?.length ?? 0) > lim!.firstChars : undefined);
   let bodyRest: (() => string) | undefined;
@@ -2420,7 +2420,9 @@ export function docxToParts(bytes: Uint8Array, preunzipped?: Record<string, Uint
   const threads: CommentThread[] = [];
   const threadById = new Map<string, CommentThread>();
   const seen = new Set<string>();
-  for (const id of ctx.commentOrder) {
+  // A split body has rendered only its first part: its comments, in order, come from the XML.
+  const commentOrder = bodyRest ? Array.from(body.getElementsByTagName("w:commentReference"), (r) => r.getAttribute("w:id") ?? "") : ctx.commentOrder;
+  for (const id of commentOrder) {
     if (seen.has(id)) continue;
     seen.add(id);
     const parent = parentOf(id);

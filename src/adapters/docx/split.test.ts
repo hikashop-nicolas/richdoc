@@ -15,10 +15,11 @@ const para = (text: string, num?: string): string =>
   `<w:p>${num ? `<w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="${num}"/></w:numPr></w:pPr>` : ""}<w:r><w:t>${text}</w:t></w:r></w:p>`;
 
 /** The body rendered whole, and the same body rendered as a first part plus its rest. */
-function both(bytes: Uint8Array, firstChars: number): { whole: string; joined: string; split: boolean } {
-  const whole = docxToParts(bytes, undefined, { split: false }).body;
+function both(bytes: Uint8Array, firstChars: number): { whole: string; joined: string; split: boolean; sameComments: boolean } {
+  const all = docxToParts(bytes, undefined, { split: false });
   const parts = docxToParts(bytes, undefined, { split: { minBlocks: 1, firstChars } });
-  return { whole, joined: parts.body + (parts.bodyRest?.() ?? ""), split: !!parts.bodyRest };
+  const sameComments = JSON.stringify(parts.comments) === JSON.stringify(all.comments);
+  return { whole: all.body, joined: parts.body + (parts.bodyRest?.() ?? ""), split: !!parts.bodyRest, sameComments };
 }
 
 describe("split docx body", () => {
@@ -56,6 +57,7 @@ describe("split docx body", () => {
     for (const cut of [1, 400, 4000]) {
       const r = both(bytes, cut);
       expect(r.joined).toBe(r.whole);
+      expect(r.sameComments).toBe(true);
     }
   });
 });
