@@ -2577,6 +2577,31 @@ export function createRichEditor(container: HTMLElement, adapter: Adapter, optio
     /* not supported; legacy tags still round-trip */
   }
 
+  // A tap in the blank foot of a page lands on its spacer, which cannot hold a caret: the page took
+  // focus with nowhere to type (no keyboard on a phone). Put the caret on the nearest line instead.
+  doc.addEventListener("click", (e) => {
+    const sp = (e.target as HTMLElement).closest?.(".docxedit-pagespacer");
+    const cur = getSelection();
+    if (!sp || readOnly.on() || (cur && !cur.isCollapsed && doc.contains(cur.focusNode))) return;
+    // Pages are columns, so the spacer's own box says little: take the paragraph drawn nearer the tap.
+    const prev = sp.previousElementSibling, next = sp.nextElementSibling;
+    const gap = (el: Element | null): number => {
+      if (!el) return Infinity;
+      const b = el.getBoundingClientRect();
+      return Math.hypot(Math.max(0, b.left - e.clientX, e.clientX - b.right), Math.max(0, b.top - e.clientY, e.clientY - b.bottom));
+    };
+    const up = gap(prev) <= gap(next);
+    const block = up ? prev : next;
+    if (!block) return;
+    const r = document.createRange();
+    r.selectNodeContents(block);
+    r.collapse(!up);
+    const sel = getSelection();
+    sel?.removeAllRanges();
+    sel?.addRange(r);
+    doc.focus({ preventScroll: true });
+  });
+
   // Clicking a table-of-contents row scrolls to its heading (rows match headings in order); clicking
   // a cross-reference jumps to its target bookmark / heading.
   doc.addEventListener("click", (e) => {

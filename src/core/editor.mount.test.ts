@@ -143,6 +143,30 @@ describe("shared engine mount", () => {
     ed.destroy();
   });
 
+  it("puts the caret on the nearer line when a page's blank foot or the gap is tapped", () => {
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    const ed = createDocxEditor(host, longDocx(2));
+    const doc = host.querySelector<HTMLElement>(".docxedit-doc")!;
+    const [first, second] = Array.from(doc.querySelectorAll("p"));
+    const sp = document.createElement("div");
+    sp.className = "docxedit-pagespacer";
+    sp.contentEditable = "false";
+    doc.insertBefore(sp, second!);
+    const at = (el: Element, top: number, bottom: number) => (el.getBoundingClientRect = () => ({ x: 0, y: top, top, bottom, left: 0, right: 300, width: 300, height: bottom - top, toJSON() {} }) as DOMRect);
+    at(first!, 100, 120);
+    at(second!, 600, 620);
+    const tap = (y: number) => sp.dispatchEvent(new MouseEvent("click", { bubbles: true, clientX: 50, clientY: y }));
+    tap(200);
+    let sel = getSelection()!;
+    expect([sel.focusNode, sel.focusOffset]).toEqual([first, first!.childNodes.length]);
+    tap(560);
+    sel = getSelection()!;
+    expect([sel.focusNode, sel.focusOffset]).toEqual([second, 0]);
+    ed.destroy();
+    host.remove();
+  });
+
   it("lays a short body out whole at once", () => {
     const host = document.createElement("div");
     const ed = createDocxEditor(host, longDocx(20));
