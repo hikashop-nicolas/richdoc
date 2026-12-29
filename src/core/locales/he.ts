@@ -503,6 +503,7 @@ const dict: Dict = {
   insFootnote: "הערת שוליים",
   insEndnote: "הערת סיום",
   insSymbol: "תו מיוחד",
+  insTab: "טאב",
   insBookmark: "סימנייה",
   insFurigana: "פוריגנה",
   insPicture: "תמונה",

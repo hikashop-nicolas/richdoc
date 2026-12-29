@@ -503,6 +503,7 @@ const dict: Dict = {
   insFootnote: "註腳",
   insEndnote: "章節附註",
   insSymbol: "特殊字元",
+  insTab: "定位字元",
   insBookmark: "書籤",
   insFurigana: "注音標示",
   insPicture: "圖片",

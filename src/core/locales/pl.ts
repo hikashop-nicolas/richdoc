@@ -679,6 +679,7 @@ const dict: Dict = {
   insFootnote: "Przypis dolny",
   insEndnote: "Przypis końcowy",
   insSymbol: "Znak specjalny",
+  insTab: "Tabulator",
   insBookmark: "Zakładka",
   insFurigana: "Furigana",
   insPicture: "Obraz",

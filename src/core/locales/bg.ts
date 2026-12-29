@@ -511,6 +511,7 @@ const dict: Dict = {
   insFootnote: "Бележка под линия",
   insEndnote: "Бележка в края",
   insSymbol: "Специален знак",
+  insTab: "Табулация",
   insBookmark: "Отметка",
   insFurigana: "Фуригана",
   insPicture: "Картина",

@@ -679,6 +679,7 @@ const dict: Dict = {
   insFootnote: "Обычная сноска",
   insEndnote: "Концевая сноска",
   insSymbol: "Специальный символ",
+  insTab: "Табуляция",
   insBookmark: "Закладка",
   insFurigana: "Фуригана",
   insPicture: "Рисунок",

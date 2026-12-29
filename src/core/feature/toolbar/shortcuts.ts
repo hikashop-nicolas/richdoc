@@ -211,5 +211,5 @@ export function setupShortcuts(deps: ShortcutDeps) {
     wrap.removeEventListener("keydown", onTab);
     wrap.removeEventListener("keydown", onEnter);
   };
-  return { teardown };
+  return { insertTab, teardown };
 }

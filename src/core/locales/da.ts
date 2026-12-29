@@ -503,6 +503,7 @@ const dict: Dict = {
   insFootnote: "Fodnote",
   insEndnote: "Slutnote",
   insSymbol: "Specialtegn",
+  insTab: "Tabulator",
   insBookmark: "Bogmærke",
   insFurigana: "Furigana",
   insPicture: "Billede",

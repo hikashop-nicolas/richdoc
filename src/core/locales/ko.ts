@@ -679,6 +679,7 @@ const dict: Dict = {
   insFootnote: "각주",
   insEndnote: "미주",
   insSymbol: "특수 문자",
+  insTab: "탭",
   insBookmark: "책갈피",
   insFurigana: "윗주",
   insPicture: "그림",

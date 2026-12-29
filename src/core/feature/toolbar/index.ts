@@ -22,7 +22,7 @@ import type { FieldKind } from "../form-fields";
 import { LIST_PRESETS, applyListPreset, customPreset, labelStyledLists, matchLevelIndent, shiftItemLevel, styleNewSublist, type ListPreset, type LvlFmt } from "../../liststyle";
 import {
   alignIcon, indentIcon, bulletIcon, numberIcon, linkIcon, pbIcon, imgIcon, cmtIcon,
-  supIcon, subIcon, lineSpacingIcon, textOptionsIcon, formatPainterIcon, clipboardIcon, tableIcon, fieldIcon, furiganaIcon, footnoteIcon, bookmarkIcon, xrefIcon, captionIcon, equationIcon, symbolIcon, borderIcon, undoIcon, redoIcon, caret, styleGroupSvg, insertGroupSvg, INSERT_ICONS, clearFormatIcon, fontColorIcon, highlightIcon, paraShadingIcon,
+  supIcon, subIcon, lineSpacingIcon, textOptionsIcon, formatPainterIcon, clipboardIcon, tableIcon, fieldIcon, furiganaIcon, footnoteIcon, bookmarkIcon, xrefIcon, captionIcon, equationIcon, symbolIcon, tabIcon, borderIcon, undoIcon, redoIcon, caret, styleGroupSvg, insertGroupSvg, INSERT_ICONS, clearFormatIcon, fontColorIcon, highlightIcon, paraShadingIcon,
 } from "./icons";
 import type { Adapter, Capabilities, CommentThread, EditorOptions, NewStyle, RichDoc } from "../../types";
 
@@ -1952,6 +1952,7 @@ export function setupToolbar(deps: ToolbarDeps) {
         [footnoteIcon, t("insFootnote"), () => openNoteDialog("footnote")],
         [I.endnote, t("insEndnote"), () => openNoteDialog("endnote")],
         [symbolIcon, t("insSymbol"), () => symbols.openDialog()],
+        [tabIcon, t("insTab"), () => shortcuts.insertTab()], // phone keyboards have no Tab key
         [bookmarkIcon, t("insBookmark"), insertBookmark],
         caps.verticalText && [furiganaIcon, t("insFurigana"), insertFurigana],
       ]],

@@ -511,6 +511,7 @@ const dict: Dict = {
   insFootnote: "Poznámka pod čiarou",
   insEndnote: "Vysvetlivka",
   insSymbol: "Špeciálny znak",
+  insTab: "Tabulátor",
   insBookmark: "Záložka",
   insFurigana: "Furigana",
   insPicture: "Obrázok",

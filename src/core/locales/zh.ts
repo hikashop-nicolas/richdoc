@@ -679,6 +679,7 @@ const dict: Dict = {
   insFootnote: "脚注",
   insEndnote: "尾注",
   insSymbol: "特殊字符",
+  insTab: "制表符",
   insBookmark: "书签",
   insFurigana: "注音",
   insPicture: "图片",

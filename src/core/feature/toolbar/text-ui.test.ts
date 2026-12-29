@@ -439,6 +439,27 @@ describe("table picker", () => {
 });
 
 describe("misc tools", () => {
+  it("inserts a tab from the Insert menu, at the caret and at the start of a list item", () => {
+    const m = mount();
+    const insertTab = (text: string) => {
+      m.select(text, true);
+      getSelection()!.getRangeAt(0).collapse(true);
+      m.btn("Insert").dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
+      m.btn("Insert").click();
+      Array.from(m.host.querySelectorAll<HTMLButtonElement>(".docxedit-insert-item")).find((b) => b.textContent === "Tab")!.click();
+    };
+    const p = m.doc.querySelector("p")!;
+    p.innerHTML = "before after";
+    insertTab("after");
+    expect(p.textContent).toBe("before \tafter");
+    expect(p.querySelector("[data-docx-tab]")).toBeTruthy();
+    p.insertAdjacentHTML("afterend", "<ul><li>first</li><li>entry</li></ul>");
+    insertTab("entry");
+    const li = m.doc.querySelectorAll("li")[1]!;
+    expect(li.textContent).toBe("\tentry");
+    expect(li.parentElement!.parentElement!.tagName).not.toBe("LI"); // the Tab key would have demoted it
+    m.done();
+  });
   it("format painter copies the caret's formatting onto the next selection", () => {
     const m = mount();
     const p = m.doc.querySelector("p")!;
