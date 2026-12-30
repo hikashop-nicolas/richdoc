@@ -38,6 +38,11 @@ const LOADERS: Record<string, () => Promise<{ default: Dict }>> = {
   sr: () => import("./locales/sr"),
   hr: () => import("./locales/hr"),
   hu: () => import("./locales/hu"),
+  ro: () => import("./locales/ro"),
+  el: () => import("./locales/el"),
+  fi: () => import("./locales/fi"),
+  vi: () => import("./locales/vi"),
+  id: () => import("./locales/id"),
   he: () => import("./locales/he"),
   ar: () => import("./locales/ar"),
   fa: () => import("./locales/fa"),
@@ -74,7 +79,7 @@ export function detectLocale(): string {
 export async function setLocale(code: string): Promise<void> {
   activeTag = code;
   await applyLocale(code);
-  setFontLocale(activeCode); // the font picker and its dialogs follow
+  await setFontLocale(activeCode); // the font picker and its dialogs follow
 }
 
 async function applyLocale(code: string): Promise<void> {
@@ -126,5 +131,6 @@ function localeOf(tag: string): string {
   const base = parts[0]!;
   if (base === "zh" && parts.some((p) => p === "tw" || p === "hk" || p === "mo" || p === "hant")) return "zh-TW";
   if (base === "no" || base === "nn") return "nb";
+  if (base === "in") return "id";
   return base === "iw" ? "he" : base;
 }
