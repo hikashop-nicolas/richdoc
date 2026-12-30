@@ -6,6 +6,11 @@ on:
   pull_request:
   workflow_dispatch:
 
+env:
+  # onnxruntime-node (a dependency of transformers.js) downloads a large GPU file on install, which
+  # nothing here uses, and a slow server then fails the run.
+  ONNXRUNTIME_NODE_INSTALL: skip
+
 jobs:
   test:
     runs-on: ubuntu-latest
