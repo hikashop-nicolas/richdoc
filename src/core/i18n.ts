@@ -37,6 +37,7 @@ const LOADERS: Record<string, () => Promise<{ default: Dict }>> = {
   bg: () => import("./locales/bg"),
   sr: () => import("./locales/sr"),
   hr: () => import("./locales/hr"),
+  hu: () => import("./locales/hu"),
   he: () => import("./locales/he"),
   ar: () => import("./locales/ar"),
   fa: () => import("./locales/fa"),

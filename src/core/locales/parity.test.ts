@@ -23,12 +23,13 @@ import sk from "./sk";
 import bg from "./bg";
 import sr from "./sr";
 import hr from "./hr";
+import hu from "./hu";
 import he from "./he";
 import ar from "./ar";
 import fa from "./fa";
 import zhTW from "./zh-TW";
 
-const LOCALES: Record<string, Dict> = { de, es, fr, it: itDict, ja, ko, pl, pt, ru, tr, zh, nl, sv, nb, da, uk, cs, sk, bg, sr, hr, he, ar, fa, "zh-TW": zhTW };
+const LOCALES: Record<string, Dict> = { de, es, fr, it: itDict, ja, ko, pl, pt, ru, tr, zh, nl, sv, nb, da, uk, cs, sk, bg, sr, hr, hu, he, ar, fa, "zh-TW": zhTW };
 const placeholders = (s: string) => [...s.matchAll(/\{\w+\}|%\d/g)].map((m) => m[0]).sort();
 
 describe("locale parity with en.ts", () => {
