@@ -392,6 +392,12 @@ describe("shared engine mount", () => {
     expect(boxes).toHaveLength(2); // one box per section
     expect(boxes[0]!.style.width).toBe("794px"); // A4 portrait
     expect(boxes[1]!.style.width).toBe("1587px"); // A3 landscape (wider)
+    // On paper: one sheet per page, the odd size fitted to the first one's.
+    const sheets = [...ed.printClone().querySelectorAll<HTMLElement>(".docxedit-printsheet")];
+    expect(sheets.map((s) => s.querySelector("p")!.textContent)).toEqual(["One", "Two"]);
+    expect(sheets.map((s) => s.style.breakBefore)).toEqual(["", "page"]);
+    expect(ed.printClone().querySelector("style")!.textContent).toMatch(/size:794px 11\d\dpx/);
+    expect(host.querySelectorAll(".docxedit-doc > .docxedit-secpage")).toHaveLength(2); // the live pages are untouched
     // Edit, then save: the section boxes are unwrapped and both sections round-trip.
     const p = host.querySelector(".docxedit-doc p")!;
     p.firstChild!.textContent = "One edited";

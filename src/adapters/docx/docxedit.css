@@ -985,3 +985,14 @@
 .rdoc-tbmenu-open .docxedit-imgbar { visibility: hidden; }
 /* Each nested list indents by 40px; the reader and writer count list indents with it (LIST_PAD_PX). */
 .docxedit-doc :is(ul, ol) { padding-inline-start: 40px; }
+
+/* The copy that goes to paper: what only helps while editing keeps its room but leaves no ink. */
+.is-printing :is(.docxedit-header, .docxedit-footer) { border-color: transparent; color: inherit; }
+.is-printing :is(.docx-bookmark, .docx-bookmark-end, .docx-field-toc) { border-color: transparent; }
+.is-printing :is(.docx-field, .rdoc-field, .docx-xref, .docx-comment) { background: none; }
+.is-printing :is(.is-selected, .docx-shape-selected > .docx-shape-box) { outline: none; }
+.is-printing :is(.docx-xref, .docx-fnref, .docxedit-note-num, .docx-field-toc-page) { color: inherit; }
+.is-printing .docx-comment { border-bottom-color: transparent; }
+.is-printing .docx-comment-ref.docx-comment-point { visibility: hidden; }
+.is-printing :is(.docx-pagebreak, .docx-colbreak) { border-color: transparent; }
+.is-printing :is(.docx-pagebreak, .docx-colbreak)::after, .is-printing [data-rdoc-pbb="1"]::before { content: none !important; }

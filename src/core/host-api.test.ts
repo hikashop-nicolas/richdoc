@@ -233,6 +233,8 @@ describe("printClone", () => {
     expect(clone.querySelector("[contenteditable]")).toBeNull();
     expect(clone.querySelector("style")?.textContent).toMatch(/^@page\{/);
     expect(live.querySelector("style")).toBeNull();
+    expect(clone.classList.contains("is-printing")).toBe(true); // the marks for editing stay off paper
+    expect(live.classList.contains("is-printing")).toBe(false);
     ed.destroy();
   });
 });

@@ -2579,12 +2579,75 @@ export function createRichEditor(container: HTMLElement, adapter: Adapter, optio
    * backdrop, at whatever zoom is in use, under its bars. A host that prints the document
    * itself takes this instead and puts it somewhere of its own.
    */
+  // A document with sections lays each page out in its own box, with the headers, footers and notes
+  // in a layer over them all: on paper each page takes its part of that layer along. The paper is the
+  // most common page size; pages of another size are fitted to it, as one print job has one paper.
+  const sectionSheets = (clone: HTMLElement): { rule: string; cardHeight: number } | null => {
+    const live = [...page.querySelectorAll<HTMLElement>(`.${SECPAGE}`)];
+    const body = clone.querySelector<HTMLElement>(".docxedit-doc");
+    const copies = [...clone.querySelectorAll<HTMLElement>(`.${SECPAGE}`)];
+    const layer = [...clone.children].find((c) => c.className === hflayer.className) as HTMLElement | undefined;
+    if (!live.length || !body || live.length !== copies.length) return null;
+
+    interface PageSheet { el: HTMLElement; over: HTMLElement; left: number; top: number; w: number; h: number }
+    const sheets: PageSheet[] = [];
+    const places = live.map((b) => ({ left: doc.offsetLeft + b.offsetLeft, top: doc.offsetTop + b.offsetTop }));
+    live.forEach((box, i) => {
+      const at = places[i]!;
+      let sheet = sheets[sheets.length - 1];
+      if (!sheet || !box.classList.contains("is-cont")) {
+        const g = JSON.parse(box.getAttribute("data-rdoc-secgeom") ?? "{}") as Partial<SecGeom>;
+        const el = document.createElement("div");
+        const over = document.createElement("div");
+        over.className = hflayer.className;
+        sheet = { el, over, ...at, w: g.w ?? geometry.widthPx, h: g.h ?? geometry.heightPx };
+        el.className = "docxedit-printsheet";
+        el.style.cssText = `position:relative;width:${sheet.w}px;height:${sheet.h}px;overflow:hidden;margin:0 auto;`;
+        sheets.push(sheet);
+      }
+      const copy = copies[i]!;
+      copy.style.cssText += `;position:absolute;margin:0;box-shadow:none;clip-path:none;left:${at.left - sheet.left}px;top:${at.top - sheet.top}px;`;
+      sheet.el.appendChild(copy);
+    });
+
+    const take = (el: HTMLElement): void => {
+      const top = parseFloat(el.style.top) || 0;
+      const sheet = [...sheets].reverse().find((s) => top >= s.top - 1) ?? sheets[0]!;
+      el.style.top = `${top - sheet.top}px`;
+      el.style.left = `${(parseFloat(el.style.left) || 0) - sheet.left}px`;
+      sheet.over.appendChild(el);
+    };
+    for (const el of [...(layer?.children ?? [])] as HTMLElement[]) {
+      if (el.classList.contains("docxedit-linenumbers")) for (const n of [...el.children] as HTMLElement[]) take(n);
+      else take(el);
+    }
+    layer?.remove();
+
+    const sizes = new Map<string, PageSheet[]>();
+    for (const s of sheets) sizes.set(`${s.w}x${s.h}`, [...(sizes.get(`${s.w}x${s.h}`) ?? []), s]);
+    const { w, h } = [...sizes.values()].sort((a, b) => b.length - a.length)[0]![0]!;
+    sheets.forEach((s, i) => {
+      if (s.over.childElementCount) s.el.appendChild(s.over);
+      const fit = Math.min(w / s.w, h / s.h);
+      if (Math.abs(fit - 1) > 0.001) s.el.style.setProperty("zoom", String(fit));
+      if (i) s.el.style.breakBefore = "page";
+    });
+    body.replaceChildren(...sheets.map((s) => s.el));
+    body.style.cssText += ";display:block;padding:0;margin:0;width:auto;min-height:0;";
+    clone.style.cssText += `;display:block;padding:0;min-height:0;width:${w}px;`;
+    const gap = 24; // room for rounding, trimmed by a host that can
+    return { rule: `@page{size:${Math.round(w)}px ${Math.round(h) + gap}px;margin:0;}`, cardHeight: Math.round(h) };
+  };
+
   const printClone = (): HTMLElement => {
     const clone = page.cloneNode(true) as HTMLElement;
+    for (const el of clone.querySelectorAll(".docxedit-hf-link")) el.remove();
+    clone.classList.add("is-printing");
+    const sections = paginated ? sectionSheets(clone) : null;
     for (const el of clone.querySelectorAll("[contenteditable]")) el.removeAttribute("contenteditable");
     for (const el of clone.querySelectorAll(".docxedit-img-handle, .docxedit-img-del, .docxedit-change-pop")) el.remove();
     clone.style.transform = "";
-    const paper = printPaper();
+    const paper: ReturnType<typeof printPaper> = sections ? { ...sections, zoom: 1 } : printPaper();
     if (paper.pitch) splitPrintGaps(clone, paper.pitch, paper.zoom);
     // The page box is a little taller than the page: a host that can trim it reads the real height here.
     if (paper.cardHeight) clone.dataset.pageHeight = String(paper.cardHeight);
