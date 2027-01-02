@@ -19,6 +19,7 @@ import { setupChartEdit } from "./feature/chart-edit";
 import { setupFormFields } from "./feature/form-fields";
 import { setupFieldBar } from "./feature/field-bar";
 import { setupNoteBar } from "./feature/note-bar";
+import { foldZoom } from "./feature/zoom-fold";
 import { setupPageView } from "./feature/page-view";
 import { setupToolbar } from "./feature/toolbar";
 import { setupTableEdit } from "./feature/table-edit";
@@ -829,6 +830,9 @@ export function createRichEditor(container: HTMLElement, adapter: Adapter, optio
   const countEl = document.createElement("span");
   countEl.className = "docxedit-count";
   bottomLeft.append(countEl);
+  // The left side gives way first, so the bar is full once the count is cut.
+  const whole = (e: HTMLElement): boolean => e.scrollWidth <= e.clientWidth + 1;
+  const zoomFold = foldZoom({ row: bottomBar, slider: zoomSlider, buttonClass: "docxedit-pagesetup-btn", drop: [countEl], watch: [countEl], fits: () => whole(bottomLeft) && whole(countEl) });
   let countTimer = 0;
   const updateCount = () => {
     const text = doc.textContent ?? "";
@@ -2986,6 +2990,7 @@ export function createRichEditor(container: HTMLElement, adapter: Adapter, optio
       readOnly.teardown();
       assist?.teardown();
       teardownPageView();
+      zoomFold.dispose();
       hfBar?.teardown();
       wrap.remove();
     },
