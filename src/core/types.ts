@@ -650,7 +650,9 @@ export interface RichEditor {
    *
    * The live pages sit inside this editor's backdrop, at the zoom in use, under its bars,
    * so printing them prints all of that too. This copy has none of it, and none of the
-   * handles and affordances that only mean something while editing.
+   * handles and affordances that only mean something while editing. It is at full size and
+   * carries an @page rule; data-page-height is the page's own height in CSS pixels, a little
+   * less than the rule's, which includes the gap between two pages.
    */
   printClone(): HTMLElement;
   /**

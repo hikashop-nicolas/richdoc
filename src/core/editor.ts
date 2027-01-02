@@ -2528,8 +2528,52 @@ export function createRichEditor(container: HTMLElement, adapter: Adapter, optio
   // page then starts exactly at a card boundary and the gap becomes a hair of
   // trailing whitespace. Vertical (tategaki) layouts print the canvas as-is
   // (browsers only fragment vertically).
+  const printPaper = (): { rule: string; cardHeight?: number; pitch?: number; zoom: number } => {
+    // Cards are measured on screen, so the zoom in use is taken back out.
+    const pageRect = page.getBoundingClientRect();
+    const zoom = pageRect.width / page.offsetWidth || 1;
+    const cards = [...page.querySelectorAll(".docxedit-pagecard")].map((c) => {
+      const r = c.getBoundingClientRect();
+      return { top: (r.top - pageRect.top) / zoom, w: r.width / zoom, h: r.height / zoom };
+    });
+    if (!cards.length) return { rule: `@page{margin:15mm;}`, zoom }; // unpaginated: one continuous flow on default paper
+    const stacked = cards.length > 1 && cards[1]!.top > cards[0]!.top;
+    const pitch = stacked ? cards[1]!.top - cards[0]!.top : cards[0]!.h || geometry.heightPx;
+    return {
+      rule: `@page{size:${Math.round(cards[0]!.w)}px ${Math.round(pitch)}px;margin:0;}`,
+      cardHeight: Math.round(cards[0]!.h),
+      pitch: stacked ? pitch : undefined,
+      zoom,
+    };
+  };
+
+  // A paragraph split over two pages holds the gap as one inline block, which a printer cannot
+  // break: it moved whole to the next page and pushed the text down. Two parts meet at the edge.
+  const splitPrintGaps = (clone: HTMLElement, pitch: number, zoom: number): void => {
+    const sel = ".docxedit-pagespacer.is-inner";
+    const copies = clone.querySelectorAll<HTMLElement>(sel);
+    const top0 = page.getBoundingClientRect().top;
+    page.querySelectorAll(sel).forEach((live, i) => {
+      const r = live.getBoundingClientRect();
+      const top = (r.top - top0) / zoom;
+      const bottom = (r.bottom - top0) / zoom;
+      const before = Math.ceil(top / pitch) * pitch - top;
+      const after = bottom - top - before;
+      if (after <= 0) return;
+      const second = copies[i]!;
+      // Left 2px short, so the second part always starts the page and rounding never adds up.
+      if (before > 40) {
+        const first = second.cloneNode() as HTMLElement;
+        first.style.height = `${before - 2}px`;
+        second.before(first);
+      }
+      second.style.height = `${after}px`;
+    });
+  };
+
   /**
-   * A clean copy of the pages, with nothing in it that belongs to editing.
+   * A clean copy of the pages at full size, with nothing in it that belongs to editing and
+   * the page rule that puts each one on a sheet of its own.
    *
    * Printing the live pages prints them as they sit on screen: inside the editor's
    * backdrop, at whatever zoom is in use, under its bars. A host that prints the document
@@ -2539,6 +2583,14 @@ export function createRichEditor(container: HTMLElement, adapter: Adapter, optio
     const clone = page.cloneNode(true) as HTMLElement;
     for (const el of clone.querySelectorAll("[contenteditable]")) el.removeAttribute("contenteditable");
     for (const el of clone.querySelectorAll(".docxedit-img-handle, .docxedit-img-del, .docxedit-change-pop")) el.remove();
+    clone.style.transform = "";
+    const paper = printPaper();
+    if (paper.pitch) splitPrintGaps(clone, paper.pitch, paper.zoom);
+    // The page box is a little taller than the page: a host that can trim it reads the real height here.
+    if (paper.cardHeight) clone.dataset.pageHeight = String(paper.cardHeight);
+    const rule = document.createElement("style");
+    rule.textContent = paper.rule;
+    clone.appendChild(rule);
     return clone;
   };
 
@@ -2547,22 +2599,11 @@ export function createRichEditor(container: HTMLElement, adapter: Adapter, optio
     if (!win) return;
     const styles = [...document.querySelectorAll("style, link[rel=stylesheet]")].map((n) => n.outerHTML).join("\n");
     const clone = printClone();
-    const pageRect = page.getBoundingClientRect();
-    const cards = [...page.querySelectorAll(".docxedit-pagecard")].map((c) => {
-      const r = c.getBoundingClientRect();
-      return { top: r.top - pageRect.top, w: r.width, h: r.height };
-    });
-    const stacked = cards.length > 1 && cards[1]!.top > cards[0]!.top;
-    const pitch = stacked ? cards[1]!.top - cards[0]!.top : cards[0]?.h ?? geometry.heightPx;
-    const pageRule = cards.length
-      ? `@page{size:${cards[0]!.w}px ${pitch}px;margin:0;}`
-      : `@page{margin:15mm;}`; // unpaginated: one continuous flow on default paper
     win.document.write(
       `<!doctype html><html><head><meta charset="utf-8"><title>${t("printTitle")}</title>${styles}` +
         `<style>html,body{margin:0;padding:0;height:auto !important;background:#fff;}` +
         `.docxedit-page{box-shadow:none !important;margin:0 !important;}` +
         `.docxedit-pagecard{box-shadow:none !important;border:none !important;}` +
-        pageRule +
         `</style></head><body></body></html>`,
     );
     win.document.body.appendChild(win.document.importNode(clone, true));

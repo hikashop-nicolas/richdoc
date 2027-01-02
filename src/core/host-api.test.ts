@@ -221,3 +221,18 @@ describe("deeply nested tables", () => {
     expect(parts.body).toContain("deep");
   }, 60000);
 });
+
+describe("printClone", () => {
+  it("hands over full-size pages with their page rule, whatever the zoom", () => {
+    const box = mountAt();
+    const ed = createEditor(box, docx(para("hello")));
+    const live = box.querySelector<HTMLElement>(".docxedit-page")!;
+    live.style.transform = "scale(0.5)";
+    const clone = ed.printClone();
+    expect(clone.style.transform).toBe("");
+    expect(clone.querySelector("[contenteditable]")).toBeNull();
+    expect(clone.querySelector("style")?.textContent).toMatch(/^@page\{/);
+    expect(live.querySelector("style")).toBeNull();
+    ed.destroy();
+  });
+});
